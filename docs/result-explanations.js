@@ -10,7 +10,7 @@ const effectText = row => {
   return `${name}${row.reason ? ': ' + row.reason : ''}`;
 };
 
-export function renderResultExplanations({evaluation = {}, scenario = {}, enemyName = '', goals = [], pinned = false, evidence = {}} = {}) {
+export function renderResultExplanations({evaluation = {}, scenario = {}, enemyName = '', goals = [], pinned = false, evidence = {}, exhaustive = null} = {}) {
   evaluation ||= {}; scenario ||= {}; evidence ||= {};
   const assumptions = [], enemy = enemyName || scenario.enemyName;
   if (enemy) assumptions.push(`Target: ${enemy}.`);
@@ -40,7 +40,7 @@ export function renderResultExplanations({evaluation = {}, scenario = {}, enemyN
   const sources = ['formula', 'stats', 'passives', 'search', 'calibration'].map(key => evidence[key]).filter(text => typeof text === 'string' && text.trim());
   return `<section class="result-explanations" aria-label="Estimate assumptions and limitations">
     ${encounterSummary(scenario)}
-    <p class="note"><strong>Estimate, not a live-fight prediction.</strong> Battle sequencing has not been calibrated against a live fight. This bounded search shows the strongest builds found under these conditions, not a proven global optimum.</p>
+    <p class="note"><strong>Modeled battle estimate.</strong> ${exhaustive ? (exhaustive.completed?'The exhaustive comparison covers the loaded catalog, your build constraints and the combat policies represented in this model.':'Exhaustive comparison is incomplete. A stronger build may still be found.'):'This bounded search shows the strongest builds found under these conditions, not a proven global optimum.'} Battle sequencing has not been calibrated against a live fight.</p>
     <details><summary>Assumptions and model limits</summary>
       ${assumptions.length ? bullets(assumptions) : '<p>Scenario settings were not supplied with this result; its assumptions cannot be shown.</p>'}
       ${passiveTrials?`<h5>Passive search coverage</h5><p>${h(passiveTrials)}</p>`:''}

@@ -16,9 +16,11 @@
 
 Search abilities by name or description, filter by type, or show only those you can equip now. Equipped abilities and the AP/slot meter stay visible.
 
-Character **Build** defaults to no time limit. The main search uses up to 5,000 gear evaluations across the eligible Resonances. It checks starting gear and tries up to 250 gear changes per Resonance. The result shows how many checks ran and which choices the search shortlisted. Other combinations may score higher.
+Character **Build** offers two search methods. **Standard** uses up to 5,000 main gear evaluations across eligible Resonances and tries up to 250 gear changes per Resonance. Its result shows which choices it shortlisted. Standard defaults to no time limit and also offers 30-second and two-minute searches.
 
-You can see the current Resonance and best completed build while the search runs. **Stop and keep best** uses that build immediately. To set a time limit, choose 30 seconds or two minutes under **Search time**. Open a result’s details to compare it with your pre-Build draft. **Restore pre-Build draft** brings back its gear, abilities and pins. **Try selected result** reapplies the recommendation.
+Select **Exhaustive** to search every legal gear and ability loadout for the eligible Resonances in your loaded catalog. The search uses your chosen boss, goals, pins, reservations and fight settings. It compares the command sequences supported by the combat model for each loadout. Progress shows the current Resonance, gear layouts, ability loadouts and command sequences. A large inventory can produce millions of gear layouts before abilities are counted. Keep the tab open while the search runs. If you already have a Standard result you like, leave it selected when starting Exhaustive. The search scores that command sequence first when the loadout is still legal.
+
+**Stop and keep best** uses the strongest scored build available at that moment and marks the search incomplete. Only a finished Exhaustive search reports the highest modeled score. Its coverage identifies missing data. Import your installed catalog under **Game data** to include recognized modded Resonances. Open a result’s details to compare it with your pre-Build draft. **Restore pre-Build draft** brings back its gear, abilities and pins. **Try selected result** reapplies the recommendation.
 
 When loading a newer save, use **Continue plans from another save** to select your previous workspace. Valid plans, pins and goals carry forward after checking current ownership, learned abilities and shared gear. Existing plans and unsaved edits are preserved; rejected plans remain in the original workspace with their conflicts listed.
 

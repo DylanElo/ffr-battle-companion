@@ -83,6 +83,62 @@ test('Build defaults to the full evaluation budget without a clock deadline and 
   assert.match(line.textContent,/127 gear builds/);
 });
 
+test('exhaustive Build bypasses standard budgets, keeps accessory pin positions, and retains an interrupted incumbent without claiming completion', () => {
+  const {context,timers,start,change,click}=fixture();
+  context.applyBuildResult=(before,result)=>({draft:{...before,...result.equipment},dropped:[]});
+  change({id:'deep-search-limit',value:'30000'});
+  change({id:'deep-search-method',value:'exhaustive'});
+  const worker=start(),id=worker.message.id;
+  assert.equal(worker.message.options.exhaustive,true);
+  assert.equal(worker.message.options.characterSearchMs,0);
+  assert.equal(worker.message.options.maxEvaluations,undefined);
+  assert.deepEqual([...worker.message.options.locks.accessorySlots],[30]);
+  assert.deepEqual([...timers.values()].map(t=>t.ms),[1000]);
+  worker.onmessage({data:{id,type:'checkpoint',result:{results:[{equipment:{weaponId:90},score:3,evaluation:{score:3}}]}}});
+  worker.onmessage({data:{id,type:'progress',message:'Comparing abilities',exhaustive:{loadoutEvaluations:'9007199254740993',completed:false}}});
+  click({id:'deep-cancel'});
+  assert.equal(context.draft.weaponId,90);
+  assert.equal(context.ui.deep.status,'stopped');
+  assert.equal(context.ui.deep.exhaustive.completed,false);
+  assert.equal(context.ui.deep.exhaustive.loadoutEvaluations,'9007199254740993');
+  worker.onmessage({data:{id,type:'result',result:{results:[],exhaustive:{completed:true}}}});
+  assert.equal(context.ui.deep.status,'stopped');
+});
+
+test('stopped coverage distinguishes completed assignments from policies scored inside the current assignment', () => {
+  const {context}=fixture();
+  const html=context.exhaustiveCoverageHtml({completed:false,gearEvaluations:'1',totalGearLayouts:'50',
+    loadoutEvaluations:'0',actionEvaluations:'0',detail:{checked:'452'}});
+  assert.match(html,/1 of 50 gear and Resonance layouts started/);
+  assert.match(html,/0 command sequences checked in finished loadouts/);
+  assert.match(html,/current loadout reached 452 command sequences/);
+});
+
+test('an earlier winning sequence is replayed only for its matching physical loadout', () => {
+  const {context,start,change}=fixture();
+  context.draft.equippedSkillIds=[8,9];
+  const earlier=()=>({pick:0,results:[{visionId:100,equipment:{...context.draft},
+    evaluation:{skillId:7,equippedSkillIds:[8,9],turn:{recipeLabel:'Completed sequence'}}}]});
+  change({id:'deep-search-method',value:'exhaustive'});
+  context.ui.deep=earlier();
+  assert.equal(start().message.baselineRoute.skillId,7);
+  context.ui.deep=earlier();
+  context.draft.equippedSkillIds=[9,8];
+  assert.equal(start().message.baselineRoute,undefined);
+});
+
+test('only a naturally completed exhaustive result earns completed status', () => {
+  const {context,start,change}=fixture();
+  change({id:'deep-search-method',value:'exhaustive'});
+  let worker=start();
+  worker.onmessage({data:{id:worker.message.id,type:'result',result:{results:[],exhaustive:{completed:false}}}});
+  assert.equal(context.ui.deep.status,'limited');
+  worker=start();
+  worker.onmessage({data:{id:worker.message.id,type:'result',result:{results:[],exhaustive:{completed:true,gearEvaluations:'3',loadoutEvaluations:'9'}}}});
+  assert.equal(context.ui.deep.status,'exhaustive');
+  assert.equal(context.ui.deep.exhaustive.loadoutEvaluations,'9');
+});
+
 test('two-minute search keeps a stronger completed preview when finalization returns a weaker build', () => {
   const {context,timers,start,change}=fixture();
   context.applyBuildResult=(before,result)=>({draft:{...before,...result.equipment},dropped:[]});

@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=29', 'passives.js?v=30', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=24', 'boss-threat.js?v=1', 'battle.js?v=53', 'search.js?v=41', 'unlock-recommendations.js?v=2');
+importScripts('core.js?v=29', 'passives.js?v=30', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=25', 'boss-threat.js?v=1', 'battle.js?v=54', 'search.js?v=41', 'exhaustive-search.js?v=1', 'unlock-recommendations.js?v=2');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id){
@@ -22,6 +22,136 @@ function describeParties(result,model,explain=false){
       evaluation:{...member.evaluation,...party.evaluation?.actionOverrides?.[member.characterId],...state}};
   })}))};
 }
+function exhaustiveSingle(request,makeModel,start){
+  const {id,catalog,snapshot,characterId,baseline,options}=request;
+  const saved=savedSetup(snapshot,characterId);
+  const taken=new Set(request.taken || []);
+  const owned=new Set((snapshot.resonances || []).map(row=>row.id));
+  const visionNames=new Map((catalog.visions || []).map(row=>[row.id,row.name]));
+  const numberFormat=new Intl.NumberFormat();
+  const formatCount=value=>numberFormat.format(BigInt(value));
+  const scopes={scope:'known-catalog',actionScope:'Supported action policies under the selected combat model and samples'};
+  const catalogGapFields=['missingVisionIds','missingSyncVisionIds','missingAbilityIds','missingEquipmentIds','unclassifiedInventoryIds'];
+  const excludedPolicies=new Set();
+  const coverage={...scopes,completed:false,excludedPolicies:[],gearEvaluations:'0',loadoutEvaluations:'0',validEvaluations:'0',
+    actionEvaluations:'0',legalActionEvaluations:'0',totalGearLayouts:null,visionsCompleted:0,totalVisions:0};
+  let before=null,current=null,best=null,lastProgress=-Infinity,replayed=false;
+  // Stats caches are keyed by snapshot identity. Renew that identity along with the model's per-search caches.
+  let model=makeModel({...snapshot}),assignmentsOnModel=0;
+  const counts=state=>{
+    for(const key of ['gearEvaluations','loadoutEvaluations','validEvaluations','actionEvaluations','legalActionEvaluations','totalGearLayouts']){
+      if(state[key]!=null)coverage[key]=String(state[key]);
+    }
+    for(const key of ['visionsCompleted','totalVisions','stage','visionId','detail']){
+      if(Object.hasOwn(state,key))coverage[key]=state[key];
+    }
+    for(const key of catalogGapFields){
+      if(Array.isArray(state[key]))coverage[key]=state[key];
+    }
+  };
+  function progress(state){
+    counts(state);
+    const now=performance.now();
+    if(now-lastProgress<250)return;
+    lastProgress=now;
+    const parts=[coverage.stage || 'Starting exhaustive search'];
+    if(coverage.visionId!=null)parts.push(visionNames.get(coverage.visionId) || 'No Resonance');
+    if(coverage.totalVisions)parts.push(coverage.visionsCompleted+'/'+coverage.totalVisions+' Resonances complete');
+    parts.push(formatCount(coverage.gearEvaluations)+(coverage.totalGearLayouts==null?'':' of '+formatCount(coverage.totalGearLayouts))+' gear layouts started',
+      formatCount(coverage.loadoutEvaluations)+' ability loadouts finished',
+      formatCount(coverage.actionEvaluations)+' command sequences checked in finished loadouts');
+    if(coverage.detail?.checked!=null){
+      const detail=coverage.detail;
+      parts.push(formatCount(detail.checked)+(detail.total==null?'':' of '+formatCount(detail.total))+' command sequences checked in current loadout');
+    }
+    self.postMessage({id,type:'progress',message:parts.join(' · '),exhaustive:{...coverage}});
+  }
+  const payload=(results,exhaustive,approximate)=>({results,before,current,scenario:model.scenario,modelEvidence:model.evidence,
+    gearEvaluations:exhaustive.gearEvaluations,totalVisions:exhaustive.totalVisions,elapsedMs:Math.round(performance.now()-start),
+    approximate,timeLimited:false,exhaustive});
+  function member(candidate){
+    return {...candidate,evaluation:{...candidate.evaluation,
+      warnings:[...new Set([...(model.globalWarnings || []),...(candidate.evaluation.warnings || [])])]}};
+  }
+  function eligibleResult(candidate){
+    return candidate?.evaluation?.valid && Number.isFinite(candidate.score) && candidate.characterId===characterId &&
+      !taken.has(candidate.visionId) && (candidate.visionId===-1 || owned.has(candidate.visionId));
+  }
+  function checkpoint(candidate,state){
+    if(state)counts(state);
+    if(!eligibleResult(candidate))return;
+    if(best && CompanionSearch.compareCandidates(candidate,best)>=0)return;
+    best=member(candidate);
+    self.postMessage({id,type:'checkpoint',result:payload([best],{...coverage},true)});
+  }
+  // Equipment and ability order can affect the model. Capture comparisons only for the actual paid setup.
+  const paid=ids=>(ids || []).filter(id=>id>0);
+  const sameIds=(a,b)=>a.length===b.length && a.every((id,i)=>id===b[i]);
+  function matches(equipment,skillIds,args){
+    return equipment && equipment.visionId===args.visionId && equipment.weaponId===args.equipment.weaponId &&
+      equipment.armorId===args.equipment.armorId && sameIds(equipment.accessoryIds || [],args.equipment.accessoryIds || []) &&
+      sameIds(paid(skillIds),args.equippedSkillIds);
+  }
+  function evaluateFixed(args){
+    if(assignmentsOnModel===32){
+      model=makeModel({...snapshot});
+      assignmentsOnModel=0;
+    }
+    assignmentsOnModel++;
+    const {assignmentProgress,...modelArgs}=args;
+    const recordPolicy=policy=>{
+      // One complete, scored policy can be kept even while this assignment's other policies are pending.
+      if(!policy?.valid || best && policy.score<best.score)return;
+      const {visionId,equipment,equippedSkillIds}=args;
+      const key=[characterId,visionId,equipment.weaponId,equipment.armorId,...equipment.accessoryIds,'skills',...equippedSkillIds].join(':');
+      const candidate={characterId,visionId,equipment,score:policy.score,key,evaluation:{...policy,equippedSkillIds}};
+      const detail=policy.actionSearch?{stage:'action policies',checked:policy.actionSearch.checked,total:null,legal:policy.actionSearch.legal}:null;
+      checkpoint(candidate,assignmentProgress?.(detail));
+    };
+    const route=request.baselineRoute;
+    if(route && !replayed && matches(baseline,baseline?.equippedSkillIds,args) &&
+        sameIds(paid(route.equippedSkillIds),args.equippedSkillIds)){
+      replayed=true;
+      // Re-score only this supplied command sequence. It does not count towards traversal coverage.
+      let seed;
+      try{
+        seed=model.evaluate({characterId,visionId:args.visionId,equipment:args.equipment,equippedSkillIds:args.equippedSkillIds,
+          lockedSkillIds:args.lockedSkillIds,quickSearch:false,fixedRoute:{skillId:route.skillId,equippedSkillIds:route.equippedSkillIds,turn:route.turn}});
+      }catch{ /* A stale preview can carry a route the current model cannot replay. */ }
+      if(seed && !seed.searchTruncated && !seed.jointSearchTruncated)recordPolicy(seed);
+    }
+    const evaluation=model.evaluate({...modelArgs,exhaustiveActions:true,onActionBest:recordPolicy});
+    if(evaluation?.actionSearch?.complete!==true || evaluation.searchTruncated || evaluation.jointSearchTruncated){
+      throw new Error('The action search for a fixed assignment ended without complete coverage.');
+    }
+    if(evaluation.actionSearch.scope)coverage.actionScope=evaluation.actionSearch.scope;
+    for(const message of evaluation.actionSearch.excludedPolicies || []){
+      if(!excludedPolicies.has(message)){excludedPolicies.add(message);coverage.excludedPolicies=[...excludedPolicies];}
+    }
+    if(evaluation.valid){
+      if(!Number.isFinite(evaluation.score))throw new Error('The completed action search produced an invalid score.');
+      if(!before && matches(baseline,baseline?.equippedSkillIds,args))before=evaluation;
+      if(!current && matches(saved?.equipment,saved?.equippedSkillIds,args))current=evaluation;
+    }
+    return evaluation;
+  }
+  progress({});
+  const finished=CompanionExhaustive.search(catalog,snapshot,{characterId,available:request.available,taken,locks:options.locks,
+    visionIds:options.visionIds,actionId:options.actionId,baseline,evaluateFixed,progress,onBest:checkpoint});
+  if(finished?.complete!==true)throw new Error('The exhaustive search ended before the remaining assignments were checked.');
+  if(catalogGapFields.some(key=>!Array.isArray(finished[key])))throw new Error('Catalog coverage is missing from the exhaustive search result.');
+  const winner=finished.results[0];
+  if(winner && (!eligibleResult(winner) || !winner.evaluation.actionSearch?.complete)){
+    throw new Error('The final candidate did not finish scoring an eligible assignment.');
+  }
+  if(best && (!winner || winner.score<best.score))throw new Error('An earlier legal checkpoint exceeds the reported final score.');
+  counts(finished);
+  const unknowns=Object.fromEntries(catalogGapFields.map(key=>[key,finished[key]]));
+  const catalogCoverageComplete=!catalogGapFields.some(key=>unknowns[key].length);
+  const coverageComplete=catalogCoverageComplete && !excludedPolicies.size;
+  const exhaustive={...coverage,...unknowns,stage:'Finished',detail:null,completed:true,catalogCoverageComplete,coverageComplete};
+  self.postMessage({id,type:'result',result:payload(winner?[member(winner)]:[],exhaustive,!coverageComplete)});
+}
 let rulesPromise;
 self.onmessage = async event => {
   const {id,catalog,snapshot,enemyId} = event.data;
@@ -41,8 +171,16 @@ self.onmessage = async event => {
       return;
     }
     options.jointOptimization=true;
-    const model=CompanionBattle.createModel(catalog,snapshot,enemy,{...options,includeSupportOptions:true,fillAbilitySlots:event.data.mode==='single'});
-    if(model.requestError)throw new Error(model.requestError);
+    const makeModel=searchSnapshot=>{
+      const model=CompanionBattle.createModel(catalog,searchSnapshot,enemy,{...options,includeSupportOptions:true,fillAbilitySlots:event.data.mode==='single'});
+      if(model.requestError)throw new Error(model.requestError);
+      return model;
+    };
+    if(event.data.mode==='single' && options.exhaustive===true){
+      exhaustiveSingle(event.data,makeModel,performance.now());
+      return;
+    }
+    const model=makeModel(snapshot);
     const start=performance.now();
     if(event.data.mode==='single'){
       // One character: Resonance, gear, and the best attack with its abilities/passives, for damage or stagger.

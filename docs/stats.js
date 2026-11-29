@@ -188,7 +188,7 @@
   function buildStats(catalog,snapshot,charId,build){
     const context=characterContext(catalog,snapshot,charId),gear=build || context.saved.equipment;
     const equipped=positiveIds(gear.equippedSkillIds ?? context.saved.equippedSkillIds);
-    const key=[gear.weaponId,gear.armorId,...(gear.accessoryIds || []),gear.visionId,'skills',...equipped.slice().sort((a,b)=>a-b)].join(',');
+    const key=[gear.weaponId,gear.armorId,...(gear.accessoryIds || []),gear.visionId,'skills',...equipped].join(',');
     let cache=buildStatsCache.get(context);
     if(!cache)buildStatsCache.set(context,cache=new Map());
     if(cache.has(key))return cache.get(key);

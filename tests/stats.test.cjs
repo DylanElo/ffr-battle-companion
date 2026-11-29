@@ -51,6 +51,10 @@ test('buildStats includes innate, Resonance, gear and equipped master passives w
   const empty=Stats.buildStats(catalog,snapshot,1,{...snapshot.characters[0].equipment,equippedSkillIds:[]});
   assert.equal(empty.stats.Defence,32,'explicit empty abilities removes the master grant but retains always-on effects');
   assert.equal(Stats.buildStats(catalog,snapshot,1).stats.Defence,40,'cache separates equipped ability loadouts');
+  const ordered=equippedSkillIds=>Stats.buildStats(catalog,snapshot,1,{weaponId:-1,armorId:-1,accessoryIds:[],visionId:-1,equippedSkillIds})
+    .passiveAnalysis.applied.filter(term=>[202,203].includes(term.passiveId)).map(term=>term.passiveId);
+  assert.deepEqual(ordered([202,300]),[202,203]);
+  assert.deepEqual(ordered([300,202]),[203,202],'preview follows the physical source order selected by the search');
 });
 
 test('buildStats defers combat-conditional stat effects instead of inventing a combat state',()=>{

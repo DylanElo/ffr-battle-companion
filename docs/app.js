@@ -1,15 +1,15 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=6';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=1';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=72';
+import {createOptimizerController} from './optimizer-controller.js?v=73';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation} from './build-details.js?v=14';
 import {shareCard, partyImage} from './share-image.js?v=7';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=8';
 import {equippableAbilities, abilityLoad, canEquip, validateAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult} from './abilities.js?v=6';
 import {describeItem, describeAbility} from './piece-details.js?v=3';
 import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=3';
-import {renderResultExplanations} from './result-explanations.js?v=5';
-import {renderUnlockRecommendations} from './unlock-ui.js?v=5';
+import {renderResultExplanations} from './result-explanations.js?v=6';
+import {renderUnlockRecommendations} from './unlock-ui.js?v=6';
 import {buildMetric,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=2';
 import {incomingControls, attackMatch} from './encounter-ui.js?v=1';
 
@@ -333,6 +333,37 @@ function buildTimeText(search) {
   const elapsed = Math.floor((Date.now()-search.startedAt)/1000);
   return search.limitMs ? `${elapsed}s of ${search.limitMs/1000}s` : `${elapsed}s elapsed`;
 }
+function exhaustiveCount(value) {
+  return BigInt(value ?? 0).toLocaleString();
+}
+function exhaustiveMissing(coverage) {
+  return [['eligible Resonances',coverage.missingVisionIds],['other Resonances with unknown Sync bonuses',coverage.missingSyncVisionIds?.filter(id=>!coverage.missingVisionIds?.includes(id))],['equipment items',coverage.missingEquipmentIds],['abilities',coverage.missingAbilityIds]]
+    .filter(([,ids])=>ids?.length).map(([label,ids])=>`${ids.length} ${label} (${ids.map(id=>'#'+id).join(', ')})`).join(' · ');
+}
+function exhaustiveCoverageHtml(scope) {
+  if(!scope)return '';
+  const layouts=exhaustiveCount(scope.gearEvaluations)+(scope.totalGearLayouts==null?'':' of '+exhaustiveCount(scope.totalGearLayouts));
+  const counts=[layouts+' gear and Resonance layouts '+(scope.completed?'checked':'started'),
+    exhaustiveCount(scope.loadoutEvaluations)+' ability loadouts finished'];
+  if(scope.actionEvaluations!=null)counts.push(exhaustiveCount(scope.actionEvaluations)+' command sequences checked in finished loadouts');
+  const current=!scope.completed && scope.detail?.checked!=null
+    ? ' The current loadout reached '+exhaustiveCount(scope.detail.checked)+' command sequences.' : '';
+  const missing=exhaustiveMissing(scope);
+  const coverageNote=scope.completed && scope.coverageComplete===false ? ' Coverage gaps are listed below.' : '';
+  return `<p class="dim small">${scope.completed?'Exhaustive search completed for the loaded catalog.':'Exhaustive search incomplete.'}${coverageNote} ${counts.join(' · ')}.${current}</p>
+    ${scope.actionScope?`<details><summary>Which command choices were compared?</summary><p>${h(scope.actionScope)}</p></details>`:''}
+    ${missing?`<p class="note">Missing catalog entries · ${h(missing)}. These fall outside this result.</p>`:''}
+    ${scope.excludedPolicies?.length?`<details open><summary>Command interactions outside the model</summary><ul>${scope.excludedPolicies.map(reason=>`<li>${h(reason)}</li>`).join('')}</ul></details>`:''}
+    ${scope.unclassifiedInventoryIds?.length?`<details><summary>Unknown inventory entries (${scope.unclassifiedInventoryIds.length})</summary><p>The loaded catalog could not identify the item type for ${h(scope.unclassifiedInventoryIds.map(id=>'#'+id).join(', '))}. Any equipment among these entries falls outside the comparison.</p></details>`:''}`;
+}
+function draftCommandRoute(member,build) {
+  if(!member?.evaluation?.turn)return null;
+  const gear=member.equipment, evaluation=member.evaluation;
+  const sameIds=(a,b)=>Array.isArray(a) && Array.isArray(b) && a.length===b.length && a.every((id,i)=>id===b[i]);
+  if(member.visionId!==build.visionId || gear.weaponId!==build.weaponId || gear.armorId!==build.armorId ||
+    !sameIds(gear.accessoryIds,build.accessoryIds) || !sameIds(evaluation.equippedSkillIds,build.equippedSkillIds))return null;
+  return {skillId:evaluation.skillId,equippedSkillIds:evaluation.equippedSkillIds,turn:evaluation.turn};
+}
 let unlockWorker = null, unlockRun = 0;
 function cancelUnlockSearch() { unlockRun++; unlockWorker?.terminate(); unlockWorker = null; ui.unlocks = null; }
 function cancelDeep() {
@@ -348,7 +379,7 @@ function findUnlocks() {
   if (refusal) { ui.unlocks = {error: refusal}; render(); return; }
   const id = unlockRun, charId = ui.charId, g = goalFor(charId);
   ui.unlocks = {busy: true, progress: 'Checking your owned Resonances…'};
-  const worker = unlockWorker = new Worker(new URL('./optimizer-worker.js?v=69', import.meta.url));
+  const worker = unlockWorker = new Worker(new URL('./optimizer-worker.js?v=70', import.meta.url));
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
     if (e.data.type === 'progress') ui.unlocks.progress = e.data.message;
@@ -374,16 +405,21 @@ function deepSearch() {
   const beforeReason = C.validPlan(catalog, snapshot, charId, before, plans, ui.reserve)
     || validateAbilities(before.equippedSkillIds || [], learnedFor(before.visionId), index);
   const pinned = !!(pins.locks.visionId || pins.locks.weaponId || pins.locks.armorId || pins.locks.accessoryIds.length || pins.locks.skillIds.length);
-  const limitMs=characterSearchMs(), startedAt=Date.now();
-  ui.deep = { busy: true, progress: 'Starting…', startedAt, limitMs, before, beforeReason, enemyId, goals, pinned, request: g, pick: 0 };
-  const worker = deepWorker = new Worker(new URL('./optimizer-worker.js?v=69', import.meta.url));
+  const exhaustive=ui.characterSearchMethod==='exhaustive';
+  const baselineRoute=exhaustive && !beforeReason?draftCommandRoute(ui.deep?.results?.[ui.deep.pick],before):null;
+  const limitMs=exhaustive?0:characterSearchMs(), startedAt=Date.now();
+  ui.deep = { busy: true, progress: 'Starting…', exhaustive:exhaustive?{completed:false}:null, startedAt, limitMs, before, beforeReason, enemyId, goals, pinned, request: g, pick: 0 };
+  const worker = deepWorker = new Worker(new URL('./optimizer-worker.js?v=70', import.meta.url));
   let checkpoint = null, previewAt = 0, previewPending = false;
   const finish = (result,status='ready',note='') => {
+    // A stop may reuse an older checkpoint. Progress counters can have advanced since that build.
+    const finalCounts=result===checkpoint?null:result.exhaustive;
+    const coverage=exhaustive?{...ui.deep.exhaustive,...finalCounts,completed:status==='exhaustive'}:null;
     ui.deep = { results: result.results, current: result.current, before, beforeReason, beforeEvaluation: result.before,
-      scenario: result.scenario, evidence: result.modelEvidence, pick: 0, enemyId, goals, pinned, request: g, status,
+      scenario: result.scenario, evidence: result.modelEvidence, pick: 0, enemyId, goals, pinned, request: g, status, exhaustive:coverage,
       lastProgress:ui.deep.progress, gearEvaluations:result.gearEvaluations, totalVisions:result.totalVisions,
       visionsSeeded:result.visionsSeeded, visionsCompared:result.visionsCompared, searchReasons:result.reasons || [],
-      note:note || (result.results.length?'':'No completed build matched this request within the search budget. Try relaxing a requirement or locking fewer pieces.') };
+      note:note || (result.results.length || exhaustive?'':'No completed build matched this request within the search budget. Try relaxing a requirement or locking fewer pieces.') };
     cancelDeep(); if (ui.deep.results.length) applyDeep(0); render();
   };
   const fail = message => {
@@ -392,7 +428,8 @@ function deepSearch() {
       member.evaluation={...member.evaluation,searchTruncated:true,warnings:[...(member.evaluation.warnings || []),`Search interrupted: ${message} Using the best completed legal build.`]};
       finish(checkpoint,'limited');
       ui.deep.error=message; render();
-    } else { ui.deep={error:message}; cancelDeep(); render(); }
+    } else if(exhaustive){ finish({results:[]},'limited'); ui.deep.error=message; render(); }
+    else { ui.deep={error:message}; cancelDeep(); render(); }
   };
   const stop = timed => {
     if (id !== deepRun) return;
@@ -402,6 +439,7 @@ function deepSearch() {
       member.evaluation={...member.evaluation,searchTruncated:true,warnings:[...(member.evaluation.warnings || []),message]};
       finish(checkpoint,timed?'limited':'stopped',timed?`${message} Kept the best completed build.`:'');
     }
+    else if(exhaustive){ finish({results:[]},'stopped','Stopped before a build completed. Your draft is unchanged.'); }
     else { ui.deep = {note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); render(); }
   };
   deepStop = () => stop(false);
@@ -419,12 +457,14 @@ function deepSearch() {
     if (e.data.type === 'checkpoint') {
       checkpoint = e.data.result;
       Object.assign(ui.deep,{results:checkpoint.results,scenario:checkpoint.scenario,evidence:checkpoint.modelEvidence});
+      if(exhaustive && checkpoint.exhaustive)ui.deep.exhaustive={...ui.deep.exhaustive,...checkpoint.exhaustive,completed:false};
       if (!previewAt || Date.now()-previewAt>=1000) { previewAt=Date.now(); previewPending=false; render(); }
       else previewPending=true;
       return;
     }
     if (e.data.type === 'progress') {
       ui.deep.progress = e.data.message;
+      if(exhaustive && e.data.exhaustive)ui.deep.exhaustive={...ui.deep.exhaustive,...e.data.exhaustive,completed:false};
       const progress=document.getElementById('deep-progress');
       if(progress)progress.textContent=e.data.message;
       return;
@@ -433,7 +473,12 @@ function deepSearch() {
     else {
       let result=e.data.result;
       if (checkpoint && (!result.results?.length || checkpoint.results[0].score>result.results[0].score)) {
-        result={...result,results:checkpoint.results,approximate:true};
+        result={...result,results:checkpoint.results,approximate:true,exhaustive:exhaustive?{...result.exhaustive,completed:false}:undefined};
+      }
+      if(exhaustive){
+        const completed=result.exhaustive?.completed===true;
+        finish(result,completed?'exhaustive':'limited',completed?'':'The exhaustive search ended before every modeled combination was checked.');
+        return;
       }
       const ev=result.results?.[0]?.evaluation,limited=result.timeLimited || result.approximate || ev?.searchTruncated || ev?.jointSearchTruncated;
       const note=result.timeLimited?`Time-limited search finished. ${result.results.length?'Kept the best completed build.':'No legal build finished.'}`:'';
@@ -441,11 +486,12 @@ function deepSearch() {
     }
   };
   worker.onerror = e => { if (id === deepRun && ui.charId === charId) fail(e.message || 'The search couldn’t start.'); };
-  worker.postMessage({ id, mode: 'single', catalog, snapshot, characterId: charId, enemyId, baseline: beforeReason ? null : before, taken: [...takenVisions()],
+  worker.postMessage({ id, mode: 'single', catalog, snapshot, characterId: charId, enemyId, baseline: beforeReason ? null : before, ...(baselineRoute?{baselineRoute}:{}), taken: [...takenVisions()],
     available: [...C.stock(snapshot, charId, plans, ui.reserve)],
     options: { goals, actionId:g.actionId,requirements:g.requirements,difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType, broken: false, critical: false, minHealers: 0, minProtectors: 0,
-      perLoadoutBudget: gearTrialsPerVision, candidatesPerVision: 4, maxEvaluations: characterGearBudget, characterSearchMs:limitMs,
-      visionIds: pins.visionIds, locks: pins.locks } });
+      ...(exhaustive?{exhaustive:true}:{perLoadoutBudget:gearTrialsPerVision,candidatesPerVision:4,maxEvaluations:characterGearBudget}),
+      characterSearchMs:limitMs, visionIds:pins.visionIds, locks:exhaustive?{...pins.locks,
+        accessorySlots:before.accessoryIds.map((value,i)=>before.locks.accessories[i] && value>0?value:null)}:pins.locks } });
   render();
 }
 function applyDeep(i) {
@@ -552,7 +598,8 @@ function characters() {
     ${warning ? `<p class="note">${h(warning)}</p>` : ''}
   </section>`;
   const result = deepResult(), evaluation = ui.deep?.results?.[ui.deep.pick]?.evaluation;
-  const resultSummary = evaluation ? `${ui.deep.busy?'Best so far':ui.deep.status==='stopped'?'Stopped · best found':ui.deep.status==='limited'?'Best found among builds checked':'Build ready'} · ${buildMetric(evaluation,ui.deep.goals)}` : 'Build results';
+  const completedLabel=ui.deep?.exhaustive?.coverageComplete===false?'Best modeled build · coverage gaps':'Highest modeled score in loaded catalog';
+  const resultSummary = evaluation ? `${ui.deep.busy?'Best so far':ui.deep.status==='exhaustive'?completedLabel:ui.deep.status==='stopped'?'Stopped · best found':ui.deep.status==='limited'?'Best found among builds checked':'Build ready'} · ${buildMetric(evaluation,ui.deep.goals)}` : 'Build results';
   return `<div class="chars">${roster}<div class="character-workspace">${card}<section class="window build-controls">${deepPanel(native)}</section>
     ${result ? `<details class="window build-analysis" data-keep="build-analysis"><summary data-key="build-analysis">${h(resultSummary)} <span class="dim small">— View details</span></summary>${result}</details>` : ''}
     <div class="loadout-grid">${equip}<section class="window ability-panel" aria-label="Abilities and effects">${equipTabs(native, v, available)}</section></div>
@@ -576,6 +623,9 @@ function knownBuildActions() {
 }
 function deepPanel(native) {
   const g = goalFor(ui.charId), d = ui.deep || {}, busy = !!d.busy, locked = draft.locks.vision && Number(draft.visionId) > 0;
+  const exhaustive=ui.characterSearchMethod==='exhaustive';
+  const excluded=exhaustive?takenVisions():null;
+  const eligibleMissing=exhaustive?catalogCoverage(snapshot.resonances.filter(row=>(!locked || row.id===draft.visionId) && !excluded.has(row.id)),index.visions).missing:[];
   const enemies = catalog.enemies.filter(e => e.isBoss || e.id === g.enemyId).sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
   return `<div class="deep">
     <div class="build-intro"><h3>Build ${h(native.name)}</h3><p class="dim small">Fill unlocked slots with your owned gear and abilities.</p></div>
@@ -588,8 +638,11 @@ function deepPanel(native) {
       ${incomingControls('deep', g, g.enemyId !== 'general', busy)}
     </details>
     ${locked ? `<p class="dim small">Builds around ${h(name('visions', draft.visionId))}.</p>` : ''}
-    <p class="dim small">Checks starting gear, then tries up to ${gearTrialsPerVision} gear changes per Resonance within a shared budget of ${characterGearBudget.toLocaleString()} gear evaluations.</p>
-    <div class="toolbar"><label class="small">Search time <select id="deep-search-limit" ${busy?'disabled':''}>${[...characterSearchLimits].map(([value,label])=>opt(value,label,characterSearchMs()===value)).join('')}</select></label>
+    <label class="small">Search method <select id="deep-search-method" ${busy?'disabled':''}>${opt('standard','Standard',!exhaustive)}${opt('exhaustive','Exhaustive',exhaustive)}</select></label>
+    ${exhaustive?`<p class="dim small">Checks every legal gear and ability loadout for the eligible Resonances in your loaded catalog, using your pins and reservations. Builds compete on your goal over five modeled rounds against your boss. The simulator controls Limit Burst and Finish timing. Keep this tab open while it runs, or stop to keep the best build found.</p>
+      ${eligibleMissing.length?`<p class="note">${eligibleMissing.length} eligible owned Resonance${eligibleMissing.length===1?' is':'s are'} missing from the loaded catalog. Open Game data for the IDs or to import your installed catalog.</p>`:''}`
+      :`<p class="dim small">Checks starting gear, then tries up to ${gearTrialsPerVision} gear changes per Resonance within a shared budget of ${characterGearBudget.toLocaleString()} gear evaluations.</p>`}
+    <div class="toolbar">${exhaustive?'':`<label class="small">Search time <select id="deep-search-limit" ${busy?'disabled':''}>${[...characterSearchLimits].map(([value,label])=>opt(value,label,characterSearchMs()===value)).join('')}</select></label>`}
       ${busy ? `<span class="dim small"><span id="deep-progress" role="status">${h(d.progress)}</span> · <span id="deep-search-time">${h(buildTimeText(d))}</span></span><button type="button" id="deep-cancel" data-key="deep-cancel">${d.results?.length?'Stop and keep best':'Stop'}</button>`
       : `<button type="button" class="primary" id="deep" data-key="deep-cancel">Build</button><button type="button" id="saved-gear">Reset</button>${d.before && d.results?.length ? `<button type="button" id="restore-build" ${d.restored ? 'disabled' : ''}>Restore pre-Build draft</button>${d.restored ? '<button type="button" id="retry-build">Try selected result</button>' : ''}` : ''}`}</div>
     ${d.error ? `<p class="bad small" role="alert">${h(d.error)}</p>` : ''}
@@ -602,7 +655,8 @@ function deepResult() {
   const d = ui.deep;
   if (!d?.results) return '';
   const against = d.enemyId === 'general' ? 'any fight' : name('enemies', d.enemyId);
-  if (!d.results.length) return `<div class="deep-result"><p>${d.status==='limited' || d.request?.actionId || Object.values(d.request?.requirements || {}).some(Boolean)?'No matching build finished within the search budget. Try a longer search or adjust the requirements.':d.pinned ? 'Nothing fits with your pinned pieces.' : `No usable attack was found against ${h(against)}.`}</p></div>`;
+  const scope=d.exhaustive,coverage=d.busy?'':exhaustiveCoverageHtml(scope);
+  if (!d.results.length) return `<div class="deep-result">${coverage}<p>${scope?(scope.completed?'No legal build in the searched catalog met your requirements.':'No matching build finished before the search ended.'):(d.status==='limited' || d.request?.actionId || Object.values(d.request?.requirements || {}).some(Boolean)?'No matching build finished within the search budget. Try a longer search or adjust the requirements.':d.pinned ? 'Nothing fits with your pinned pieces.' : `No usable attack was found against ${h(against)}.`)}</p></div>`;
   const r = d.results[d.pick], ev = r.evaluation, limits = ev.limitUses || [], outOfMp = ev.mpExhaustedRounds || [];
   const n = v => Math.round(Number(v) || 0).toLocaleString();
   const facts = [ev.firstStagger ? `Staggers in round ${ev.firstStagger}` : '', limits.length ? `Limit Burst in round ${limits.map(u => u.round).join(', ')}` : '',
@@ -613,12 +667,13 @@ function deepResult() {
     <div class="deep-head">${enemyFace(d.enemyId, 'sm')}<span>vs ${h(against)}</span>
       <span class="deep-num"><b>${h(buildMetric(ev,d.goals))}</b></span></div>
     ${renderRequirementChecks(ev,d.request)}
-    ${!d.busy && Number.isFinite(d.gearEvaluations) && Number.isFinite(d.totalVisions) ? `<p class="dim small">${n(d.gearEvaluations)} of ${n(characterGearBudget)} main gear evaluations used · starting builds checked for ${n(d.visionsSeeded)} of ${n(d.totalVisions)} Resonance choices · alternate gear checked for ${n(d.visionsCompared)} of ${n(d.totalVisions)}.</p>` : ''}
+    ${coverage}
+    ${!scope && !d.busy && Number.isFinite(d.gearEvaluations) && Number.isFinite(d.totalVisions) ? `<p class="dim small">${n(d.gearEvaluations)} of ${n(characterGearBudget)} main gear evaluations used · starting builds checked for ${n(d.visionsSeeded)} of ${n(d.totalVisions)} Resonance choices · alternate gear checked for ${n(d.visionsCompared)} of ${n(d.totalVisions)}.</p>` : ''}
     ${d.searchReasons?.includes('fixed route during gear comparisons') ? '<p class="dim small">Gear swaps were scored using a fixed command sequence. Other gear and command combinations may score higher.</p>' : ''}
     ${d.searchReasons?.includes('ability search bound') ? '<p class="dim small">The ability search compared a shortlist of legal combinations.</p>' : ''}
     ${!d.busy && !Number.isFinite(d.gearEvaluations) && d.lastProgress && ['limited','stopped'].includes(d.status) ? `<p class="dim small">Last update · ${h(d.lastProgress)}</p>` : ''}
     ${d.status==='stopped'?'<p class="note">Stopped early. This is the best completed build found before you stopped.</p>':''}
-    ${renderResultExplanations({evaluation: ev, scenario: d.scenario, enemyName: against, goals: d.goals, pinned: d.pinned, evidence: d.evidence})}
+    ${renderResultExplanations({evaluation: ev, scenario: d.scenario, enemyName: against, goals: d.goals, pinned: d.pinned, evidence: d.evidence, exhaustive:scope})}
     ${buildComparison(d, r)}
     <div class="member-hit">${moveDetails(ev, index)}</div>
     ${attackMatch(ev, index.enemies.get(d.enemyId))}
@@ -1151,6 +1206,7 @@ document.addEventListener('change', e => {
   else if (t.name === 'deep-goal') { cancelDeep(); ui.deep = null; const cur = goalFor(ui.charId).goals; setGoal(ui.charId, { goals: t.checked ? [...cur, t.value] : cur.filter(x => x !== t.value) }); }
   else if (t.id === 'next-enemy') { if (t.value !== 'general') ui.enemyId = +t.value; optimizerController.setAgainst(t.value === 'general' ? 'general' : 'enemy'); }
   else if (t.id === 'deep-search-limit') { if(!ui.deep?.busy && characterSearchLimits.has(Number(t.value))) ui.characterSearchMs=Number(t.value); }
+  else if (t.id === 'deep-search-method') { if(!ui.deep?.busy && ['standard','exhaustive'].includes(t.value))ui.characterSearchMethod=t.value; }
   else if (t.id === 'deep-incoming-mode') { setGoal(ui.charId, { incomingMode: t.value }); cancelDeep(); ui.deep = null; }
   else if (t.id === 'deep-incoming-damage') { setGoal(ui.charId, { incomingDamage: t.value }); cancelDeep(); ui.deep = null; }
   else if (t.id === 'deep-incoming-type') { setGoal(ui.charId, { incomingType: t.value }); cancelDeep(); ui.deep = null; }
