@@ -104,22 +104,28 @@ export function renderOptimizer({ catalog, snapshot, state = {}, effectPlans = {
   const off = busy ? 'disabled' : '';
   const toggle = (id, on, label) => `<label class="chip-check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} ${off}><span>${label}</span></label>`;
   const settings = `<div class="party-controls">
-      ${fixedAgainst ? '' : `<label class="against"><span class="dim small">Against</span><select id="optimizer-against" ${off}>${[['enemy', 'This enemy'], ['general', 'Any fight']].map(([id, label]) => option(id, label, (state.against || 'enemy') === id)).join('')}</select></label>`}
-      <span class="dim small">Build for</span><div class="chips" role="group" aria-label="Build for">${[['damage', 'Damage'], ['stagger', 'Stagger'], ['limit', 'Limit Burst'], ['durability', 'Durability'], ['healing', 'Ally healing'], ['protection', 'Ally protection'], ['support', 'Offensive support']].map(([id, label]) => `<label class="chip-check"><input type="checkbox" data-party-goal="${id}" ${list(state.goals).includes(id) ? 'checked' : ''} ${off}><span>${label}</span></label>`).join('')}</div>
-      <span class="dim small">Must have</span>${toggle('optimizer-healer', state.minHealers, 'Healer')}${toggle('optimizer-protector', state.minProtectors, 'Protection')}
-      ${partyBattleSetup({people,characters:indexes.characters,choices,plans:effectPlans,fixed,busy})}
-      <details class="more" data-keep="party-more"><summary>More</summary><div>
-        <p class="dim small">Always in the party</p>
+      <div class="party-row">
+        ${fixedAgainst ? '' : `<label class="against"><span class="dim small">Against</span><select id="optimizer-against" ${off}>${[['enemy', 'This enemy'], ['general', 'Any fight']].map(([id, label]) => option(id, label, (state.against || 'enemy') === id)).join('')}</select></label>`}
+        <div class="party-group"><span class="dim small party-label">Build for</span><div class="chips" role="group" aria-label="Build for">${[['damage', 'Damage'], ['stagger', 'Stagger'], ['limit', 'Limit Burst'], ['durability', 'Durability'], ['healing', 'Ally healing'], ['protection', 'Ally protection'], ['support', 'Offensive support']].map(([id, label]) => `<label class="chip-check"><input type="checkbox" data-party-goal="${id}" ${list(state.goals).includes(id) ? 'checked' : ''} ${off}><span>${label}</span></label>`).join('')}</div></div>
+        <div class="party-group"><span class="dim small party-label">Must have</span><div class="chips">${toggle('optimizer-healer', state.minHealers, 'Healer')}${toggle('optimizer-protector', state.minProtectors, 'Protection')}</div></div>
+        <div class="party-cta">
+          ${busy ? `<button type="button" data-cancel-party data-key="party-build-action">${results.length?'Stop and keep best':'Stop'}</button>` : `<button type="button" class="primary" data-solve-party data-key="party-build-action" ${people.length < 4 ? 'disabled' : ''}>${result ? 'Search again' : 'Find the best party'}</button>`}
+        </div>
+      </div>
+      ${people.length ? `<div class="party-row party-locks-row">
+        <span class="dim small party-label">Lock into party${fixed.length ? ` (${fixed.length}/4)` : ''}</span>
         <div class="locks">${people.map(c => `<label class="chip-check"><input type="checkbox" data-optimizer-lock="${c.id}" ${fixed.includes(Number(c.id)) ? 'checked' : ''} ${busy || fixed.length >= 4 && !fixed.includes(Number(c.id)) ? 'disabled' : ''}><span>${face(`unit${c.id}`, 'sm')}${h(indexes.characters.get(Number(c.id)).name)}</span></label>`).join('')}</div>
-        <details data-keep="party-expert"><summary>Expert scenario</summary><div class="expert">
+      </div>` : ''}
+      <div class="party-advanced-row">
+        ${partyBattleSetup({people,characters:indexes.characters,choices,plans:effectPlans,fixed,busy})}
+        <details class="party-expert-panel" data-keep="party-expert"><summary>Expert scenario</summary><div class="expert">
           <label>Difficulty <select id="optimizer-difficulty" ${off}>${[['save', 'From save'], ['Easy', 'Easy'], ['Normal', 'Normal'], ['Expert', 'Expert']].map(([id, label]) => option(id, label, (state.difficulty || 'save') === id)).join('')}</select></label>
           <label>MP available <input type="number" id="optimizer-mp" min="0" max="100" step="1" value="${h(state.mpPercent ?? 100)}" ${off}>%</label>
           ${incomingControls('optimizer', state, state.against !== 'general' && Number(state.enemyId) > 0, busy)}
           <label class="check"><input type="checkbox" id="optimizer-broken" ${state.broken ? 'checked' : ''} ${off}> Enemy already broken</label>
           <label class="check"><input type="checkbox" id="optimizer-critical" ${state.critical ? 'checked' : ''} ${off}> Assume critical hits</label>
         </div></details>
-      </div></details>
-      ${busy ? `<button type="button" data-cancel-party data-key="party-build-action">${results.length?'Stop and keep best':'Stop'}</button>` : `<button type="button" class="primary" data-solve-party data-key="party-build-action" ${people.length < 4 ? 'disabled' : ''}>${result ? 'Search again' : 'Find the best party'}</button>`}
+      </div>
     </div>`;
   let body;
   if (results.length) body = `${busy ? `<p id="party-progress" role="status">Best party so far. ${h(state.progress)}</p>` : result.stopMessage ? `<p class="dim small">${h(result.stopMessage)} Showing the best completed party.</p>` : result.approximate ? '<p class="dim small">Best party found within the search budget.</p>' : ''}

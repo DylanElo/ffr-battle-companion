@@ -1,10 +1,10 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=7';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=2';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=77';
+import {createOptimizerController} from './optimizer-controller.js?v=78';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation} from './build-details.js?v=15';
 import {shareCard, partyImage} from './share-image.js?v=8';
-import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=9';
+import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=10';
 import {equippableAbilities, abilityLoad, canEquip, validateAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft} from './abilities.js?v=7';
 import {describeItem, describeAbility} from './piece-details.js?v=4';
 import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=4';
@@ -13,13 +13,14 @@ import {renderUnlockRecommendations} from './unlock-ui.js?v=8';
 import {buildMetric,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=3';
 import {incomingControls, attackMatch} from './encounter-ui.js?v=3';
 import {characterBattleSetup,characterEffectResult} from './battle-setup-ui.js?v=1';
+import {defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=2';
 
 const C = globalThis.Companion;
 const $ = s => document.querySelector(s);
 const h = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const ELEMENTS = ['Fire', 'Ice', 'Wind', 'Earth', 'Thunder', 'Water', 'Light', 'Dark'];
 const EMPTY = { inventory: [], characters: [], resonances: [], party: [] };
-const VIEWS = [['characters', 'Characters'], ['bosses', 'Bosses'], ['resonances', 'Resonances'], ['party', 'Team ideas']];
+const VIEWS = [['characters', 'Characters'], ['party', 'Team Builder'], ['bosses', 'Bosses'], ['resonances', 'Resonances'], ['finder', 'Finder']];
 const REPORT_URL = 'https://github.com/DylanElo/ffr-battle-companion/issues/new';
 
 let goals = {};
@@ -42,7 +43,7 @@ let builtInCatalog, installedRecord = null, catalogMessage = '', catalogBusy = f
 const ui = { kitId: 0, enemyQ: '', bossOnly: true, enemyId: 0, bossId: 0, perspective: 0, charId: 0,
   reserve: true, kitQ: '', ownedOnly: true, gearQ: '', fightTab: 'resonances', charTab: 'abilities', deep: null, openSlot: null, slotQ: '',
   abilityFilters: {q: '', kind: 'all', affordable: false}, transferOpen: false, transferHash: '', transferIssues: [], unlocks: null,
-  rf: { tags: [], targets: [], calcs: [], elements: [] }, rfUnlocked: false };
+  rf: { tags: [], targets: [], calcs: [], elements: [] }, rfUnlocked: false, finder: defaultFinderState() };
 
 const NOUNS = { characters: 'character', visions: 'Resonance', equipment: 'item', skills: 'ability', passives: 'ability', masterSkills: 'ability', enemies: 'enemy' };
 const name = (kind, id) => index[kind]?.get(Number(id))?.name ?? (Number(id) > 0 ? `Unknown ${NOUNS[kind] || 'entry'} #${id}` : 'Empty');
@@ -240,11 +241,15 @@ function encounterLevel(enemy) {
 
 function welcome() {
   return `<section class="window welcome">
-    <h2>Build your characters, one at a time</h2>
-    <p class="sub">Load your save, pick a character and a goal, place the gear and Resonance you want, then keep it as a plan.</p>
+    <h2>Plan your party and gear with real game math</h2>
+    <p class="sub">Load your save once, then build characters, optimize a 4-person team for any boss, or search every item, ability, and passive.</p>
+    <div class="welcome-steps">
+      <div><b>1. Load your save</b><p class="dim small">Reads your owned Resonances, gear, Sync points, and learned skills locally.</p></div>
+      <div><b>2. Pick a fight & build</b><p class="dim small">Auto-build one character or a full team, or browse gear & debuff synergies manually.</p></div>
+      <div><b>3. Equip in one click</b><p class="dim small">Download an updated save copy with a backup — nothing is ever uploaded.</p></div>
+    </div>
     <div class="toolbar"><label class="load"><input type="file" accept=".sav" data-pick><span>Load your save</span></label>${whereHelp}</div>
-    <p class="dim small">Your save stays on your computer. Nothing is uploaded.</p>
-    <p class="dim small">No save handy? Look up <button type="button" class="ghost" data-view="bosses">bosses</button> or <button type="button" class="ghost" data-view="resonances">Resonances</button>.</p>
+    <p class="dim small">No save handy? Explore the <button type="button" class="ghost" data-view="finder">Gear & Ability Finder</button>, <button type="button" class="ghost" data-view="bosses">Bosses</button>, or <button type="button" class="ghost" data-view="resonances">Resonances</button>.</p>
   </section>`;
 }
 
@@ -271,16 +276,22 @@ function bosses() {
     .sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
   if (!list.some(e => e.id === ui.bossId)) ui.bossId = list[0]?.id ?? 0;
   const enemy = index.enemies.get(ui.bossId);
+  const weakOf = e => enemyRes(e).filter(([, r]) => r === 'Weakness').map(([x]) => x);
+  const enemyWeak = enemy ? weakOf(enemy) : [];
   return `<div class="split">
     <section class="window" aria-label="Choose an enemy">
       <input type="search" id="enemy-q" data-key="enemy-q" placeholder="Search enemies" value="${h(ui.enemyQ)}" aria-label="Search enemies">
       <label class="check"><input type="checkbox" id="boss-only" ${ui.bossOnly ? 'checked' : ''}> Bosses only</label>
-      <ul class="pick" role="listbox" aria-label="Enemies">${list.map(e => `<li role="option" tabindex="0" data-enemy="${e.id}" data-key="e${e.id}" aria-selected="${e.id === ui.bossId}">${enemyFace(e.id, 'sm')}<span>${h(e.name)}${variantDetails.has(e.id) ? `<small>${h(variantDetails.get(e.id))}</small>` : ''}</span><small>Lv ${e.level}</small></li>`).join('') || '<li class="dim">No enemies match.</li>'}</ul>
+      <ul class="pick" role="listbox" aria-label="Enemies">${list.map(e => {
+        const dots = weakOf(e).map(x => `<i class="el-dot ${h(x)}" title="Weak to ${h(x)}"></i>`).join('');
+        return `<li role="option" tabindex="0" data-enemy="${e.id}" data-key="e${e.id}" aria-selected="${e.id === ui.bossId}">${enemyFace(e.id, 'sm')}<span>${h(e.name)}${variantDetails.has(e.id) ? `<small>${h(variantDetails.get(e.id))}</small>` : ''}</span>${dots ? `<span class="boss-dots">${dots}</span>` : ''}<small>Lv ${e.level}</small></li>`;
+      }).join('') || '<li class="dim">No enemies match.</li>'}</ul>
     </section>
     ${enemy ? `<div class="stack">
       <section class="window">${bossCard(enemy)}
-        ${hasSave() ? `<div class="toolbar"><button type="button" class="primary" data-party-for="${enemy.id}">Build a party for ${h(enemy.name)}</button>
-          <button type="button" data-character-for="${enemy.id}">Build ${h(name('characters', ui.perspective))} for this fight</button></div>` : ''}</section>
+        <div class="toolbar">${hasSave() ? `<button type="button" class="primary" data-party-for="${enemy.id}">Build a party for ${h(enemy.name)}</button>
+          <button type="button" data-character-for="${enemy.id}">Build ${h(name('characters', ui.perspective))} for this fight</button>` : ''}
+          ${enemyWeak.length ? `<button type="button" class="ghost" data-find-elements="${h(enemyWeak.join(','))}">Find ${h(enemyWeak.join(' / '))} gear & skills</button>` : ''}</div></section>
       <section class="window">${fightDetails(enemy)}</section>
     </div>` : '<section class="window"><p class="dim">No enemy selected.</p></section>'}
   </div>`;
@@ -636,6 +647,7 @@ function characters() {
   const equip = `<section class="window equip">
     <div class="loadout-head"><div><h3>Loadout</h3><p class="dim small">Edit a piece, or lock it to keep it when building.</p></div>
     <div class="toolbar">
+      <button type="button" class="ghost" data-find-for="${ui.charId}">Find gear & effects</button>
       ${isPlan ? `<span class="planned">Plan saved</span><button type="button" class="ghost" data-release="${ui.charId}">Remove plan</button>`
         : `<button type="button" class="primary" id="keep" ${warning || !changed ? 'disabled' : ''}>Keep as plan</button>`}
     </div></div>
@@ -646,10 +658,11 @@ function characters() {
   const result = deepResult(), evaluation = ui.deep?.results?.[ui.deep.pick]?.evaluation;
   const completedLabel=ui.deep?.exhaustive?.coverageComplete===false?'Best modeled build · coverage gaps':'Highest modeled score in loaded catalog';
   const resultSummary = evaluation ? `${ui.deep.busy?'Best so far':ui.deep.status==='exhaustive'?completedLabel:ui.deep.status==='stopped'?'Stopped · best found':ui.deep.status==='limited'?'Best found among builds checked':'Build ready'} · ${buildMetric(evaluation,ui.deep.goals)}` : 'Build results';
+  const unlockOpen = Boolean(ui.unlocks?.busy || ui.unlocks?.results || ui.unlocks?.error);
   return `<div class="chars">${roster}<div class="character-workspace">${card}<section class="window build-controls">${deepPanel(native)}</section>
-    ${result ? `<details class="window build-analysis" data-keep="build-analysis"><summary data-key="build-analysis">${h(resultSummary)} <span class="dim small">— View details</span></summary>${result}</details>` : ''}
+    ${result ? `<details class="window build-analysis" data-keep="build-analysis" open><summary data-key="build-analysis">${h(resultSummary)}</summary>${result}</details>` : ''}
     <div class="loadout-grid">${equip}<section class="window ability-panel" aria-label="Abilities and effects">${equipTabs(native, v, available)}</section></div>
-    ${renderUnlockRecommendations({state: ui.unlocks, indexes: index, parameterNames: globalThis.CompanionStats.parameterNames, buildBusy: !!ui.deep?.busy})}</div></div>${picker}`;
+    <details class="window unlock-wrap" data-keep="unlock-wrap"${unlockOpen ? ' open' : ''}><summary>Next useful Sync unlocks <span class="dim small">— preview upcoming Resonance milestones</span></summary>${renderUnlockRecommendations({state: ui.unlocks, indexes: index, parameterNames: globalThis.CompanionStats.parameterNames, buildBusy: !!ui.deep?.busy})}</details></div></div>${picker}`;
 }
 
 // The one build tool: Resonance (or the one you locked), gear, attack, abilities and passives, searched together.
@@ -676,25 +689,35 @@ function deepPanel(native) {
   const excluded=exhaustive?takenVisions():null;
   const eligibleMissing=exhaustive?catalogCoverage(snapshot.resonances.filter(row=>(!locked || row.id===draft.visionId) && !excluded.has(row.id)),index.visions).missing:[];
   const enemies = catalog.enemies.filter(e => e.isBoss || e.id === g.enemyId).sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
+  const targetBoss = g.enemyId !== 'general' ? index.enemies.get(Number(g.enemyId)) : null;
+  const targetWeak = targetBoss ? enemyRes(targetBoss).filter(([, r]) => r === 'Weakness').map(([x]) => x) : [];
   return `<div class="deep">
-    <div class="build-intro"><h3>Build ${h(native.name)}</h3><p class="dim small">Fill unlocked slots with your owned gear and abilities.</p></div>
+    <div class="build-intro"><h3>Build ${h(native.name)}</h3><p class="dim small">Choose your goal and target fight, then let Build fill unlocked slots.</p></div>
     <div class="chips" role="group" aria-label="Build for">${[['damage', 'Damage'], ['stagger', 'Stagger'], ['limit', 'Limit Burst'], ['durability', 'Durability'], ['healing', 'Ally healing'], ['protection', 'Ally protection']].map(([id, label]) =>
       `<label class="chip-check"><input type="checkbox" name="deep-goal" value="${id}" ${g.goals.includes(id) ? 'checked' : ''} ${busy ? 'disabled' : ''}><span>${label}</span></label>`).join('')}</div>
-    ${renderBuildRequest({goal:g,actions:knownBuildActions(),busy})}
     <label class="against"><span class="dim small">Against</span>
-      <select id="deep-enemy" ${busy ? 'disabled' : ''}>${opt('general', 'Any fight (a typical boss at your level)', g.enemyId === 'general')}${enemies.map(e => opt(e.id, `${e.name} (${encounterLevel(e)})`, e.id === g.enemyId)).join('')}</select></label>
-    ${characterBattleSetup({character:native,choices:globalThis.CompanionPassives.battleEffectOptions(catalog),opening,selected:g.assumedEffects,busy})}
-    <details data-keep="deep-advanced"><summary>Expert scenario</summary>
-      ${incomingControls('deep', g, g.enemyId !== 'general', busy)}
-    </details>
-    ${locked ? `<p class="dim small">Builds around ${h(name('visions', draft.visionId))}.</p>` : ''}
-    <label class="small">Search method <select id="deep-search-method" ${busy?'disabled':''}>${opt('standard','Standard',!exhaustive)}${opt('exhaustive','Exhaustive',exhaustive)}</select></label>
-    ${exhaustive?`<p class="dim small">Checks every legal gear and ability loadout for the eligible Resonances in your loaded catalog, using your pins and reservations. Builds compete on your goal over five modeled rounds against your boss. The simulator controls Limit Burst and Finish timing. Keep this tab open while it runs, or stop to keep the best build found.</p>
-      ${eligibleMissing.length?`<p class="note">${eligibleMissing.length} eligible owned Resonance${eligibleMissing.length===1?' is':'s are'} missing from the loaded catalog. Open Game data for the IDs or to import your installed catalog.</p>`:''}`
-      :`<p class="dim small">Checks starting gear, then tries up to ${gearTrialsPerVision} gear changes per Resonance within a shared budget of ${characterGearBudget.toLocaleString()} gear evaluations.</p>`}
-    <div class="toolbar">${exhaustive?'':`<label class="small">Search time <select id="deep-search-limit" ${busy?'disabled':''}>${[...characterSearchLimits].map(([value,label])=>opt(value,label,characterSearchMs()===value)).join('')}</select></label>`}
+      <select id="deep-enemy" ${busy ? 'disabled' : ''}>${opt('general', 'Any fight (a typical boss at your level)', g.enemyId === 'general')}${enemies.map(e => opt(e.id, `${e.name} (${encounterLevel(e)})`, e.id === g.enemyId)).join('')}</select>
+      ${targetWeak.length ? `<span class="deep-weak">Weak to ${targetWeak.map(x => el(x)).join('')}</span>` : ''}</label>
+    <div class="toolbar">
       ${busy ? `<span class="dim small"><span id="deep-progress" role="status">${h(d.progress)}</span> · <span id="deep-search-time">${h(buildTimeText(d))}</span></span><button type="button" id="deep-cancel" data-key="deep-cancel">${d.results?.length?'Stop and keep best':'Stop'}</button>`
       : `<button type="button" class="primary" id="deep" data-key="deep-cancel">Build</button><button type="button" id="saved-gear">Reset</button>${d.before && d.results?.length ? `<button type="button" id="restore-build" ${d.restored ? 'disabled' : ''}>Restore pre-Build draft</button>${d.restored ? '<button type="button" id="retry-build">Try selected result</button>' : ''}` : ''}`}</div>
+    ${locked ? `<p class="dim small deep-pin-note">Builds around <b>${h(name('visions', draft.visionId))}</b> (locked below).</p>` : ''}
+    <div class="deep-options">
+      ${characterBattleSetup({character:native,choices:globalThis.CompanionPassives.battleEffectOptions(catalog),opening,selected:g.assumedEffects,busy})}
+      ${renderBuildRequest({goal:g,actions:knownBuildActions(),busy})}
+      <details data-keep="deep-advanced"><summary>Search & expert options${exhaustive ? ' · Exhaustive' : ''}</summary>
+        <div class="deep-advanced-body">
+          <div class="deep-search-row">
+            <label class="small">Search method <select id="deep-search-method" ${busy?'disabled':''}>${opt('standard','Standard (fast)',!exhaustive)}${opt('exhaustive','Exhaustive (every combo)',exhaustive)}</select></label>
+            ${exhaustive?'':`<label class="small">Search time <select id="deep-search-limit" ${busy?'disabled':''}>${[...characterSearchLimits].map(([value,label])=>opt(value,label,characterSearchMs()===value)).join('')}</select></label>`}
+          </div>
+          ${exhaustive?`<p class="dim small">Checks every legal gear and ability loadout for eligible Resonances in your catalog. Stop anytime to keep the best build found.</p>
+            ${eligibleMissing.length?`<p class="note">${eligibleMissing.length} eligible owned Resonance${eligibleMissing.length===1?' is':'s are'} missing from the loaded catalog. Open Game data to import your installed catalog.</p>`:''}`
+            :`<p class="dim small">Tests up to ${gearTrialsPerVision} gear changes per Resonance within a ${characterGearBudget.toLocaleString()}-evaluation budget.</p>`}
+          ${incomingControls('deep', g, g.enemyId !== 'general', busy)}
+        </div>
+      </details>
+    </div>
     ${d.error ? `<p class="bad small" role="alert">${h(d.error)}</p>` : ''}
     ${d.note ? `<p class="dim small" role="status">${h(d.note)}</p>` : ''}
   </div>`;
@@ -835,12 +858,16 @@ function visibleFacts(v) {
 }
 
 function filterPanel(active) {
-  return `<details class="filters" data-keep="res-filters" ${active ? 'open' : ''}><summary>Filter by effect${active ? ` <b>(${active})</b>` : ''}</summary>
-    ${FILTER_GROUPS.map(([label, key, chips]) => `<div class="fgroup"><span class="dim small">${label}</span><div class="chips">${chips.map(([value, text]) =>
-      `<button type="button" class="chip" data-rf="${key}:${value}" aria-pressed="${ui.rf[key].includes(value)}">${h(text)}</button>`).join('')}</div></div>`).join('')}
-    ${hasSave() ? `<div class="unlocked-for"><label class="check"><input type="checkbox" id="rf-unlocked" ${ui.rfUnlocked ? 'checked' : ''}> Only unlocked for</label>
-      <select id="rf-perspective" aria-label="Character">${recruited().map(c => opt(c.id, name('characters', c.id), c.id === ui.perspective)).join('')}</select></div>` : ''}
-    ${active ? '<button type="button" class="ghost" data-rf-clear>Clear filters</button>' : ''}
+  return `<details class="filters finder-drawer" data-keep="res-filters" ${active ? 'open' : ''}><summary>Filter by effect${active ? ` <b>(${active} active)</b>` : ''}</summary>
+    <div class="finder-filter-grid">
+      ${FILTER_GROUPS.map(([label, key, chips]) => `<div class="fgroup"><span class="dim small">${label}</span><div class="chips">${chips.map(([value, text]) =>
+        `<button type="button" class="chip" data-rf="${key}:${value}" aria-pressed="${ui.rf[key].includes(value)}">${h(text)}</button>`).join('')}</div></div>`).join('')}
+    </div>
+    <div class="res-filter-foot">
+      ${hasSave() ? `<div class="unlocked-for"><label class="check"><input type="checkbox" id="rf-unlocked" ${ui.rfUnlocked ? 'checked' : ''}> Only unlocked for</label>
+        <select id="rf-perspective" aria-label="Character">${recruited().map(c => opt(c.id, name('characters', c.id), c.id === ui.perspective)).join('')}</select></div>` : ''}
+      ${active ? '<button type="button" class="ghost" data-rf-clear>Clear filters</button>' : ''}
+    </div>
   </details>`;
 }
 
@@ -851,17 +878,23 @@ function resonances() {
     .sort((a, b) => a.name.localeCompare(b.name));
   if (!list.some(v => v.id === ui.kitId)) ui.kitId = list[0]?.id ?? 0;
   const tierOf = id => catalog.legacyTiers.find(t => t.id === id)?.impact;
-  return `<div class="split">
-    <section class="window" aria-label="Choose a Resonance">
-      <input type="search" id="kit-q" data-key="kit-q" placeholder="Search names, roles, skills or effects" value="${h(ui.kitQ)}" aria-label="Search Resonances">
-      ${hasSave() ? `<label class="check"><input type="checkbox" id="owned-only" ${ui.ownedOnly ? 'checked' : ''}> Only mine</label>` : ''}
+  return `<div class="stack">
+    <section class="window res-controls" aria-label="Filter Resonances">
+      <div class="finder-top-row">
+        <div class="finder-search-wrap"><input type="search" id="kit-q" data-key="kit-q" placeholder="Search Resonance names, roles, skills, or effects…" value="${h(ui.kitQ)}" aria-label="Search Resonances"></div>
+        ${hasSave() ? `<label class="check"><input type="checkbox" id="owned-only" ${ui.ownedOnly ? 'checked' : ''}> Only mine</label>` : ''}
+        <span class="dim small">${list.length} ${list.length === 1 ? 'Resonance' : 'Resonances'}</span>
+      </div>
       ${filterPanel(active)}
-      ${active ? `<p class="dim small">${list.length} match${list.length === 1 ? '' : 'es'}</p>` : ''}
-      <ul class="gallery" role="listbox" aria-label="Resonances">${list.map(v => `<li role="option" tabindex="0" data-kit="${v.id}" data-key="k${v.id}" aria-selected="${v.id === ui.kitId}" class="${hasSave() && !owned(v.id) ? 'notmine' : ''}">
-        ${tierOf(v.id) ? `<span class="tier ${h(tierOf(v.id))}">${h(tierOf(v.id))}</span>` : ''}${visionFace(v.id)}${h(v.name)}</li>`).join('')
-        || `<li class="dim">Nothing matches.${mine ? ' Turn off “Only mine” to see all.' : ''}${ui.rfUnlocked && hasSave() ? ` None of your Resonances have it unlocked for ${h(name('characters', ui.perspective))}; untick “Only unlocked” to see who offers it.` : active ? ' Try fewer filters.' : ''}</li>`}</ul>
     </section>
-    <section class="window">${index.visions.get(ui.kitId) ? kit(index.visions.get(ui.kitId)) : '<p class="dim">Pick a Resonance.</p>'}</section>
+    <div class="split">
+      <section class="window" aria-label="Choose a Resonance">
+        <ul class="gallery" role="listbox" aria-label="Resonances">${list.map(v => `<li role="option" tabindex="0" data-kit="${v.id}" data-key="k${v.id}" aria-selected="${v.id === ui.kitId}" class="${hasSave() && !owned(v.id) ? 'notmine' : ''}">
+          ${tierOf(v.id) ? `<span class="tier ${h(tierOf(v.id))}">${h(tierOf(v.id))}</span>` : ''}${visionFace(v.id)}${h(v.name)}</li>`).join('')
+          || `<li class="dim">Nothing matches.${mine ? ' Turn off “Only mine” to see all.' : ''}${ui.rfUnlocked && hasSave() ? ` None of your Resonances have it unlocked for ${h(name('characters', ui.perspective))}; untick “Only unlocked” to see who offers it.` : active ? ' Try fewer filters.' : ''}</li>`}</ul>
+      </section>
+      <section class="window">${index.visions.get(ui.kitId) ? kit(index.visions.get(ui.kitId)) : '<p class="dim">Pick a Resonance.</p>'}</section>
+    </div>
   </div>`;
 }
 
@@ -968,7 +1001,12 @@ async function shareParty(party, { enemyId, against, current, heading = 'Best pa
     catch (e) { error(e.message); }
   }
 }
-const RENDER = { party, bosses, characters, resonances };
+function finder() {
+  const targetChar = Number(ui.finder.characterId) || Number(ui.charId) || 0;
+  const available = hasSave() && targetChar ? C.stock(snapshot, targetChar, plans, ui.reserve) : hasSave() ? C.ownedStock(snapshot) : new Map();
+  return renderFinder({ catalog, snapshot, state: ui.finder, available, charId: ui.charId, charFace, core: C, stats: globalThis.CompanionStats });
+}
+const RENDER = { party, bosses, characters, resonances, finder };
 
 function activateCatalog(next, record) {
   optimizerController.cancel(); cancelDeep(); ui.deep = null; warmCandidate = null; pending=null;
@@ -1034,6 +1072,30 @@ async function changeCatalog(file) {
   }
 }
 
+function contextBar() {
+  if (!hasSave()) return '';
+  const activeBossId = view === 'characters'
+    ? (goalFor(ui.charId).enemyId !== 'general' ? Number(goalFor(ui.charId).enemyId) : ui.enemyId)
+    : view === 'bosses' ? ui.bossId : ui.enemyId;
+  const boss = index.enemies?.get(Number(activeBossId));
+  const weak = boss ? enemyRes(boss).filter(([, r]) => r === 'Weakness').map(([x]) => x) : [];
+  const plannedIds = Object.keys(plans).map(Number).filter(id => index.characters?.has(id));
+  return `<div class="context-bar" role="region" aria-label="Active fight and saved plans">
+    <div class="context-fight">
+      ${boss ? `${enemyFace(boss.id, 'sm')}<div><span class="dim small">Target fight</span> <b>${h(boss.name)}</b> <span class="dim small">Lv ${boss.level}</span>${weak.length ? `<span class="context-weak"> · Weak: ${weak.map(x => el(x)).join('')}</span>` : ''}</div>
+        <button type="button" class="ghost small" data-inspect-boss="${boss.id}">Boss info</button>
+        ${weak.length ? `<button type="button" class="ghost small" data-find-elements="${h(weak.join(','))}">Find ${h(weak.join('/'))} gear</button>` : ''}`
+        : '<span class="dim small">Target fight: Any fight</span>'}
+    </div>
+    <div class="context-plans">
+      ${plannedIds.length ? `<span class="party" title="Planned characters">${plannedIds.map(id => charFace(id, 'sm')).join('')}</span>
+        <span class="planned">${plannedIds.length} planned</span>
+        ${saveFile ? '<button type="button" class="primary small" data-apply-plans>Equip plans in save</button>' : ''}`
+        : '<span class="dim small">No plans kept yet</span>'}
+    </div>
+  </div>`;
+}
+
 function render() {
   renderCatalogPanel();
   const key = document.activeElement?.dataset?.key, sel = document.activeElement?.selectionStart;
@@ -1048,7 +1110,7 @@ function render() {
        <label class="load"><input type="file" accept=".sav" data-pick><span>Load another</span></label>`
     : `<label class="load"><input type="file" accept=".sav" data-pick><span>Load your save</span></label>${whereHelp}`;
   $('#app').innerHTML = `<nav class="window commands" aria-label="Sections"><ul>${VIEWS.map(([id, label]) =>
-    `<li><button type="button" data-view="${id}" ${id === view ? 'aria-current="page"' : ''}>${label}</button></li>`).join('')}</ul></nav>${RENDER[view]()}`;
+    `<li><button type="button" data-view="${id}" ${id === view ? 'aria-current="page"' : ''}>${label}</button></li>`).join('')}</ul></nav>${contextBar()}${RENDER[view]()}`;
   for (const d of document.querySelectorAll(panels)) if (keepOpen.has(detailKey(d))) d.open = true;
   const picker = $('#slot-picker');
   if (picker) { if(!picker.open)picker.showModal(); if ($('#slot-q')) { $('#slot-q').value = ui.slotQ; filterPicker(); } picker.scrollTop = pickerScroll; }
@@ -1173,7 +1235,15 @@ document.addEventListener('click', e => {
       if (view !== 'resonances') { view = 'resonances'; ui.kitQ = ''; ui.ownedOnly = false; scrollTo({ top: 0 }); }
     }, t); return;
   }
-  if (t.dataset.char) { if (+t.dataset.char !== ui.charId) go(() => { cancelDeep(); ui.deep = null; ui.charId = +t.dataset.char; setDraft(); }, t); return; }
+  if (t.dataset.char) { if (+t.dataset.char !== ui.charId) go(() => { cancelDeep(); ui.deep = null; ui.charId = ui.perspective = +t.dataset.char; setDraft(); }, t); return; }
+  if (t.dataset.inspectBoss) { go(() => { ui.bossId = +t.dataset.inspectBoss; view = 'bosses'; scrollTo({ top: 0 }); }); return; }
+  if (t.dataset.findElements) {
+    const els = t.dataset.findElements.split(',').filter(Boolean);
+    go(() => {
+      ui.finder = { ...defaultFinderState(), elements: els, matchMode: els.length > 1 ? 'any' : 'all', characterId: view === 'characters' ? ui.charId : 0 };
+      view = 'finder'; scrollTo({ top: 0 });
+    }); return;
+  }
   if (t.hasAttribute('data-close-picker')) { closePicker(); return; }
   if (t.dataset.openSlot) { ui.openSlot = t.dataset.openSlot; ui.slotQ = ''; render(); return; }
   if (t.dataset.pickAbility) {
@@ -1245,6 +1315,64 @@ document.addEventListener('click', e => {
     render(); return;
   }
   if ('rfClear' in t.dataset) { ui.rf = { tags: [], targets: [], calcs: [], elements: [] }; ui.rfUnlocked = false; render(); return; }
+  if (t.dataset.findFor) {
+    go(() => {
+      ui.finder = { ...defaultFinderState(), characterId: +t.dataset.findFor, ownedOnly: ui.finder.ownedOnly };
+      view = 'finder'; scrollTo({ top: 0 });
+    }); return;
+  }
+  if (t.dataset.finderCharPick != null) { ui.finder.characterId = +t.dataset.finderCharPick; ui.finder.limit = 60; render(); return; }
+  if (t.dataset.finderCat) { ui.finder.category = t.dataset.finderCat; ui.finder.limit = 60; render(); return; }
+  if (t.dataset.finderPreset) {
+    const preset = FINDER_PRESETS.find(p => p.id === t.dataset.finderPreset);
+    if (preset) {
+      if (ui.finder.preset === preset.id) {
+        ui.finder.preset = ''; ui.finder.tags = []; ui.finder.matchMode = 'all';
+      } else {
+        ui.finder.preset = preset.id; ui.finder.tags = [...preset.tags]; ui.finder.matchMode = preset.matchMode;
+      }
+      ui.finder.limit = 60;
+    }
+    render(); return;
+  }
+  if (t.dataset.finderMode) { ui.finder.matchMode = t.dataset.finderMode === 'any' ? 'any' : 'all'; ui.finder.preset = ''; render(); return; }
+  if (t.dataset.finderFilter) {
+    const cut = t.dataset.finderFilter.indexOf(':'), key = t.dataset.finderFilter.slice(0, cut), value = t.dataset.finderFilter.slice(cut + 1);
+    const cur = ui.finder[key] || [];
+    ui.finder[key] = cur.includes(value) ? cur.filter(x => x !== value) : [...cur, value];
+    ui.finder.preset = ''; ui.finder.limit = 60;
+    render(); return;
+  }
+  if ('finderClear' in t.dataset) { ui.finder.tags = []; ui.finder.elements = []; ui.finder.stats = []; ui.finder.preset = ''; ui.finder.limit = 60; render(); return; }
+  if ('finderUnown' in t.dataset) { ui.finder.ownedOnly = false; render(); return; }
+  if ('finderReset' in t.dataset) { ui.finder = defaultFinderState(); render(); return; }
+  if (t.dataset.finderJump) {
+    ui.finder = { ...defaultFinderState(), q: t.dataset.finderJump };
+    scrollTo({ top: 0 }); render(); return;
+  }
+  if ('finderMore' in t.dataset) { ui.finder.limit = (Number(ui.finder.limit) || 60) + 60; render(); return; }
+  if (t.dataset.finderEquip) {
+    const itemId = +t.dataset.finderEquip, slot = t.dataset.finderSlot, targetChar = +t.dataset.finderChar;
+    if (!hasSave() || !recruited().some(c => c.id === targetChar)) return;
+    cancelDeep(); ui.deep = null;
+    if (ui.charId !== targetChar) { ui.charId = targetChar; setDraft(); }
+    if (!draft) return;
+    const avail = C.stock(snapshot, targetChar, plans, ui.reserve);
+    if (slot === 'accessory') {
+      if (draft.accessoryIds.filter(id => Number(id) === itemId).length >= (avail.get(itemId) || 0)) {
+        view = 'characters'; scrollTo({ top: 0 }); render();
+        toast(`${name('equipment', itemId)} is already equipped on ${name('characters', targetChar)}.`); return;
+      }
+      const idx = draft.accessoryIds.findIndex((id, i) => !(id > 0) && !draft.locks.accessories[i]);
+      const pickIdx = idx >= 0 ? idx : draft.accessoryIds.findIndex((_, i) => !draft.locks.accessories[i]);
+      if (pickIdx < 0) { toast('All accessory slots are pinned. Unpin one on Characters first.'); return; }
+      draft.accessoryIds[pickIdx] = itemId;
+    } else {
+      draft[slot + 'Id'] = itemId;
+    }
+    view = 'characters'; scrollTo({ top: 0 }); render();
+    toast(`Equipped ${name('equipment', itemId)} on ${name('characters', targetChar)}`); return;
+  }
   if (t.id === 'saved-gear') {
     const saved=snapshot.characters.find(c=>c.id===ui.charId), next=structuredClone(saved.equipment);
     next.equippedSkillIds=[...(next.equippedSkillIds ?? saved.equippedSkillIds ?? [])];
@@ -1257,7 +1385,7 @@ document.addEventListener('click', e => {
     plans[ui.charId] = structuredClone(draft); storePlans(); render(); toast(`Kept plan for ${name('characters', ui.charId)}`); return;
   }
   if (t.id === 'export') exportPlans();
-  if (t.id === 'apply-plans') applyPlans().catch(e=>error(e.message));
+  if (t.id === 'apply-plans' || 'applyPlans' in t.dataset) applyPlans().catch(e=>error(e.message));
 });
 
 document.addEventListener('keydown', e => {
@@ -1269,6 +1397,7 @@ document.addEventListener('input', e => {
   const t = e.target, map = { 'enemy-q': 'enemyQ', 'kit-q': 'kitQ', 'gear-q': 'gearQ' };
   if (t.id === 'slot-q') { ui.slotQ = t.value; filterPicker(); return; }
   if (t.id === 'ability-q') { ui.abilityFilters.q = t.value; render(); return; }
+  if (t.id === 'finder-q') { ui.finder.q = t.value; ui.finder.limit = 60; render(); return; }
   if (map[t.id]) { ui[map[t.id]] = t.value; render(); }
 });
 
@@ -1281,6 +1410,8 @@ document.addEventListener('change', e => {
     ui.abilityFilters[t.id === 'ability-kind' ? 'kind' : 'affordable'] = t.id === 'ability-kind' ? t.value : t.checked;
     render(); return;
   }
+  if (t.id === 'finder-sort') { ui.finder.sort = t.value; render(); return; }
+  if (t.id === 'finder-owned') { ui.finder.ownedOnly = t.checked; ui.finder.limit = 60; render(); return; }
   if (t.id === 'boss-only') ui.bossOnly = t.checked;
   else if (t.id === 'owned-only') ui.ownedOnly = t.checked;
   else if (t.id === 'rf-unlocked') ui.rfUnlocked = t.checked;

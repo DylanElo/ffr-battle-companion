@@ -7,11 +7,14 @@ const effects = list => (list || []).map(e => `<p class="dim small"><b>${h(e.nam
 export function renderSlot({ key, label, current, locked, open, changed = false }) {
   const k = h(key), canLock = Number(current.id) > 0;
   locked = canLock && locked;
+  const effectBadges = (current.effects || []).length
+    ? `<div class="slot-effects">${current.effects.map(e => `<span class="slot-effect-pill">${h(e.name)}</span>`).join('')}</div>`
+    : '';
   return `<section class="slot${changed ? ' changed' : ''}">
     <div class="slot-head"><span class="dim small">${h(label)}</span>
       <button type="button" class="ghost" data-lock="${k}" aria-label="${locked ? 'Unlock' : 'Lock'} ${h(label)}" aria-pressed="${locked ? 'true' : 'false'}" title="${canLock ? 'Keep this when building' : 'Choose a piece before locking this slot'}"${canLock ? '' : ' disabled'}>${locked ? 'Locked' : 'Lock'}</button>
       <button type="button" class="ghost" data-open-slot="${k}" data-key="slot-${k}" aria-label="Change ${h(label)}" aria-haspopup="dialog" aria-expanded="${open ? 'true' : 'false'}">Change</button></div>
-    <div class="slot-current"><strong>${h(current.name)}</strong>${para('dim small', current.statsText)}
+    <div class="slot-current"><strong>${h(current.name)}</strong>${para('dim small', current.statsText)}${effectBadges}
       ${current.text || current.effects?.length ? `<details data-keep="piece-${k}"><summary>Details</summary>${para('dim small', current.text)}${effects(current.effects)}</details>` : ''}</div>
   </section>`;
 }
