@@ -2,7 +2,7 @@
   'use strict';
   const C = typeof module !== 'undefined' ? require('./core.js') : root.Companion;
   const positive = value => Number.isInteger(Number(value)) && Number(value) > 0;
-  const keyOf = equipment => [equipment.weaponId, equipment.armorId, ...equipment.accessoryIds.slice().sort((a,b)=>a-b)].join(',');
+  const keyOf = equipment => [equipment.weaponId, equipment.armorId, ...equipment.accessoryIds].join(',');
   // Completed builds use the same tie rule in search, previews and final results.
   const compareCandidates = (a,b) => b.score-a.score ||
     (Number(a.evaluation?.skillCost)||0)-(Number(b.evaluation?.skillCost)||0) ||
@@ -15,7 +15,7 @@
     return counts;
   };
   function inventory(snapshot) {
-    return C.ownedStock(snapshot);
+    return C.stock(snapshot,0,{},false);
   }
   function fits(equipment, available) {
     return [...countsOf(C.equipmentIds(equipment))].every(([id,n])=>(available.get(id)||0)>=n);
@@ -34,6 +34,8 @@
     if (evaluation.canSupport || Number(evaluation.supportScore)>0) roles.add('support');
     return [...roles];
   }
+  const assignmentKey=m=>[m.characterId,m.visionId,m.equipment.weaponId,m.equipment.armorId,...m.equipment.accessoryIds,
+    'paid',...(m.evaluation.equippedSkillIds || []),'roles',...m.roles.slice().sort(),'action',m.evaluation.skillId].join(':');
   function defaults(options) {
     return {partySize:4,maxResults:3,maxEvaluations:120000,perLoadoutBudget:2500,
       candidatesPerVision:6,beamWidth:120,minHealers:0,minProtectors:0,
@@ -42,7 +44,7 @@
   // Party simulations while searching use the first few of their reproducible paths; every party shown is re-scored on all of them.
   const QUICK_SAMPLES = 4;
   function stateFor(options) {
-    return {evaluations:0,cache:new Map(),truncated:false,reasons:new Set(),
+    return {evaluations:0,cache:new Map(),routeCaches:new WeakMap(),truncated:false,reasons:new Set(),
       started:Date.now(),options};
   }
   function stopped(state) {
@@ -53,9 +55,11 @@
   }
   function evaluateOne(state, callbacks, characterId, visionId, equipment, baseline=false, abilitySeed) {
     const key = `${characterId}:${visionId}:${keyOf(equipment)}`;
-    const cacheKey=abilitySeed?key+':action:'+abilitySeed.skillId+':skills:'+abilitySeed.equippedSkillIds.join(','):key;
-    const cached=state.cache.get(cacheKey);
-    if (state.cache.has(cacheKey)) return cached;
+    if(abilitySeed && !state.routeCaches.has(abilitySeed))state.routeCaches.set(abilitySeed,new Map());
+    const cache=abilitySeed?state.routeCaches.get(abilitySeed):state.cache;
+    const cacheKey=key+(baseline && state.options.jointOptimization?':seed':':scored');
+    const cached=cache.get(cacheKey);
+    if (cache.has(cacheKey)) return cached;
     if (stopped(state) && !(baseline && state.evaluations===0 && state.options.maxEvaluations>0)) return cached || null;
     state.evaluations++;
     const args={characterId,visionId,equipment,enemy:callbacks.enemy,options:state.options,
@@ -65,11 +69,11 @@
     const evaluation=abilitySeed?callbacks.evaluateGear(args,abilitySeed):callbacks.evaluate(args);
     callbacks.evaluationDone?.(state.evaluations,visionId);
     if (!evaluation || evaluation.valid===false || !Number.isFinite(Number(evaluation.score))) {
-      state.cache.set(cacheKey,null);return null;
+      cache.set(cacheKey,null);return null;
     }
     const candidate={characterId,visionId,equipment:{...equipment,accessoryIds:equipment.accessoryIds.slice()},
       score:Number(evaluation.score),evaluation,roles:rolesOf(evaluation),key};
-    state.cache.set(cacheKey,candidate);
+    cache.set(cacheKey,candidate);
     callbacks.candidate?.(candidate);
     return candidate;
   }
@@ -150,12 +154,26 @@
     const locks=options.locks || {};
     const lockedAcc=(locks.accessoryIds || []).filter(positive).map(Number);
     const lockedCounts=countsOf(lockedAcc);
+    const positions=locks.accessorySlots || [];
+    const slots=(saved.equipment.accessoryIds || []).length;
+    if(positions.some((id,i)=>positive(id) && (i>=slots || !legal(id,'accessory'))))return [];
+    for(const [id,n] of countsOf(positions))while((lockedCounts.get(id)||0)<n){
+      lockedAcc.push(id);lockedCounts.set(id,(lockedCounts.get(id)||0)+1);
+    }
+    function placePins(ids){
+      if(positions.every((id,i)=>!positive(id) || ids[i]===Number(id)))return ids;
+      const remaining=ids.slice();
+      for(const pin of positions.filter(positive)){
+        const index=remaining.indexOf(Number(pin));if(index<0)return null;
+        remaining.splice(index,1);
+      }
+      return ids.map((id,i)=>positive(positions[i])?Number(positions[i]):remaining.shift());
+    }
     if ((positive(locks.weaponId) && !legal(locks.weaponId,'weapon')) || (positive(locks.armorId) && !legal(locks.armorId,'armor')) ||
       lockedAcc.some(id=>!legal(id,'accessory')) || [...lockedCounts].some(([id,n])=>n>(available.get(id)||0))) return [];
     const weaponIds=positive(locks.weaponId)?[Number(locks.weaponId)]:[-1,...catalog.equipment.filter(e=>legal(e.id,'weapon')).map(e=>e.id)];
     const armorIds=positive(locks.armorId)?[Number(locks.armorId)]:[-1,...catalog.equipment.filter(e=>legal(e.id,'armor')).map(e=>e.id)];
     const accessoryIds=catalog.equipment.filter(e=>legal(e.id,'accessory')).map(e=>e.id);
-    const slots=(saved.equipment.accessoryIds || []).length;
     if (slots>4) throw new Error('Unsupported accessory slot count.');
     if (lockedAcc.length>slots) return [];
     const holdsLocks=set=>{const have=countsOf(set);return [...lockedCounts].every(([id,n])=>(have.get(id)||0)>=n);};
@@ -170,19 +188,53 @@
       while (base.accessoryIds.length<slots) base.accessoryIds.push(-1);
     }
     if (!fits(base,available)) base.accessoryIds=[...lockedAcc,...Array(slots-lockedAcc.length).fill(-1)];
+    base.accessoryIds=placePins(base.accessoryIds);
     const accessoryCandidates=accessoryPool(accessoryIds,equipment,available,[...lockedAcc,...base.accessoryIds],slots,options.partySize);
     const emptyGear={weaponId:positive(locks.weaponId)?Number(locks.weaponId):-1,armorId:positive(locks.armorId)?Number(locks.armorId):-1,
-      accessoryIds:[...lockedAcc,...Array(slots-lockedAcc.length).fill(-1)]};
+      accessoryIds:placePins([...lockedAcc,...Array(slots-lockedAcc.length).fill(-1)])};
     const owned=new Set((snapshot.resonances || []).map(v=>v.id));
+    const held=C.takenVisions(snapshot,saved.id,{},false);
     // Seed owned Resonances before walking loadouts; the saved Resonance retains its first comparison.
     if (positive(locks.visionId) && !owned.has(Number(locks.visionId))) return [];
     const pool=[...(positive(locks.visionId)?[Number(locks.visionId)]:options.visionIds || [-1,...catalog.visions.filter(v=>owned.has(v.id)).map(v=>v.id)])]
+      .filter(id=>!held.has(id) && (id===-1 || owned.has(id) && catalog.visions.some(v=>v.id===id)))
       .sort((a,b)=>(b===saved.equipment.visionId)-(a===saved.equipment.visionId));
+    if(options.fixedEquipment){
+      const g=options.fixedEquipment;
+      if(!pool.includes(g.visionId) || !weaponIds.includes(g.weaponId) || !armorIds.includes(g.armorId) ||
+        !Array.isArray(g.accessoryIds) || g.accessoryIds.length!==slots || !holdsLocks(g.accessoryIds) ||
+        positions.some((id,i)=>positive(id) && g.accessoryIds[i]!==Number(id)) ||
+        g.accessoryIds.some(id=>id!==-1 && !legal(id,'accessory')) || !fits(g,available))return [];
+      const finalist=evaluateOne(state,callbacks,saved.id,g.visionId,g);
+      return finalist?[finalist]:[];
+    }
     const seeds=new Map();
+    // A lower solo score can buy a healer or protector on the exact same equipment.
+    // Keep a finite number for each role profile and Resonance, independent of the damage leader.
+    const specialists=new Map();
+    const evaluateLayout=(gear,seed=false,policy)=>{
+      const member=evaluateOne(state,callbacks,saved.id,gear.visionId,gear,seed,policy);
+      if(!member || options.partySize===1)return member;
+      for(const evaluation of member.evaluation.roleAlternatives || []){
+        if(!evaluation.valid || !Number.isFinite(evaluation.score) || !Array.isArray(evaluation.equippedSkillIds))continue;
+        const roles=rolesOf(evaluation),profile=roles.filter(r=>r==='healer' || r==='protector').sort().join(',');
+        if(!profile)continue;
+        const candidate={...member,score:evaluation.score,evaluation,roles};
+        candidate.key=assignmentKey(candidate);
+        const group=gear.visionId+':'+profile;
+        if(!specialists.has(group))specialists.set(group,[]);
+        const ranked=specialists.get(group),index=ranked.findIndex(c=>c.key===candidate.key);
+        if(index>=0 && compareCandidates(candidate,ranked[index])>=0)continue;
+        if(index>=0)ranked.splice(index,1);
+        ranked.push(candidate);ranked.sort(compareCandidates);
+        if(ranked.length>Math.max(2,options.candidatesPerVision))ranked.pop();
+      }
+      return member;
+    };
     for(const [index,id] of pool.entries()){
       if(stopped(state))break;
       callbacks.visionProgress?.('Checking starting gear',id,index+1,pool.length,state.evaluations);
-      if(!options.jointOptimization){seeds.set(id,evaluateOne(state,callbacks,saved.id,id,{...base,visionId:id},true));continue;}
+      if(!options.jointOptimization){seeds.set(id,evaluateLayout({...base,visionId:id},true));continue;}
       const complete={...base,accessoryIds:base.accessoryIds.slice(),visionId:id},remaining=new Map(available);
       for(const usedId of C.equipmentIds(complete))remaining.set(usedId,(remaining.get(usedId)||0)-1);
       const priority=equipmentOrdering(catalog,native,id,options);
@@ -197,7 +249,7 @@
         const item=fill('accessory');if(item){complete.accessoryIds[n]=item.id;remaining.set(item.id,remaining.get(item.id)-1);}
       }
       // Publish scored gear before the expensive walk; never append unscored filler.
-      const seed=evaluateOne(state,callbacks,saved.id,id,complete,true) || evaluateOne(state,callbacks,saved.id,id,{...base,visionId:id},true);
+      const seed=evaluateLayout(complete,true) || evaluateLayout({...base,visionId:id},true);
       seeds.set(id,seed);
     }
     const visions=[...seeds.keys()].sort((a,b)=>(b===saved.equipment.visionId)-(a===saved.equipment.visionId) || (seeds.get(b)?.score ?? -Infinity)-(seeds.get(a)?.score ?? -Infinity));
@@ -213,8 +265,17 @@
         : options.perLoadoutBudget;
       if(callbacks.gearBudget)allowance=callbacks.gearBudget(allowance,visions.length-visionIndex,visionIndex,visions.length);
       const local=new Map();
+      const visitedLayouts=new Set();
+      // Swapping an empty or stat-only slot can leave all ordered passive sources unchanged.
+      // Prune that trial while retaining the exact physical layout on every score we store.
+      const trialKey=gear=>[gear.weaponId,gear.armorId,...gear.accessoryIds.slice().sort((a,b)=>a-b),
+        'sources',...gear.accessoryIds.filter(id=>equipment.get(id)?.passiveIds?.length)].join(',');
       // Retain the completed seed when the evaluation count is exhausted.
-      if(seeds.get(visionId))local.set(keyOf(seeds.get(visionId).equipment),seeds.get(visionId));
+      if(seeds.get(visionId)){
+        const seed=seeds.get(visionId);
+        local.set(keyOf(seed.equipment),seed);
+        visitedLayouts.add(trialKey(seed.equipment));
+      }
       let attempts=0;
       let best=seeds.get(visionId);
       // Hold the legal ability loadout fixed for cheap comparisons across actual gear.
@@ -222,16 +283,23 @@
       const abilitySeed=callbacks.evaluateGear && options.jointOptimization && Array.isArray(best?.evaluation.equippedSkillIds) &&
         (options.partySize===1 || allowance>2)?best.evaluation:null;
       const recheckGear=abilitySeed && options.partySize>1;
-      const perLoadoutBudget=allowance-(recheckGear?1:0);
+      const jointTrials=abilitySeed && allowance>2?Math.min(5,Math.floor(allowance/3)):
+        !abilitySeed && options.jointOptimization && best && allowance>0?1:0;
+      const perLoadoutBudget=allowance-jointTrials;
       const consider=(weaponId,armorId,accessoryIds)=>{
+        accessoryIds=placePins(accessoryIds);
+        if(!accessoryIds)return true;
         if ((positive(locks.weaponId) && weaponId!==weaponIds[0]) || (positive(locks.armorId) && armorId!==armorIds[0]) || !holdsLocks(accessoryIds)) return true;
         const equip={weaponId,armorId,accessoryIds,visionId},key=keyOf(equip);
         if (local.has(key)) return true;
+        const trial=trialKey(equip);
+        if(visitedLayouts.has(trial))return true;
         if (attempts>=perLoadoutBudget || stopped(state) || callbacks.visionExpired?.()) return false;
         if (!fits(equip,available)) return true;
+        visitedLayouts.add(trial);
         attempts++;
-        let candidate=evaluateOne(state,callbacks,saved.id,visionId,equip,false,abilitySeed);
-        if(!candidate && recheckGear && !stopped(state))candidate=evaluateOne(state,callbacks,saved.id,visionId,equip);
+        let candidate=evaluateLayout(equip,false,abilitySeed);
+        if(!candidate && recheckGear && !stopped(state))candidate=evaluateLayout(equip);
         local.set(key,candidate);
         if (candidate && (!best || compareCandidates(candidate,best)<0)) best=candidate;
         return true;
@@ -309,10 +377,27 @@
         state.truncated=true;state.reasons.add('fixed route during gear comparisons');
       }
       callbacks.visionDone?.(interrupted);
-      if(recheckGear && attempts){
-        state.truncated=true;state.reasons.add('ability loadout during gear comparisons');
-        const joint=evaluateOne(state,callbacks,saved.id,visionId,best.equipment);
-        if(joint && compareCandidates(joint,best)<0)local.set(keyOf(joint.equipment),joint);
+      if(abilitySeed && jointTrials){
+        if(attempts){state.truncated=true;state.reasons.add('ability loadout during gear comparisons');}
+        const seen=new Set(),seed=seeds.get(visionId).equipment,alternatives=[...local.values()].filter(Boolean);
+        const resourceGear=names=>{
+          let high=0,pick=null;
+          for(const c of alternatives){
+            const value=C.equipmentIds(c.equipment).reduce((sum,id)=>sum+names.reduce((s,name)=>s+Number(equipment.get(id)?.stats?.[name]||0),0),0);
+            if(value>high){high=value;pick=c.equipment;}
+          }
+          return pick;
+        };
+        for(const g of [best.equipment,resourceGear(['EquipCost','SkillEquipCost']),resourceGear(['MagicPoint','MaxMagicPoint']),{...base,visionId},seed]){
+          if(!g || seen.has(keyOf(g)))continue;
+          if(seen.size>=jointTrials || stopped(state) || callbacks.visionExpired?.())break;
+          seen.add(keyOf(g));
+          const joint=evaluateLayout(g),previous=local.get(keyOf(g));
+          if(joint && (!previous || compareCandidates(joint,previous)<0))local.set(keyOf(g),joint);
+        }
+      }else if(jointTrials && !stopped(state) && !callbacks.visionExpired?.()){
+        const seed=seeds.get(visionId),joint=evaluateLayout(seed.equipment);
+        if(joint && compareCandidates(joint,seed)<0)local.set(keyOf(joint.equipment),joint);
       }
       const ranked=[...local.values()].filter(Boolean).sort(compareCandidates);
       const keep=new Map(ranked.slice(0,options.candidatesPerVision).map(c=>[c.key,c]));
@@ -357,6 +442,7 @@
       for(const c of keep.values())all.set(c.key,c);
       if (stopped(state))break;
     }
+    for(const group of specialists.values())for(const member of group)all.set(member.key,member);
     callbacks.searchStats?.({evaluations:state.evaluations,truncated:state.truncated,reasons:[...state.reasons]});
     return [...all.values()];
   }
@@ -370,7 +456,10 @@
     const gear=new Map(catalog.equipment.map(e=>[e.id,e]));
     const knownVisions=new Set(catalog.visions.map(v=>v.id));
     const ownedVisions=new Set((snapshot.resonances || []).map(v=>v.id));
-    const visions=new Set(),used=new Map();
+    const visions=C.takenVisions(snapshot,0,{},false),used=new Map();
+    if(options.reserveNonParty)for(const person of snapshot.characters || []){
+      if(C.joined(person) && !ids.includes(Number(person.id)) && positive(person.equipment?.visionId))visions.add(Number(person.equipment.visionId));
+    }
     const available=options.reserveNonParty?reserveOutside(snapshot,ids,inventory(snapshot)):inventory(snapshot);
     for (const member of members) {
       const person=saved.get(Number(member.characterId)),data=native.get(Number(member.characterId));
@@ -445,8 +534,7 @@
           if (!pick || nextPartyScore>pick.partyScore || (nextPartyScore===pick.partyScore && (c.score>pick.c.score || c.score===pick.c.score &&
             (abilityCost(c)<abilityCost(pick.c) || abilityCost(c)===abilityCost(pick.c) && worth(item.id)>worth(pick.id)))))pick={c,id:item.id,partyScore:nextPartyScore};
         }
-        // The cache keys accessories unordered, so keep this slot order rather than the cached one.
-        if (pick) {best={...pick.c,equipment:set(best.equipment,pick.id)};used.set(pick.id,(used.get(pick.id)||0)+1);out[memberIndex]=best;}
+        if (pick) {best=pick.c;used.set(pick.id,(used.get(pick.id)||0)+1);out[memberIndex]=best;}
       }
     }
     // Explain the final allocation with the same equipped abilities and this slot empty.
@@ -525,6 +613,17 @@
     const pending=new Set(teams.flatMap(team=>team.map(id=>candidateKey(id,stockFor(team)))));
     let checkpointBest=null;
     const partyCost=result=>result.members.reduce((sum,member)=>sum+(Number(member.evaluation?.skillCost)||0),0);
+    const partyKey=members=>members.map(assignmentKey).sort().join('|');
+    function distinctFinalists(ranked,limit){
+      const seen=new Set(),kept=[];
+      for(const row of ranked){
+        const key=partyKey(row.members);
+        if(seen.has(key))continue;
+        seen.add(key);kept.push(row);
+        if(kept.length>=limit)break;
+      }
+      return kept;
+    }
     const checkpoint=result=>{
       if(!Number.isFinite(result.score) || validateParty(catalog,snapshot,result.members,options) ||
         checkpointBest && (result.score<checkpointBest.score || result.score===checkpointBest.score && partyCost(result)>=partyCost(checkpointBest)))return;
@@ -589,7 +688,7 @@
     const candidatesFor=(id,stock)=>{
       const key=candidateKey(id,stock);
       if(!candidateCache.has(key)) {
-        const reserve=options.jointOptimization?Math.min(options.partySize,Math.floor(options.maxEvaluations/10)):0;
+        const reserve=options.jointOptimization?Math.min(options.partySize*options.maxResults*2,Math.floor(options.maxEvaluations/8)):0;
         const remaining=Math.max(0,options.maxEvaluations-state.evaluations-reserve);
         const share=Math.ceil(remaining/Math.max(1,pending.size));
         pending.delete(key);
@@ -655,36 +754,59 @@
         if(scored){baseline={members,...scored,valid:!warning,warning};if(!warning)checkpoint(baseline);}
       }
     }
+    // Keep the best route to each required role count through both cheap and simulated pruning.
+    const minima=[options.minHealers,options.minProtectors];
+    const roleLimit=(ranked,limit)=>{
+      if(ranked.length<=limit || !minima.some(Boolean))return ranked.slice(0,limit);
+      const groups=new Map();
+      for(const entry of ranked){
+        const key=entry.healers+','+entry.protectors;
+        if(!groups.has(key))groups.set(key,[]);
+        groups.get(key).push(entry);
+      }
+      const buckets=[...groups.values()].sort((a,b)=>(b[0].healers+b[0].protectors)-(a[0].healers+a[0].protectors));
+      const kept=[];
+      for(let i=0;kept.length<limit;i++)for(const bucket of buckets){
+        if(bucket[i])kept.push(bucket[i]);
+        if(kept.length===limit)break;
+      }
+      return kept;
+    };
+    const trialLimit=options.jointOptimization?Math.min(options.beamWidth*3,Math.max(1,Math.ceil(options.maxEvaluations/Math.max(1,teams.length*options.partySize)))):Infinity;
     for (const team of teams) {
       teamCount++;
-      progress(`Comparing parties (${teamCount} of ${teams.length})…`);
+      progress(`Comparing parties (${teamCount} of ${teams.length})…`,teamCount===1);
       const stock=stockFor(team);
-      const candidates=new Map(team.map(id=>[id,candidatesFor(id,stock)]));
+      const reservedVisions=new Set(options.reserveNonParty?snapshot.characters.filter(c=>C.joined(c) && !team.includes(c.id)).map(c=>Number(c.equipment?.visionId)).filter(positive):[]);
+      const candidates=new Map(team.map(id=>[id,candidatesFor(id,stock).filter(c=>!reservedVisions.has(c.visionId))]));
       const order=team.slice().sort((a,b)=>candidates.get(a).length-candidates.get(b).length);
-      let beam=[{members:[],used:new Map(),visions:new Set(),score:0}];
+      const capacity=order.map(id=>['healer','protector'].map(role=>Number(candidates.get(id).some(c=>c.roles.includes(role)))));
+      let beam=[{members:[],used:new Map(),visions:new Set(),score:0,healers:0,protectors:0}];
       for(let depth=0;depth<order.length;depth++) {
+        const remainingRoles=capacity.slice(depth+1).reduce((sum,row)=>[sum[0]+row[0],sum[1]+row[1]],[0,0]);
         const next=[];
         for(const partial of beam)for(const candidate of candidates.get(order[depth])) {
           if(candidate.visionId>0 && partial.visions.has(candidate.visionId))continue;
           const counts=countsOf(C.equipmentIds(candidate.equipment));
           if([...counts].some(([id,n])=>(partial.used.get(id)||0)+n>(stock.get(id)||0)))continue;
-          const members=[...partial.members,candidate],remaining=order.length-depth-1;
-          if(members.filter(m=>m.roles.includes('healer')).length+remaining<options.minHealers ||
-             members.filter(m=>m.roles.includes('protector')).length+remaining<options.minProtectors)continue;
+          const members=[...partial.members,candidate];
+          const healers=Math.min(minima[0],partial.healers+Number(candidate.roles.includes('healer')));
+          const protectors=Math.min(minima[1],partial.protectors+Number(candidate.roles.includes('protector')));
+          if(healers+remainingRoles[0]<minima[0] || protectors+remainingRoles[1]<minima[1])continue;
           const used=new Map(partial.used);for(const [id,n]of counts)used.set(id,(used.get(id)||0)+n);
           const visions=new Set(partial.visions);if(candidate.visionId>0)visions.add(candidate.visionId);
-          next.push({members,used,visions,score:partial.score+candidate.score,estimated:true});
+          next.push({members,used,visions,score:partial.score+candidate.score,estimated:true,healers,protectors});
         }
         let trials=next;
-        const trialLimit=options.beamWidth*3;
         if(options.jointOptimization && next.length>trialLimit){
           state.truncated=true;state.reasons.add('party simulation shortlist');
           next.sort((a,b)=>b.score-a.score);
-          const chosen=new Set(next.slice(0,options.beamWidth)),profiles=new Set();
+          const chosen=new Set(roleLimit(next,Math.min(trialLimit,options.beamWidth))),profiles=new Set();
           // Test different Resonance and role combinations alongside the highest estimates.
           const profile=entry=>entry.members.map(m=>m.visionId+'/'+m.roles.join(',')).join('|');
           for(const entry of chosen)profiles.add(profile(entry));
           for(const entry of next){
+            if(chosen.size>=trialLimit)break;
             const key=profile(entry);
             if(!profiles.has(key)){chosen.add(entry);profiles.add(key);}
             if(chosen.size>=trialLimit)break;
@@ -692,42 +814,60 @@
           for(const entry of next){if(chosen.size>=trialLimit)break;chosen.add(entry);}
           trials=[...chosen];
         }
-        for(const entry of trials){entry.score=rank(entry.members);considered++;}
+        for(const entry of trials){
+          progress(`Comparing parties (${teamCount} of ${teams.length}), member ${depth+1} of ${order.length} · ${considered} combinations checked…`);
+          entry.score=rank(entry.members);considered++;
+        }
         trials.sort((a,b)=>b.score-a.score);
         if(trials.length>options.beamWidth){state.truncated=true;state.reasons.add('party beam');}
-        beam=trials.slice(0,options.beamWidth);
+        beam=roleLimit(trials,options.beamWidth);
         if(!beam.length)break;
       }
-      for(const result of beam)if(!validateParty(catalog,snapshot,result.members,options))results.push({...result,stock});
+      const qualified=beam.filter(result=>!validateParty(catalog,snapshot,result.members,options));
+      if(qualified.length){
+        const result=qualified[0],scored=partyScore(result.members);
+        if(scored){Object.assign(result,scored,{estimated:false});checkpoint({...result,stock});}
+      }
+      for(const result of qualified)results.push({...result,stock});
       results.sort((a,b)=>b.score-a.score);
       // Spare results: filling empty slots can make near-duplicates identical.
-      if(results.length>options.maxResults*5)results.length=options.maxResults*5;
+      if(results.length>options.maxResults*5){
+        const kept=distinctFinalists(results,options.maxResults*5);
+        results.length=0;results.push(...kept);
+      }
     }
     if(checkpointBest && !results.some(result=>result.members.every((member,i)=>member.key===checkpointBest.members[i]?.key)))
       results.push(checkpointBest);
     // Compare leading finalists on every sample. The rest are spares for duplicates, and every party shown is fully re-scored.
     results.sort((a,b)=>b.score-a.score);
-    for(const result of results.slice(0,options.jointOptimization?1:options.maxResults*2))if(result.estimated){
+    const finalistCount=options.maxResults*2;
+    for(const result of distinctFinalists(results,finalistCount))if(result.estimated){
       const scored=partyScore(result.members);
       if(scored){Object.assign(result,scored,{estimated:false});checkpoint(result);}
     }
     results.sort((a,b)=>b.score-a.score);
     progress('Finishing the top parties…',true);
     if(options.jointOptimization){
-      for(const result of results.filter(result=>!result.estimated).slice(0,1)){
+      const refined=new WeakMap();
+      for(const result of distinctFinalists(results.filter(result=>!result.estimated),finalistCount)){
       const proposals=[],originalMembers=result.members;
       for(let n=0;n<result.members.length;n++){
         const member=result.members[n];
         if(state.evaluations>=options.maxEvaluations || !member.evaluation?.turn)continue;
         progress(`Refining ${nameOf(member.characterId)} in a complete party…`);
-        state.evaluations++;
         const supportRoles=['healer','protector'].filter(role=>{
           const minimum=role==='healer'?options.minHealers:options.minProtectors;
           return result.members.filter((other,index)=>index!==n && other.roles.includes(role)).length<minimum;
         });
-        const evaluation=(callbacks.refine || callbacks.evaluate)({characterId:member.characterId,visionId:member.visionId,equipment:member.equipment,
-          refineEvaluation:member.evaluation,supportRoles,
-          ...(options.locks?.skillIds?.length?{lockedSkillIds:options.locks.skillIds}:{})});
+        if(!refined.has(member))refined.set(member,new Map());
+        const cache=refined.get(member),key=supportRoles.join(',');
+        if(!cache.has(key)){
+          state.evaluations++;
+          cache.set(key,(callbacks.refine || callbacks.evaluate)({characterId:member.characterId,visionId:member.visionId,equipment:member.equipment,
+            refineEvaluation:member.evaluation,supportRoles,
+            ...(options.locks?.skillIds?.length?{lockedSkillIds:options.locks.skillIds}:{})}));
+        }
+        const evaluation=cache.get(key);
         if(!evaluation || evaluation.valid===false || !Number.isFinite(Number(evaluation.score)))continue;
         const candidate={...member,evaluation,score:Number(evaluation.score),roles:rolesOf(evaluation)};
         proposals.push({n,candidate});
@@ -749,7 +889,6 @@
       }
       results.sort((a,b)=>b.score-a.score);
     }
-    const partyKey=members=>members.map(m=>`${m.characterId}:${m.visionId}:${keyOf(m.equipment)}`).sort().join('|');
     const seen=new Set(),unique=[];
     for(const result of results) {
       if(unique.length>=options.maxResults)break;

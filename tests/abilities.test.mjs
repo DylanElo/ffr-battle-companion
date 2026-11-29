@@ -70,11 +70,31 @@ test('withAbilities drops empty slots and is stable', () => {
   assert.equal(JSON.stringify(withAbilities(once, saved)), JSON.stringify(once));
 });
 
-import { applyBuildResult } from '../docs/abilities.js';
+import { applyBuildResult,retainedLocks,sameDraft } from '../docs/abilities.js';
 const draftOf = (locks, over = {}) => ({ weaponId: 101, armorId: 201, accessoryIds: [301, 302, 303], visionId: 13001, equippedSkillIds: [2], recommendedActionId: 0,
   locks: { vision: false, weapon: false, armor: false, accessories: [false, false, false], skillIds: [], ...locks }, ...over });
 const found = (over = {}) => ({ equipment: { weaponId: 102, armorId: 202, accessoryIds: [311, 312, 313] }, visionId: 13002, evaluation: { equippedSkillIds: [3], skillId: 9 }, ...over });
 const fits = () => learned();
+
+test('Reset keeps only pins for the same gear slot and still equipped abilities',()=>{
+  const old=draftOf({vision:true,weapon:true,armor:true,accessories:[true,true,true],skillIds:[2,9]});
+  const saved={...old,armorId:-1,accessoryIds:[302,301,303],equippedSkillIds:[9,-1,2]};
+  assert.deepEqual(retainedLocks(old,saved),{vision:true,weapon:true,armor:false,accessories:[false,false,true],skillIds:[2]});
+  const gone=applyBuildResult({...old,equippedSkillIds:[]},found(),fits,indexes);
+  assert.deepEqual(gone.draft.locks.skillIds,[]);assert.deepEqual(gone.draft.equippedSkillIds,[3]);
+});
+test('draft equality ignores empty trailing ability slots and detects a moved ability or changed pin',()=>{
+  const build=draftOf({});const saved={equippedSkillIds:[2,-1,-1]};
+  const {equippedSkillIds,...gear}=build;
+  assert.equal(sameDraft(build,gear,saved),true);
+  assert.equal(sameDraft({...build,equippedSkillIds:[-1,2]},gear,saved),false);
+  assert.equal(sameDraft({...build,locks:{...build.locks,weapon:true}},gear,saved),false);
+});
+test('a repeated accessory in the already scored exact slot order stays in place',()=>{
+  const old=draftOf({accessories:[false,false,true]}, {accessoryIds:[301,302,303]});
+  const result=found({equipment:{accessoryIds:[303,302,303]}});
+  assert.deepEqual(applyBuildResult(old,result,fits,indexes).draft.accessoryIds,[303,302,303]);
+});
 
 test('applyBuildResult keeps pinned weapon, armor and Resonance and takes the rest from the result', () => {
   const { draft } = applyBuildResult(draftOf({ weapon: true, vision: true }), found(), fits, indexes);

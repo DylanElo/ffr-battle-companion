@@ -15,19 +15,35 @@
       const vision = visions.get(owned.id);
       if (!vision || seen.has(vision.id)) continue;
       seen.add(vision.id);
-      const current = Number((owned.sync || []).find(row => Number(row.characterId) === Number(characterId))?.points || 0);
-      if (!Number.isFinite(current)) continue;
+      const record = (owned.sync || []).find(row => Number(row.characterId) === Number(characterId));
+      const current = Number(record ? record.points : 0);
+      if (!Number.isFinite(current) || current < 0 || record && record.points == null) continue;
       const stages = (vision.synchro || []).filter(stage => Number.isFinite(threshold(stage)) && threshold(stage) > current)
         .sort((a, b) => threshold(a) - threshold(b));
-      const target = stages.find(stage => (stage.grants || []).some(grant => abilityMaps[grant.type] && knownGrant(grant) && !known.has(grant.id)));
-      if (!target) continue;
-      const required = threshold(target);
-      const earlier = stages.filter(stage => threshold(stage) < required && (stage.grants || []).some(knownGrant));
-      result.push({visionId: vision.id, visionName: vision.name, kind: 'Sync', current, required, remaining: required - current,
-        priorRequired: earlier.length ? threshold(earlier[earlier.length - 1]) : null,
-        rewards: structuredClone(stages.filter(stage => threshold(stage) <= required).flatMap(stage => stage.grants || []).filter(knownGrant))});
+      const rewards = [], atThreshold = new Map(), learnedHere = new Set(known);
+      const equipped = Number(build?.visionId) === vision.id;
+      const free = new Set([...(learned.freeActiveIds || []), ...(learned.alwaysPassiveIds || [])]);
+      for (const stage of stages) {
+        const required = threshold(stage);
+        if (!atThreshold.has(required)) atThreshold.set(required, []);
+        atThreshold.get(required).push(...(stage.grants || []).filter(knownGrant));
+      }
+      let priorRequired = null;
+      for (const [required, grants] of atThreshold) {
+        rewards.push(...grants);
+        const changesLoadout = grants.some(grant => grant.type === 'BaseParameter' || !learnedHere.has(grant.id) ||
+          equipped && grant.type !== 'MasterSkill' && !free.has(grant.id));
+        if (!changesLoadout) continue;
+        result.push({visionId: vision.id, visionName: vision.name, kind: 'Sync', current, required, remaining: required - current,
+          priorRequired, rewards: structuredClone(rewards)});
+        priorRequired = required;
+        for (const grant of grants) if (abilityMaps[grant.type]) {
+          learnedHere.add(grant.id);
+          if (equipped) free.add(grant.id);
+        }
+      }
     }
-    return result;
+    return result.sort((a,b) => a.remaining-b.remaining || a.visionId-b.visionId);
   }
 
   function recommend(catalog, snapshot, characterId, build, enemy, options = {}, {core, stats, battle}, progress = () => {}) {
@@ -43,7 +59,7 @@
     result.total = next.length;
     if (!next.length) return result;
     if (stopped()) { result.timedOut = true; return result; }
-    const modelOptions = {...options, includeSupportOptions: false};
+    const modelOptions = {...options, jointOptimization: true, includeSupportOptions: false};
     const evaluate = model => {
       const evaluation = model.evaluate({characterId, visionId: build.visionId, equipment: structuredClone(build), lockedSkillIds: [...(build.locks?.skillIds || [])]});
       return evaluation ? {...evaluation, warnings: [...new Set([...(model.globalWarnings || []), ...(evaluation.warnings || [])])]} : evaluation;
@@ -70,22 +86,21 @@
       result.reason = error?.message || 'The current build could not be scored.';
       result.unscored = result.total; return result;
     }
+    const lastScore = new Map();
     for (const candidate of next) {
       if (stopped()) { result.timedOut = true; break; }
       progress(`Checking Sync unlock ${result.checked + 1} of ${result.total}: ${candidate.visionName}…`);
       result.checked++;
       try {
+        // Milestones on each track arrive in ascending order. Keep only its previous score.
+        const earlier = candidate.priorRequired === null ? result.baseline : lastScore.get(candidate.visionId);
+        lastScore.delete(candidate.visionId);
         const evaluation = atPoints(candidate, candidate.required);
         if (!evaluation?.valid || !finite(evaluation.score)) { result.unscored++; continue; }
+        lastScore.set(candidate.visionId,{score:evaluation.score});
+        if (!earlier) { result.unscored++; continue; }
         const scoreDelta = evaluation.score - result.baseline.score;
         if (!finite(scoreDelta) || scoreDelta <= 0) continue;
-        let earlier = result.baseline;
-        if (candidate.priorRequired !== null) {
-          if (stopped()) { result.timedOut = true; result.unscored++; break; }
-          progress(`Checking whether ${candidate.visionName}’s target milestone adds to its earlier rewards…`);
-          earlier = atPoints(candidate, candidate.priorRequired);
-          if (!earlier?.valid || !finite(earlier.score)) { result.unscored++; continue; }
-        }
         const milestoneScoreDelta = evaluation.score - earlier.score;
         if (!finite(milestoneScoreDelta) || milestoneScoreDelta <= 0) continue;
         result.results.push({...candidate, scoreDelta, milestoneScoreDelta, earlierScore: earlier.score,
@@ -94,7 +109,7 @@
           staggerDelta: delta(result.baseline.fightBreakDamage ?? result.baseline.breakDamage, evaluation.fightBreakDamage ?? evaluation.breakDamage), evaluation});
       } catch { result.unscored++; }
     }
-    result.results.sort((a, b) => b.scoreDelta - a.scoreDelta || a.remaining - b.remaining || a.visionId - b.visionId);
+    result.results.sort((a, b) => b.milestoneScoreDelta - a.milestoneScoreDelta || a.remaining - b.remaining || a.visionId - b.visionId);
     result.results = result.results.slice(0, 3);
     return result;
   }

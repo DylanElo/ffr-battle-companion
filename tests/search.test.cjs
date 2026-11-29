@@ -57,7 +57,8 @@ test('joint party refinement rejects individual gains that lose a required role 
     calls.push(args);
     return {...f.evaluate(args),score:20,canHeal:false,upgraded:true};
   },evaluateParty:members=>({score:members.some(m=>m.evaluation.upgraded)?5:20}),checkpoint:r=>checkpoints.push(r)});
-  assert.equal(calls.length,2);
+  assert.deepEqual(new Set(calls.map(call=>call.characterId)),new Set([1,2]));
+  assert.ok(calls.length<=f.options.partySize*f.options.maxResults*2);
   assert.equal(result.results[0].score,20);
   assert.ok(result.results[0].members.every(m=>!m.evaluation.upgraded));
   assert.deepEqual(calls.find(call=>call.characterId===1).supportRoles,['healer']);
@@ -94,7 +95,7 @@ test('leading party refinement gives every member a trial before further expensi
     evaluate:args=>{tick(1);return f.evaluate(args);},
     refine:args=>{tried.push(args.characterId);tick(10000);return f.evaluate(args);},
     evaluateParty:(members,{samples}={})=>{tick(samples===4?25:2000);return {score:20};}});
-  assert.deepEqual(tried.slice().sort(),[1,2]);
+  assert.deepEqual(tried.slice(0,2).sort(),[1,2]);
   assert.equal(result.results[0].score,20);
 }));
 

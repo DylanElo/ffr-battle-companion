@@ -10,6 +10,28 @@ const labels = { PhysicalAttack: 'ATK', MagicalAttack: 'MAG', PhysicalDefense: '
   Intelligence: 'INT', Mind: 'SPR', Agility: 'SPD', Divine: 'Divine' };
 const lookup = (indexes, kind, id) => indexes[kind]?.get(Number(id));
 const ability = (indexes, id) => lookup(indexes, 'skills', id) || lookup(indexes, 'passives', id) || lookup(indexes, 'masterSkills', id);
+export function partySupportPolicies(evaluated) {
+  return Array.isArray(evaluated.supportPolicies) ? evaluated.supportPolicies : evaluated.supportUsed ? [evaluated.supportUsed] : [];
+}
+export function supportMoves(member,policies,indexes) {
+  const ev=member.evaluation || {}, recorded=list(ev.resourceEvents), moves=new Map();
+  for(const policy of policies.filter(p=>Number(p.characterId)===Number(member.characterId))){
+    const kinds={healer:['ally-heal'],protector:['ally-protection'],combined:['ally-heal','ally-protection'],buff:['ally-buff']}[policy.kind];
+    const casts=kinds?recorded.filter(e=>kinds.includes(e.kind) && (e.kind!=='ally-buff' || e.skillId===policy.skillId)):[];
+    for(const cast of casts.length?casts:[policy]){
+      const id=Number(cast.skillId),skill=lookup(indexes,'skills',id);
+      const options=[...list(ev.rolePolicy),...list(ev.roleActions),...list(ev.supportActions)];
+      const mp=cast.mpCost ?? options.find(a=>a.skillId===id)?.mpCost ?? skill?.cost;
+      const role={'ally-heal':'Healing','ally-protection':'Protection','ally-buff':'Buff'}[cast.kind] ||
+        {healer:'Healing',protector:'Protection',combined:'Healing / protection',buff:'Buff'}[policy.kind] || 'Support';
+      const key=String(id)+'/'+role;
+      const move=moves.get(key) || {id,name:skill?.name || `Skill #${id}`,role,conditional:!!kinds,mpCosts:[]};
+      if(mp!=null && Number.isFinite(Number(mp)) && !move.mpCosts.includes(Number(mp)))move.mpCosts.push(Number(mp));
+      moves.set(key,move);
+    }
+  }
+  return [...moves.values()];
+}
 export function description(item, indexes) {
   const effectOf = effect => lookup(indexes, 'effects', item.effectBundles?.[Number(effect) - 1]?.effectId);
   // "{Effect1Turn} {Effect1Turn}|plural(one=turn, other=turns)" is the effect's duration with its unit.
@@ -78,9 +100,13 @@ function gainText(reason) {
   if (Number.isFinite(reason.scoreDelta) && reason.scoreDelta > 1e-8) return 'Improves the score for your selected goals.';
   return 'No measurable gain in this fight.';
 }
-function roleOf(id, ev) {
+function roleOf(id, ev, moves) {
+  if (moves.some(m=>m.id===id)) return 'Chosen for party support.';
   if (ev.turn?.roleStandby && Number(ev.skillId) === id) return 'Available when an ally needs support.';
-  if (moveSkillIds(ev).includes(id) || list(ev.turn?.wrapperIds).includes(id) || id === Number(ev.multiActionId)) return 'Used every turn.';
+  if (moveSkillIds(ev).includes(id) || list(ev.turn?.wrapperIds).includes(id) || id === Number(ev.multiActionId)) {
+    if (!moves.length) return 'Part of the recommended attack.';
+    return moves.every(m=>m.conditional) ? 'Used on turns without a support action.' : 'Available in the offensive loadout. This party uses the support action instead.';
+  }
   const at = list(ev.supportSkillIds).indexOf(id);
   if (at < 0) return '';
   return { healer: 'Lets this character heal.', protector: 'Lets this character protect the party.' }[ev.supportTags?.[at]] || 'A support option.';
@@ -115,13 +141,13 @@ export function gearExplanation(member, indexes) {
 }
 
 /** The equipped abilities with their AP; each opens to what it does and what it adds here. */
-export function abilityList(member, indexes) {
+export function abilityList(member, indexes, moves = []) {
   const ev = member.explanationEvaluation || member.evaluation || {}, ids = list(ev.equippedSkillIds), reasons = list(member.abilityReasons);
   if (!ids.length) return '<p class="dim small">None needed: the move comes with the Resonance.</p>';
   return `<div class="build-gear" aria-label="Abilities">${ids.map(id => {
     const a = ability(indexes, id), reason = reasons.find(r => Number(r.id) === Number(id));
     const grants = a?.grants ? [...list(a.grants.activeIds), ...list(a.grants.passiveIds)].map(g => ability(indexes, g)?.name).filter(Boolean) : [];
-    const value = roleOf(Number(id), ev) || gainText(reason);
+    const value = roleOf(Number(id), ev, moves) || gainText(reason);
     return `<details class="gear-choice ability"><summary><b>${h(a?.name || `New ability #${id}`)}</b><span class="dim">${n(reason?.cost ?? a?.equipCost)} AP</span></summary>
       ${value ? `<p>${h(value)}</p>` : ''}${a?.desc ? `<p class="dim">${h(description(a, indexes))}</p>` : ''}
       ${grants.length ? `<p class="dim">Includes ${h(grants.join(', '))}.</p>` : ''}

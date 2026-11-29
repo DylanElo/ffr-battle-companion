@@ -148,8 +148,15 @@
     const preferred=options.baseline || saved?.equipment || {};
     const preferredSkills=preferred.equippedSkillIds ?? saved?.equippedSkillIds ?? [];
     const available=options.available==null?C.stock(snapshot,characterId,{},true):new Map(options.available);
-    const taken=new Set(ids([...(options.taken ?? (snapshot.characters || []).filter(row=>Number(row.id)!==characterId && C.joined(row))
-      .map(row=>row.equipment?.visionId))]));
+    if(options.available!=null){
+      const protectedItems=(snapshot.characters || []).filter(C.unavailableHolder).flatMap(c=>C.equipmentIds(c.equipment)).map(Number);
+      if(protectedItems.length){
+        const accessible=C.stock(snapshot,characterId,{},false);
+        for(const id of protectedItems)if(available.has(id))available.set(id,Math.min(available.get(id),accessible.get(id)||0));
+      }
+    }
+    const taken=C.takenVisions(snapshot,characterId,{},options.taken==null);
+    for(const id of ids([...(options.taken || [])]))taken.add(id);
     const knownVisions=new Set(ids((catalog.visions || []).map(row=>row.id)));
     const owned=ids((snapshot.resonances || []).map(row=>row.id));
     const requested=options.visionIds==null?null:new Set([...options.visionIds].map(Number));

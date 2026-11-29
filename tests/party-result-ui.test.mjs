@@ -23,6 +23,15 @@ test('a defensive caster shows the scheduled support move and the attack for its
   const html=party({supportUsed:{kind:'healer',characterId:2,skillId:501,targetIds:[1]}});
   assert.match(card(html,'Fina'),/<b>Cure<\/b>[\s\S]*Healing[\s\S]*On other turns[\s\S]*Blizzard/);
 });
+test('concurrent support casters show their own command costs and conditional attack fallback',()=>{
+  const html=renderOptimizer({catalog,snapshot,result:{results:[{members:[
+    {characterId:1,equipment:{accessoryIds:[]},evaluation:{skillId:500,rolePolicy:[{skillId:230110,mpCost:17}]}},
+    {characterId:2,equipment:{accessoryIds:[]},evaluation:{skillId:500,resourceEvents:[{kind:'ally-heal',skillId:501,mpCost:7}]}}],
+    evaluation:{damage:234,supportPolicies:[{kind:'buff',characterId:1,skillId:230110,targetIds:[2]},
+      {kind:'combined',characterId:2,skillId:501,targetIds:[1]}]}}]}});
+  assert.match(card(html,'Nichol'),/Faith.*17 MP per cast[\s\S]*On other turns/);
+  assert.match(card(html,'Fina'),/Cure.*7 MP per cast[\s\S]*Healing[\s\S]*On other turns/);
+});
 test('Equip in my save comes before the member cards',()=>{
   const html=party();
   assert.ok(html.indexOf('data-equip-party-index')<html.indexOf('class="member"'));

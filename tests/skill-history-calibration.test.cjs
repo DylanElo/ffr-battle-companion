@@ -147,6 +147,14 @@ test('normal and additional paid selections share one current cycle and one comp
   assert.deepEqual(events[3].context.skillHistory,[[401140,401010]]);
 });
 
+test('a dedicated Additional command leaves the next rotation entry for the next normal turn',()=>{
+  const rotation=[401140,220010];
+  const events=options=>simulatedHistory({rotation,...options}).resourceEvents[1]
+    .filter(event=>event.skillId).map(event=>[event.round,event.phase,event.skillId]);
+  assert.deepEqual(events({bonusId:401010}),[[1,'normal',401140],[1,'additional',401010],[2,'normal',220010]]);
+  assert.deepEqual(events({}),[[1,'normal',401140],[1,'additional',220010],[2,'normal',401140],[2,'additional',220010]]);
+});
+
 test('paid Arms Akimbo and Magic Barrage wrappers enter Skill Flow before repeated Ultima leaves',()=>{
   const result=simulatedHistory({rounds:1,rotation:[220340],barrage:true});
   const events=result.resourceEvents[1].filter(event=>event.skillId===220340);

@@ -2,6 +2,7 @@
   'use strict';
   const C=typeof module!=='undefined'?require('./core.js'):root.Companion;
   const D=typeof module!=='undefined'?require('./damage.js'):root.NativeDamage;
+  const S=typeof module!=='undefined'?require('./stats.js'):root.CompanionStats;
   // Stock DT_BtlUnitAIParameter, keyed by unit ID. Entries preserve source order, repeated IDs and zero weights.
   const nativeRows={
     113: {"aiId":113,"fight":500130,"pools":[[[500130,30],[500030,30],[500030,10]],[[255000,40],[250010,60],[220280,0],[500020,0]]]},
@@ -42,6 +43,9 @@
   };
   const {clean}=C;
   const statusNames=['None','Poison','Blind','Sleep','Silence','Paralyzation','Confusion','Stoned','Charme','Stop','Berserk','Doom','Slow','InstantDeath','Gravide','AttackDown','DeffenceDown','IntelligenceDown','MindDown'];
+  function statusResistance(unit,modifiers,status){
+    return Number(unit.statusResistances?.[status] || 0)+Number(modifiers?.statusResists?.[statusNames.indexOf(status)] || 0);
+  }
   function profile(enemy,skills,indexes={}){
     const allowed=new Set(enemy.skillIds || []);
     const source=nativeRows[enemy.id];
@@ -63,10 +67,13 @@
     });
     const shares=new Map();
     for(const pool of pools)for(const {id,share} of pool)if(available(id))shares.set(id,(shares.get(id)||0)+share/pools.length);
-    const moves=[...shares].map(([id,share])=>{
+    const describe=id=>{
       const s=skills.get(id);
-      return {id,name:s.name,damageType:clean(s.dmgType),element:clean(s.element),target:clean(s.target),share};
-    });
+      return {id,name:s.name,damageType:clean(s.dmgType),element:clean(s.element),target:clean(s.target)};
+    };
+    const moves=[...shares].map(([id,share])=>({...describe(id),share}));
+    const scriptedSkills=native?[...allowed].filter(id=>available(id) && !shares.has(id)).map(describe):[];
+    const damageTypes=[...new Set([...moves,...scriptedSkills].map(move=>move.damageType))];
     const alternating=native?.aiId===17 && pools.length===2;
     const doubleAction=(enemy.passiveIds || []).includes(1003) && indexes.passives?.get(1003)?.effects.includes(54001) &&
       clean(indexes.effects?.get(54001)?.type)==='AddActionNum' && indexes.effects.get(54001).params[0]===1;
@@ -85,7 +92,7 @@
     const sourceLabel=alternating?'Native Turn2 AI alternates its two weighted pools; the forecast starts with the first pool.':
       native?'Positive native AI weights are used within each pool; the forecast gives the available pools equal time.':
       'No native weights are available for this entry; the forecast gives its listed moves equal weight.';
-    return {skills:moves,selections,statusThreats,skillIds:moves.map(m=>m.id),pools,alternating,excludedSkillIds:[...allowed].filter(id=>!shares.has(id)),
+    return {skills:moves,scriptedSkills,damageTypes,selections,statusThreats,skillIds:moves.map(m=>m.id),pools,alternating,excludedSkillIds:[...allowed].filter(id=>!shares.has(id)),
       summary:moves.length?sourceLabel+' '+(doubleAction?'Double Action grants a second selection each round.':'One boss selection is modeled per round.')+' The forecast uses uniform single targeting and center damage variance. Scripted phases, counters, added enemies and ailment effects on later turns are outside the forecast.':'No supported damaging boss moves are available.'};
   }
   function choose(profile,round,sample){
@@ -99,26 +106,37 @@
     for(const move of pool){cumulative+=move.share;if(roll<cumulative)return profile.skills.find(s=>s.id===move.id) || null;}
     return null;
   }
-  function hit(skill,enemy,defender,rules,difficultyTaken=1){
-    const {stats,level,resistances={},statusResistances={},analysis}=defender;
+  function parameter(enemy,key,terms=[],percents={},parent=0){
+    const base=Number(enemy.stats?.[key] || 0)+parent,basis=Math.max(0,Math.min(9999,base));
+    let value=base;
+    for(const term of terms)if(term.parameter===key && ['statFlat','statPercent','statScale'].includes(term.kind))value+=S.effectDelta(basis,term);
+    if(percents[key]!==undefined)value+=S.effectDelta(basis,{kind:'statPercent',value:percents[key]});
+    return Math.max(0,Math.min(9999,Math.trunc(value)));
+  }
+  function hit(skill,enemy,defender,rules,difficultyTaken=1,offense){
+    const {stats,level,resistances={},analysis}=defender;
     const mods=analysis.modifiers,magic=clean(skill.calcType)==='Magic',type=clean(skill.dmgType);
-    const primary=magic?'Intelligence':'Attack',derived=magic?'MagicalAttack':'PhysicalAttack';
-    const attack=magic && clean(skill.element)==='Light'?Number(enemy.stats?.Divine || 0):Number(enemy.stats?.[primary] || 0)+Number(enemy.stats?.[derived] || 0);
+    const source=offense?.modifiers || {},terms=offense?.terms || [],adjust=defender.enemyStatPercents || {};
+    const stat=(key,parent)=>parameter(enemy,key,terms,adjust,parent?parameter(enemy,parent,terms,adjust):0);
+    const attack=magic && clean(skill.element)==='Light'?stat('Divine','Mind'):source.dominantPower?
+      Math.max(stat('PhysicalAttack','Attack'),stat('MagicalAttack','Intelligence')):magic?stat('MagicalAttack','Intelligence'):stat('PhysicalAttack','Attack');
     const defense=mods.dominantDefence?Math.max(stats.PhysicalDefense,stats.MagicalDefense):stats[magic?'MagicalDefense':'PhysicalDefense'];
-    const element=clean(skill.element);
+    const element=source.element || clean(skill.element);
     const priority=key=>rules.resistancePriorities?.['eResistance::'+key] ?? {None:0,Weakness:25,Halved:50,Invalid:75,Absorb:100}[key] ?? 0;
     const native=clean(resistances[element] || 'None'),extra=mods.resistances?.[element] || 'None';
     const resistance=priority(extra)>priority(native)?extra:native;
     const factor=rules.elementResistanceValues?.['eResistance::'+resistance] ?? {None:1,Weakness:1.5,Halved:.5,Invalid:0,Absorb:-1}[resistance] ?? 1;
-    const status=clean(skill.statusCondition || 'None'),statusIndex=statusNames.indexOf(status);
-    const statusResist=Number(statusResistances[status] || 0)+Number(mods.statusResists?.[statusIndex] || 0);
-    const hitChance=D.skillHitProbability(Number(skill.accuracy),{evasion:mods[type==='Magic'?'magicEvasionPercent':'physicalEvasionPercent'] || 0,maxEvasion:rules.evasionLimit??75,statusResistance:statusResist});
+    const statusResist=statusResistance(defender,mods,clean(skill.statusCondition || 'None'));
+    const hitChance=D.skillHitProbability(Number(skill.accuracy),{accuracyBonus:source.accuracyBonus || 0,evasion:mods[type==='Magic'?'magicEvasionPercent':'physicalEvasionPercent'] || 0,maxEvasion:rules.evasionLimit??75,statusResistance:statusResist});
     const reduction=analysis.terms.filter(t=>t.kind===(type==='Magic'?'magicReductionPercent':'physicalReductionPercent'))
       .reduce((product,t)=>Math.fround(product*Math.fround(Math.max(0,Math.min(100,100-t.value))*.01+2**-23)),1);
     const ratios=(skill.ratios || []).slice(0,Math.max(1,Number(skill.hits)||1)).filter(x=>x>0);
-    const critChance=['Halved','Invalid','Absorb'].includes(resistance)?0:D.criticalProbability(Number(skill.criticalHitRate)||0);
+    const critChance=['Halved','Invalid','Absorb'].includes(resistance)?0:D.criticalProbability((Number(skill.criticalHitRate)||0)+(source.critRatePercent || 0));
     const parts=(ratios.length?ratios:[1]).map(hitRatio=>{
-      const base={skill,attack,defense:Math.max(1,defense || 1),level:Math.max(1,enemy.level || 1),targetLevel:Math.max(1,level || 1),rules,elementFactor:factor,outgoingFactor:reduction,difficultyTaken,hitRatio,damageCap:9999};
+      const base={skill,attack,defense:Math.max(1,defense || 1),level:Math.max(1,enemy.level || 1),targetLevel:Math.max(1,level || 1),rules,
+        elementFactor:factor+(source.weaknessFactorAdd || 0),outgoingFactor:reduction*(offense?.damageFactor ?? 1),difficultyTaken,hitRatio,
+        coefficientScale:1+(source.coefficientPerLevel || 0)*(enemy.level || 1)+(source.coefficientScalePercent || 0)/100,
+        coefficientAdd:source.coefficientAdd || 0,criticalBonus:(source.critDamagePercent || 0)/100,damageCap:source.damageCapRaised?99999:9999};
       const ordinary=D.damage(base).amount;
       return {ordinary,critical:critChance?D.damage({...base,critical:true}).amount:ordinary};
     });
@@ -128,6 +146,6 @@
     const sign=hit.absorbed?-1:1;
     return sign*hit.hitChance*hit.parts.reduce((sum,p)=>sum+p.ordinary+(p.critical-p.ordinary)*hit.critChance,0);
   }
-  const api={profile,choose,hit,expected};
+  const api={profile,choose,hit,expected,parameter,statusResistance};
   if(typeof module!=='undefined')module.exports=api;else root.CompanionBossThreat=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

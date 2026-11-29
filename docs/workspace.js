@@ -1,8 +1,8 @@
 // Carry an explicitly selected workspace into the loaded save, keeping only plans that still fit.
-import { withAbilities, validateAbilities, learnedForBuild } from './abilities.js?v=6';
+import { withAbilities, validateAbilities, learnedForBuild } from './abilities.js?v=7';
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const itemId = value => Number.isSafeInteger(value) && value >= -1;
+const itemId = value => Number.isSafeInteger(value) && (value===-1 || value>0);
 const abilityIds = value => Array.isArray(value) && value.every(id => Number.isSafeInteger(id) && id > 0);
 const META_KEY = 'ffr-companion-workspaces';
 const PLANS_KEY = 'ffr-companion-plans:';
@@ -45,7 +45,7 @@ export function rememberWorkspace(storage, source) {
   } catch { return false; }
 }
 
-function planShape(plan) {
+function planShape(plan, saved) {
   if (!record(plan) || !['weaponId', 'armorId', 'visionId'].every(key => itemId(plan[key])) ||
       !Array.isArray(plan.accessoryIds) || !plan.accessoryIds.every(itemId) ||
       (plan.equippedSkillIds !== undefined && (!Array.isArray(plan.equippedSkillIds) || !plan.equippedSkillIds.every(id => itemId(id) && id !== 0)))) return 'Plan has invalid equipment or abilities.';
@@ -53,43 +53,63 @@ function planShape(plan) {
   if (locks !== undefined && (!record(locks) || !['weapon', 'armor', 'vision'].every(key => typeof locks[key] === 'boolean') ||
       !Array.isArray(locks.accessories) || locks.accessories.length !== plan.accessoryIds.length ||
       !locks.accessories.every(on => typeof on === 'boolean') || !abilityIds(locks.skillIds))) return 'Plan has invalid pins.';
-  if (locks?.skillIds.some(id => !(plan.equippedSkillIds || []).includes(id))) return 'A pinned ability is not equipped.';
+  if (locks?.skillIds.some(id => !(plan.equippedSkillIds ?? saved.equippedSkillIds ?? []).includes(id))) return 'A pinned ability is not equipped.';
   return '';
 }
 
 /** No save writes, storage changes or mutation of the source workspace. */
-export function revalidateWorkspace(workspace, { catalog, snapshot, indexes, stats, core, reserve = true }) {
+export function revalidateWorkspace(workspace, { catalog, snapshot, indexes, stats, core, reserve = true, protectedPlanIds = [] }) {
   const plans = {}, goals = {}, issues = [];
   if (!record(workspace) || (workspace.plans !== undefined && !record(workspace.plans)) ||
       (workspace.goals !== undefined && !record(workspace.goals))) {
     return { plans, goals, issues: [{ characterId: 0, reason: 'Workspace has invalid plans or goals.' }] };
   }
-  const available = new Set(snapshot.characters.filter(core.joined).map(c => c.id));
+  const available = new Map(snapshot.characters.filter(core.joined).map(c => [Number(c.id),c]));
   for (const [key, raw] of Object.entries(workspace.plans || {})) {
     const id = Number(key);
-    let reason = !Number.isSafeInteger(id) || String(id) !== key || !available.has(id) ? 'Character is not available.' : planShape(raw);
+    const saved=available.get(id);
+    let reason = !Number.isSafeInteger(id) || String(id) !== key || !saved ? 'Character is not available.' : planShape(raw,saved);
     if (!reason) {
       try {
-        const saved = snapshot.characters.find(c => c.id === id);
         const plan = core.withLocks(withAbilities(raw, saved), raw.accessoryIds.length);
         plan.equippedSkillIds = [...(raw.equippedSkillIds ?? saved.equippedSkillIds ?? [])];
         reason = validateAbilities(plan.equippedSkillIds, learnedForBuild(stats, catalog, snapshot, id, plan), indexes);
+        if(!reason)reason=core.validPlan(catalog,snapshot,id,plan,{},false);
         if (!reason) plans[id] = plan;
       } catch { reason = 'Abilities could not be validated for this build.'; }
     }
     if (reason) issues.push({ characterId: Number.isSafeInteger(id) ? id : 0, reason });
   }
-  // Validate together so valid swaps survive. Removing a plan reinstates its saved reservations.
-  while (Object.keys(plans).length) {
-    const invalid = [];
-    for (const [id, plan] of Object.entries(plans)) {
-      let reason;
-      try { reason = core.validPlan(catalog, snapshot, Number(id), plan, plans, reserve); }
-      catch { reason = 'Plan could not be validated for this save.'; }
-      if (reason) invalid.push({ characterId: Number(id), reason });
+  // A swap must be validated together. On the eight-character roster, check subsets only
+  // after a conflict, keeping existing workspace plans first and then the most incoming plans.
+  const protectedIds=new Set([...protectedPlanIds].map(Number));
+  const ordered=Object.keys(plans).map(Number).sort((a,b)=>Number(protectedIds.has(b))-Number(protectedIds.has(a)) || a-b);
+  // A current workspace plan can intentionally borrow another unit's equipped gear.
+  // Honour that decision while still checking every plan against all staged assignments.
+  const reasonFor=(id,set)=>core.validPlan(catalog,snapshot,id,plans[id],set,protectedIds.has(id)?false:reserve);
+  if(ordered.some(id=>reasonFor(id,plans))){
+    let best={},bestKept=-1,bestTotal=-1;
+    const current={};
+    function choose(index,kept,total,remainingKept){
+      if(kept+remainingKept<bestKept || (kept+remainingKept===bestKept && total+ordered.length-index<=bestTotal))return;
+      if(index===ordered.length){
+        if(Object.keys(current).every(id=>!reasonFor(Number(id),current))){
+          best={...current};bestKept=kept;bestTotal=total;
+        }
+        return;
+      }
+      const id=ordered[index],protectedCount=Number(protectedIds.has(id));
+      current[id]=plans[id];
+      choose(index+1,kept+protectedCount,total+1,remainingKept-protectedCount);
+      delete current[id];
+      choose(index+1,kept,total,remainingKept-protectedCount);
     }
-    if (!invalid.length) break;
-    for (const issue of invalid) { delete plans[issue.characterId]; issues.push(issue); }
+    choose(0,0,0,ordered.filter(id=>protectedIds.has(id)).length);
+    for(const id of ordered)if(!Object.hasOwn(best,id)){
+      const reason=reasonFor(id,{...best,[id]:plans[id]}) || 'Conflicts with equipment reserved by a kept plan.';
+      issues.push({characterId:id,reason});
+      delete plans[id];
+    }
   }
   const encounterIds = (catalog.enemies || []).map(e => e.id);
   for (const [id, goal] of Object.entries(workspace.goals || {})) {

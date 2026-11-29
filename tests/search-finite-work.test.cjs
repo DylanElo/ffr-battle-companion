@@ -46,10 +46,10 @@ test('party scoring and all member refinement run after obsolete elapsed cutoffs
   const result=Search.rankParties(f.catalog,f.snapshot,{
     options:{partySize:1,fixedCharacterIds:[1],maxResults:1,maxEvaluations:10,perLoadoutBudget:1,jointOptimization:true,timeMs:1,partyTimeMs:1,deadline:0},
     evaluate:()=>{tick();return evaluation;},
-    refine:args=>{tick();refined.push(args.characterId);assert.equal(args.evaluationTimeMs,undefined);return evaluation;},
+    refine:args=>{tick();refined.push([args.characterId,...args.equipment.accessoryIds]);assert.equal(args.evaluationTimeMs,undefined);return evaluation;},
     evaluateParty:(members,args)=>{tick();assert.equal(args.deadline,undefined);scored.push(args.samples);return {score:1};}
   });
-  assert.deepEqual(refined,[1]);
+  assert.deepEqual(refined,[[1,-1],[1,10]]);
   assert.ok(scored.length>1);
   assert.equal(result.results.length,1);
   assert.ok(result.evaluations<=10);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import core from '../docs/core.js';
-import {withAbilities} from '../docs/abilities.js';
+import {withAbilities,sameDraft} from '../docs/abilities.js';
 import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from '../docs/workspace.js';
 
 const source = fs.readFileSync(new URL('../docs/app.js', import.meta.url), 'utf8');
@@ -15,7 +15,7 @@ function fixture() {
   const plans = {1: plan(10)};
   const catalog = {characters: [1, 2].map(id => ({id, weaponType: 'Sword'})), equipment: [10, 20].map(id => ({id, name: `Sword ${id}`, type: 'Weapon', detailType: 'Sword'})), enemies: []};
   const context = vm.createContext({structuredClone, localStorage, readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace,
-    C: core, withAbilities, catalog, snapshot, plans, goals: {}, index: {skills: new Map(), passives: new Map(), masterSkills: new Map()},
+    C: core, withAbilities, sameDraft, error(){}, catalog, snapshot, plans, goals: {}, index: {skills: new Map(), passives: new Map(), masterSkills: new Map()},
     CompanionStats: {learned: () => ({learnedActiveIds: [], maxSkillSlots: 3}), characterStats: () => ({skillBudget: 10})},
     ui: {charId: 1, transferHash: 'previous', reserve: true, deep: {marker: 'old'}},
     draft: core.withLocks(withAbilities(plan(10)), 0),
@@ -89,4 +89,15 @@ test('storage failure after copy is reported without claiming persistence or los
   assert.equal(context.plans[2].weaponId, 20);
   assert.match(context.message, /session.*storage failed/i);
   assert.equal(data.get('ffr-companion-plans:previous'), original);
+});
+
+test('copy retains protected plans and accepts a compatible incoming plan beside a conflicting one',()=>{
+  const {context,data}=fixture();
+  const original=context.plans[1], third={...original,weaponId:-1};
+  context.snapshot.characters.push({...context.snapshot.characters[1],id:3,equipment:third});
+  context.catalog.characters.push({id:3,weaponType:'Sword'});
+  data.set('ffr-companion-plans:previous',JSON.stringify({2:{...original},3:third}));
+  vm.runInContext('transferWorkspace()',context);
+  assert.equal(context.plans[1],original);assert.equal(context.plans[2],undefined);
+  assert.equal(context.plans[3].weaponId,-1);assert.equal(context.ui.transferIssues[0].characterId,2);
 });

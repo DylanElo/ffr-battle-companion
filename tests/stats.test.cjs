@@ -16,6 +16,49 @@ function fixture(){
     resonances:[{id:20,awakeningPoints:0,sync:[{characterId:1,points:10}]},{id:21,awakeningPoints:0,sync:[{characterId:1,points:10}]}]};
   return {catalog,snapshot};
 }
+test('missing experience and malformed mastery progress never grant levels or rewards',()=>{
+  for(const invalid of [null,'',false,NaN,Infinity,'not a number']){
+    const {catalog,snapshot}=fixture(),native=catalog.characters[0],owned=snapshot.resonances[0];
+    assert.throws(()=>Stats.growth(catalog,native,invalid),/experience/i);
+    owned.awakeningPoints=invalid;
+    owned.sync[0].points=invalid;
+    const learned=Stats.learned(catalog,snapshot,1,20);
+    assert.ok(!learned.freeActiveIds.includes(103));
+    assert.ok(!learned.alwaysPassiveIds.includes(201));
+    assert.ok(!learned.learnedActiveIds.includes(100));
+    assert.equal(Stats.permanentSync(catalog,snapshot,1).stats.HitPoint,30);
+  }
+  const {catalog,snapshot}=fixture();
+  catalog.visions[0].awakening[0].requiredPoints='bad threshold';
+  catalog.visions[0].synchro[0].requiredPoints='bad threshold';
+  const learned=Stats.learned(catalog,snapshot,1,20);
+  assert.ok(!learned.freeActiveIds.includes(103));
+  assert.equal(Stats.permanentSync(catalog,snapshot,1).stats.HitPoint,30);
+});
+test('only actual host Sync rows grant permanent rewards and duplicate owned rows count once',()=>{
+  const {catalog,snapshot}=fixture();
+  catalog.visions[0].synchro[0].requiredPoints=0;
+  const original=snapshot.resonances[0], duplicate=structuredClone(original);
+  snapshot.resonances.push(duplicate);
+  const reached=Stats.permanentSync(catalog,snapshot,1);
+  assert.equal(reached.stats.HitPoint,50);
+  assert.ok(reached.warnings.some(reason=>reason.includes('Duplicate')));
+  original.sync=[];
+  assert.equal(Stats.permanentSync(catalog,snapshot,1).stats.HitPoint,30);
+  original.sync=[{characterId:1,points:0}];
+  assert.equal(Stats.permanentSync(catalog,snapshot,1).stats.HitPoint,50);
+});
+test('character sheet omits the timed Haste opener on Kumobashiri',()=>{
+  const stock=require('../docs/data/catalog.json'),{catalog,snapshot}=fixture();
+  const weapon=stock.equipment.find(row=>row.name==='Kumobashiri');
+  catalog.equipment.push(weapon);
+  catalog.passives.push(stock.passives.find(row=>row.id===1292));
+  catalog.effects=[stock.effects.find(row=>row.id===1007)];
+  const gear={weaponId:weapon.id,armorId:-1,accessoryIds:[],visionId:-1};
+  const sheet=Stats.buildStats(catalog,snapshot,1,gear);
+  assert.equal(sheet.stats.Agility,Stats.characterStats(catalog,snapshot,1,gear).stats.Agility);
+  assert.ok(sheet.deferredStatEffects.some(term=>term.effectId===1007));
+});
 test('character stats include growth, seed, all owned permanent sync and gear exactly once',()=>{
   const {catalog,snapshot}=fixture(),before=JSON.stringify({catalog,snapshot});
   const result=Stats.characterStats(catalog,snapshot,1);

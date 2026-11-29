@@ -52,9 +52,10 @@ test('a paid ally heal replaces the normal action when the party can benefit',()
   assert.ok(caster);
   const casts=supported.resourceEvents[caster].filter(e=>e.kind==='ally-heal');
   assert.ok(casts.length>0);
+  assert.ok(casts.some(cast=>cast.targets.some(target=>target.characterId!==caster && target.healed>0)));
   for(const cast of casts){
     assert.equal(cast.mpBefore-cast.mpAfter,6);
-    assert.ok(cast.targets.some(target=>target.characterId!==caster && target.healed>0));
+    assert.ok(cast.targets.some(target=>target.healed>0));
     assert.equal(supported.resourceEvents[caster].some(e=>e.round===cast.round && e.phase==='normal' && e.damage>0 && e.kind!=='incoming'),false);
   }
   assert.ok(supported.score>baseline.score);
@@ -63,12 +64,14 @@ test('a paid ally heal replaces the normal action when the party can benefit',()
   assert.equal(quiet.model.evaluateParty(quiet.members).supportUsed,null);
 });
 
-test('lasting matching mitigation replaces one attack, then the caster resumes attacking',()=>{
+test('lasting matching mitigation is paid once per recipient and the caster resumes attacking',()=>{
   const f=party(13062,0,{goals:['durability'],incomingDamage:85,rounds:3});
   const result=f.model.evaluateParty(f.members);
   assert.equal(result.supportUsed?.kind,'protector');
   const caster=result.supportUsed.characterId,casts=result.resourceEvents[caster].filter(e=>e.kind==='ally-protection');
-  assert.equal(casts.length,1);
+  assert.ok(casts.length>=1);
+  const protectedIds=casts.flatMap(cast=>cast.targets.map(t=>t.characterId));
+  assert.equal(new Set(protectedIds).size,protectedIds.length,'protection is not repurchased before expiry');
   assert.equal(casts[0].skillId,230040);
   assert.ok(casts[0].mpCost>0);
   const ally=f.members.find(m=>m.characterId!==caster).characterId;
@@ -130,7 +133,8 @@ test('fixed Cure-only loadout can heal a teammate and earns no ordinary attack o
   const ally=model.evaluate({characterId:1002,visionId:-1,equipment:people[1].equipment,current:true});
   const result=model.evaluateParty([{characterId:1001,evaluation:caster},{characterId:1002,evaluation:ally}]);
   const paid=result.resourceEvents[1001].filter(e=>e.kind==='ally-heal');
-  assert.ok(paid.length>0);assert.ok(paid.every(e=>e.mpCost===6 && e.targets[0].characterId===1002));
+  assert.ok(paid.length>0);assert.ok(paid.every(e=>e.mpCost===6 && e.targets[0].healed>0));
+  assert.ok(paid.some(e=>e.targets[0].characterId===1002),'a teammate receives an effective paid heal');
   assert.equal(paid.at(-1).mpAfter,caster.availableMp-paid.length*6);
   const ranked=Search.rankParties(data,snapshot,{options,evaluate:model.evaluate,evaluateParty:model.evaluateParty}).results[0];
   assert.ok(ranked.members.find(m=>m.characterId===1001).evaluation.turn.roleStandby);

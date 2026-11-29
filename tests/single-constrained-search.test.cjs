@@ -43,8 +43,8 @@ test('single search can replace a damage passive to meet the minimum HP requirem
   const f=fixture([native.skills.find(s=>s.id===401010)]);
   const template=native.effects.find(e=>e.id===1341),source=native.passives.find(p=>p.id===1310);
   const bundle=source.effectBundles.find(b=>b.effectId===16011);
-  f.catalog.effects=[{...template,id:91001,params:[100,1,2,...template.params.slice(3)]},
-    {...template,id:91002,params:[1000,5,0,...template.params.slice(3)]}];
+  f.catalog.effects=[{...template,id:91001,duration:-1,params:[100,1,2,...template.params.slice(3)]},
+    {...template,id:91002,duration:-1,params:[1000,5,0,...template.params.slice(3)]}];
   f.catalog.passives=f.catalog.effects.map((e,i)=>({...source,id:90001+i,equipCost:40,effects:[e.id],effectBundles:[{...bundle,effectId:e.id}]}));
   f.catalog.statGrowth[1].rows[0].skillIds=[90001,90002];
   const result=quick(f,{minHp:2000});

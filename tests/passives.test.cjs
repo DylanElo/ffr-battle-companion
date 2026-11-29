@@ -8,6 +8,76 @@ const skillRules=JSON.parse(fs.readFileSync(path.join(__dirname,'../docs/skill-r
 const skill={id:400100,dmgType:'Physic',attr:'Ability',element:'None',parameterType:'HitPoint',parameterVariationType:'Decrease',calcType:'Physic'};
 const context={skill,hpPercent:100,mpPercent:100,lbPercent:0,commandId:1,broken:false,critical:false,extraPhase:false,statusIds:[],targetStatusIds:[]};
 const passiveFor=effectId=>catalog.passives.find(p=>p.effects.includes(effectId)).id;
+test('Healing Magic adds eligible recovery instance factors in native single precision',()=>{
+  const native={...catalog,skillRules},cure=catalog.skills.find(row=>row.name==='Cure');
+  const setup={skill:cure};
+  assert.equal(P.analyze(native,[1282],setup).modifiers.recoveryFactor,1.1000001430511475);
+  assert.equal(P.analyze(native,[1283],setup).modifiers.recoveryFactor,1.2000000476837158);
+  assert.equal(P.analyze(native,[1282,1283],setup).modifiers.recoveryFactor,1.3000001907348633);
+  assert.equal(P.analyze(native,[1282,1282],setup).modifiers.recoveryFactor,1.1000001430511475);
+  const two=P.analyze(native,[],{...setup,activeEffectIds:[1387,1387]});
+  assert.equal(two.modifiers.recoveryFactor,1.200000286102295);
+  assert.equal(two.damageFactor,1);
+  for(const change of [{parameterType:'MagicPoint'},{parameterVariationType:'Decrease'},{attr:'Ability'},{calcType:'TargetMaxHPRatio'}]){
+    assert.equal(P.analyze(native,[1283],{skill:{...cure,...change}}).modifiers.recoveryFactor,1);
+  }
+  assert.equal(P.analyze(native,[1283],{skill:{...cure,attr:'None',calcType:'Fixed'}}).modifiers.recoveryFactor,1.2000000476837158);
+  assert.equal(P.analyze(catalog,[1283],setup).deferred.length,1);
+  const effect=catalog.effects.find(e=>e.id===1387);
+  assert.ok(P.decode({...effect,params:effect.params.map((n,i)=>i===1?1:n)}).unsupported);
+  const weakened={...effect,params:effect.params.map((n,i)=>i===0?50:n)};
+  assert.equal(P.analyze({...native,effects:[weakened]},[1282],setup).modifiers.recoveryFactor,1);
+});
+test('opening Haste needs a known battle round and a one-hit guard cannot become a permanent reduction',()=>{
+  const noRound=P.analyze(catalog,[1292],{});
+  assert.ok(noRound.deferred.some(r=>r.effectId===1007));
+  assert.equal(noRound.modifiers.statPercent.Agility,undefined);
+  assert.ok(P.analyze(catalog,[1292],{round:1}).modifiers.statPercent.Agility>0);
+  assert.equal(P.analyze(catalog,[1292],{round:4}).modifiers.statPercent.Agility,undefined);
+  const single=P.analyze(catalog,[1455],{round:1});
+  assert.ok(single.deferred.some(r=>r.effectId===16139 && r.reason.includes('SkillEndReducedDamage')));
+  assert.equal(single.modifiers.physicalReductionPercent,0);
+});
+test('Bulwark exposes one ally guard and its applied effect reduces both native damage types',()=>{
+  const action=P.supportActions(catalog,[405080]).buffs.find(row=>row.effectId===16126);
+  assert.equal(action.kind,'allReductionPercent');
+  const active=P.analyze(catalog,[],{activeEffectIds:[16126]});
+  assert.equal(active.modifiers.physicalReductionPercent,15);
+  assert.equal(active.modifiers.magicReductionPercent,15);
+  assert.deepEqual(active.terms.map(t=>t.kind),['physicalReductionPercent','magicReductionPercent']);
+});
+test('target and buff bonuses use actual nonnegative integer counts in both totals and explanation terms',()=>{
+  for(const [id,field,percent] of [[1337,'targetCount',10],[1428,'buffCount',15]]){
+    const setup={skill:{...context.skill,target:'Group'}};
+    for(const count of [NaN,Infinity,-1,1.5,null,undefined]){
+      const result=P.analyze(catalog,[id],{...setup,[field]:count});
+      assert.equal(result.damageFactor,1);
+      assert.ok(result.deferred.some(term=>term.reason.includes(field)));
+    }
+    const result=P.analyze(catalog,[id],{...setup,[field]:3});
+    assert.equal(result.applied[0].value,3*percent);
+    assert.equal(result.terms[0].value,3*percent);
+    assert.equal(result.modifiers.damagePercent,3*percent);
+  }
+});
+test('two copies of an inactive skill-scoped effect remain inactive',()=>{
+  const inactive=P.analyze(catalog,[1436,1436],{skill:{id:401010}});
+  assert.equal(inactive.modifiers.bonusPhaseChancePercent,0);
+  assert.equal(inactive.inactive.length,2);
+  assert.equal(inactive.deferred.length,0);
+  const active=P.analyze(catalog,[1436,1436],{skill:{id:447400}});
+  assert.equal(active.modifiers.bonusPhaseChancePercent,15);
+  assert.equal(active.deferred.length,1);
+});
+test('empty native bonus-phase selector slots match no positive skill ID',()=>{
+  // Getter 0x14514777C compares each of three slots; after three misses 0x14514778D returns zero.
+  const effect=catalog.effects.find(row=>row.id===54104);
+  const noSelectors={...effect,params:effect.params.map((value,i)=>i>=1 && i<=3?-1:value)};
+  const modified={...catalog,effects:catalog.effects.map(row=>row.id===effect.id?noSelectors:row)};
+  const result=P.analyze(modified,[1436],{skill:{id:447400}});
+  assert.equal(result.modifiers.bonusPhaseChancePercent,0);
+  assert.equal(result.inactive.length,1);
+});
 const nativeScionArea=require('./fixtures/native-scion-area.json');
 
 test('Scion occurrence products match native getter/aggregate execution fixtures',()=>{

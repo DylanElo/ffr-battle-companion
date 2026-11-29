@@ -8,6 +8,11 @@
   const aliases={MaxHitPoint:'HitPoint',MaxMagicPoint:'MagicPoint',MaxBreakPoint:'BreakPoint',SkillEquipCost:'EquipCost'};
   const normalize=key=>aliases[key]||key;
   const positiveIds=values=>[...new Set((values||[]).map(Number).filter(id=>Number.isInteger(id)&&id>0))];
+  function progressValue(value){
+    const points=typeof value==='number' || typeof value==='string' && value.trim()!==''?Number(value):NaN;
+    return Number.isFinite(points) && points>=0?points:NaN;
+  }
+  const reachesStage=(points,stage)=>points>=progressValue(stage.requiredPoints??stage.masteryPoint);
   const catalogCache=new WeakMap(),snapshotCache=new WeakMap();
   function catalogIndex(catalog){
     if(!catalogCache.has(catalog))catalogCache.set(catalog,Object.fromEntries(['characters','visions','equipment','skills','passives','masterSkills','effects'].map(key=>[key,new Map((catalog[key]||[]).map(row=>[Number(row.id),row]))])));
@@ -25,8 +30,8 @@
   function growth(catalog,native,experience){
     const table=catalog.statGrowth?.[native.levelParamId];
     if(!table)return {level:Number(native.nativeLevel)||1,stats:{},skillIds:[],warnings:['Native growth table is unavailable.']};
-    let remaining=Number(experience),level=1;
-    if(!Number.isFinite(remaining)||remaining<0)throw new Error('Saved experience is missing or invalid.');
+    let remaining=progressValue(experience),level=1;
+    if(!Number.isFinite(remaining))throw new Error('Saved experience is missing or invalid.');
     const stats={},skillIds=[];
     for(const row of table.rows){
       remaining-=Number(row.requiredExperience)||0;
@@ -39,13 +44,18 @@
   }
   function permanentSync(catalog,snapshot,charId){
     const stats={},activeIds=[],passiveIds=[],masterIds=[],warnings=[];
-    const visions=catalogIndex(catalog).visions;
+    const visions=catalogIndex(catalog).visions,seen=new Set();
     for(const owned of snapshot.resonances||[]){
-      const vision=visions.get(Number(owned.id));
+      const id=Number(owned.id),vision=visions.get(id);
+      if(seen.has(id)){warnings.push(`Duplicate owned Resonance ${id}; only its first save record was used.`);continue;}
+      seen.add(id);
       if(!vision){warnings.push(`Unknown owned Resonance ${owned.id}; its sync grants are not modeled.`);continue;}
-      const points=Number((owned.sync||[]).find(s=>Number(s.characterId)===Number(charId))?.points||0);
+      const record=(owned.sync||[]).find(s=>Number(s.characterId)===Number(charId));
+      if(!record)continue;
+      const points=progressValue(record.points);
+      if(!Number.isFinite(points)){warnings.push(`Invalid Sync points for Resonance ${id}.`);continue;}
       for(const stage of vision.synchro||[]){
-        if(points<Number(stage.requiredPoints??stage.masteryPoint))continue;
+        if(!reachesStage(points,stage))continue;
         for(const grant of stage.grants||[]){
           if(grant.type==='BaseParameter'){
             const name=parameterNames[Number(grant.id)];
@@ -154,8 +164,10 @@
     const vision=catalogIndex(catalog).visions.get(Number(visionId));
     const own=(snapshot.resonances||[]).find(v=>Number(v.id)===Number(visionId));
     if(Number(visionId)>0 && !own)warnings.push('Requested Resonance is not owned.');
+    const awakening=progressValue(own?.awakeningPoints===undefined?0:own.awakeningPoints);
+    if(vision && own && !Number.isFinite(awakening))warnings.push(`Invalid Awakening points for Resonance ${visionId}.`);
     if(vision&&own)for(const stage of vision.awakening||[]){
-      if(Number(own.awakeningPoints||0)<Number(stage.requiredPoints??stage.masteryPoint))continue;
+      if(!reachesStage(awakening,stage))continue;
       for(const grant of stage.grants||[]){
         if(grant.type==='ActiveSkill')freeActiveIds.push(grant.id);
         else if(grant.type==='PassiveSkill')alwaysPassiveIds.push(grant.id);
@@ -165,10 +177,9 @@
     // PassiveSkill/ActiveSkill grants automatically (145021000). MasterSkill
     // bundles and permanent BaseParameter grants follow their separate paths.
     const syncRecord=(own?.sync||[]).find(row=>Number(row.characterId)===Number(charId));
-    const syncPoints=syncRecord?Number(syncRecord.points):-1;
+    const syncPoints=progressValue(syncRecord?.points);
     if(vision&&own&&Number.isFinite(syncPoints)&&syncPoints>=0)for(const stage of vision.synchro||[]){
-      const required=Number(stage.requiredPoints??stage.masteryPoint);
-      if(!Number.isFinite(required)||syncPoints<required)continue;
+      if(!reachesStage(syncPoints,stage))continue;
       for(const grant of stage.grants||[]){
         if(grant.type==='ActiveSkill')freeActiveIds.push(grant.id);
         else if(grant.type==='PassiveSkill')alwaysPassiveIds.push(grant.id);

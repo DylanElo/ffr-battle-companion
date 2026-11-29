@@ -32,7 +32,7 @@ async function run(search,evaluate,now=()=>0,onModel=()=>{},data=request){
     CompanionSearch:{compareCandidates,buildCandidates:()=>assert.fail('bounded search was used')}};
   vm.runInNewContext(source,context);
   await context.self.onmessage({data});
-  assert.ok(imports.includes('exhaustive-search.js?v=1'));
+  assert.ok(imports.some(script=>/^exhaustive-search\.js\?v=\d+$/.test(script)));
   return messages;
 }
 
@@ -67,6 +67,8 @@ test('an eligible scored policy is available to Stop before its fixed assignment
   assert.equal(evaluated,1,'baseline and saved comparison must reuse the actual traversal');
   const checkpoints=messages.filter(m=>m.type==='checkpoint');
   assert.deepEqual(checkpoints.map(m=>m.result.results[0].score),[3,7,9]);
+  assert.equal(checkpoints[0].result.beforeStatus,'policy-scored');
+  assert.equal(checkpoints[0].result.before.score,3);
   assert.equal(checkpoints[0].result.exhaustive.gearEvaluations,'1');
   assert.equal(checkpoints[0].result.exhaustive.detail.checked,4);
   for(const {result} of checkpoints){
@@ -81,6 +83,7 @@ test('an eligible scored policy is available to Stop before its fixed assignment
   assert.equal(result.exhaustive.completed,true);
   assert.equal(result.exhaustive.coverageComplete,true);
   assert.equal(result.before.score,9);
+  assert.equal(result.beforeStatus,'scored');
   assert.equal(result.current.score,9);
   assert.equal(result.approximate,false);
   assert.equal(result.results[0].evaluation.actionSearch.complete,true);
@@ -163,6 +166,7 @@ test('only the exact saved and draft equipment and paid order are recorded as co
     return completed;
   },()=>evaluation(1));
   assert.equal(messages.at(-1).result.before,null);
+  assert.equal(messages.at(-1).result.beforeStatus,'outside-search');
   assert.equal(messages.at(-1).result.current,null);
 });
 
@@ -187,7 +191,7 @@ test('the worker periodically retires model and stats caches without changing as
 });
 
 test('a matching draft route is replayed with current equipment, paid abilities and pins before policy traversal',async()=>{
-  const route={skillId:75,turn:{steps:[]},equippedSkillIds:paid,score:99999};
+  const route={skillId:75,turn:{steps:[]},equippedSkillIds:paid,score:99999,actionSearch:{scope:'Enumerated policies',checked:1,legal:1}};
   for(const replay of ['valid','removed','obsolete']){
     const sequence=[];
     const messages=await run(opts=>{
@@ -213,4 +217,19 @@ test('a matching draft route is replayed with current equipment, paid abilities 
     assert.equal(messages.at(-1).type,'result');
     assert.deepEqual(messages.filter(m=>m.type==='checkpoint').map(m=>m.result.results[0].score),replay==='valid'?[4,12]:[12]);
   }
+});
+
+test('a Standard trace outside the enumerated policy grammar cannot replace or invalidate a completed exhaustive result',async()=>{
+  const route={skillId:75,turn:{steps:[]},equippedSkillIds:paid};
+  const messages=await run(opts=>{
+    const ev=opts.evaluateFixed(fixed);
+    opts.onBest(candidate(ev));
+    return {...completed,results:[candidate(ev)]};
+  },args=>{
+    if(args.fixedRoute)return evaluation(999999);
+    return evaluation(12);
+  },()=>0,()=>{},{...request,baselineRoute:route});
+  assert.equal(messages.at(-1).type,'result');
+  assert.equal(messages.at(-1).result.exhaustive.completed,true);
+  assert.deepEqual(messages.filter(m=>m.type==='checkpoint').map(m=>m.result.results[0].score),[12]);
 });

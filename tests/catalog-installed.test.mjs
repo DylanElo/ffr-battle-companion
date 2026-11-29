@@ -64,3 +64,15 @@ test('rejects a missing effect, broken level unlock, malformed mastery and an un
     assert.throws(()=>mergeInstalledCatalog(base,data),/Invalid installed catalog/);
   }
 });
+test('checks the executable effect bundles of both skills and passives and accepts native empty slots', () => {
+  for(const table of ['skills','passives']){
+    const data=fixture(),row=stock[table][0];
+    const supplied={...row, effects:[], effectBundles:[{effectId:-1}]};
+    data.tables[table]=[supplied];
+    assert.doesNotThrow(()=>mergeInstalledCatalog(base,data));
+    for(const badId of [0,-2,999999999]){
+      supplied.effectBundles=[{effectId:badId}];
+      assert.throws(()=>mergeInstalledCatalog(base,data),/Invalid skill\/effect references/);
+    }
+  }
+});

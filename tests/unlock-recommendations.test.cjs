@@ -17,7 +17,7 @@ function fixture() {
   ], untouched: {inventory: [50], player: 'original'}};
   const calls = [], deps = {
     core: {validPlan: () => ''},
-    stats: {learned: () => ({learnedActiveIds: [], learnedPassiveIds: [101], masterSkillIds: []})},
+    stats: {learned: () => ({learnedActiveIds: [], learnedPassiveIds: [101], alwaysPassiveIds: [101], masterSkillIds: []})},
     battle: {createModel: (c, snap, enemy, options) => {
       calls.push({snapshot: structuredClone(snap), options: structuredClone(options)});
       const last = calls.at(-1);
@@ -31,14 +31,23 @@ function fixture() {
   return {catalog, snapshot, build, deps, calls, enemy: {id: 77}};
 }
 
+test('nearby stat-only milestones receive trials before distant skills and futures use Spirit actions', () => {
+  const f=fixture();
+  f.catalog.visions[0].synchro=[stage(95,[grant('ActiveSkill',102)])];
+  f.catalog.visions[1].synchro=[stage(1,[grant('BaseParameter',2,3)])];
+  const result=recommend(f.catalog,f.snapshot,1,f.build,f.enemy,{maxEvaluations:2},f.deps);
+  assert.deepEqual(result.results.map(row=>[row.visionId,row.required]),[[11,1]]);
+  assert.ok(f.calls.every(call=>call.options.jointOptimization===true));
+});
+
 test('owned-only candidates skip known abilities, honor native thresholds and include every crossed reward', () => {
   const f = fixture(), before = structuredClone(f.catalog);
   const rows = candidates(f.catalog, f.snapshot, 1, f.deps, f.build);
-  assert.deepEqual(rows.map(row => [row.visionId, row.current, row.required, row.remaining]), [[10, 5, 30, 25], [11, 0, 12, 12]]);
+  assert.deepEqual(rows.map(row => [row.visionId, row.current, row.required, row.remaining]), [[11, 0, 12, 12], [10, 5, 20, 15], [10, 5, 30, 25]]);
   assert.equal(rows[0].kind, 'Sync');
-  assert.equal(rows[0].priorRequired, 20); assert.equal(rows[1].priorRequired, null);
-  assert.deepEqual(rows[0].rewards, [grant('PassiveSkill', 101), grant('BaseParameter', 2, 3), grant('ActiveSkill', 102)]);
-  assert.deepEqual(rows[1].rewards, [grant('MasterSkill', 103)]);
+  assert.equal(rows[2].priorRequired, 20); assert.equal(rows[0].priorRequired, null);
+  assert.deepEqual(rows[2].rewards, [grant('PassiveSkill', 101), grant('BaseParameter', 2, 3), grant('ActiveSkill', 102)]);
+  assert.deepEqual(rows[0].rewards, [grant('MasterSkill', 103)]);
   rows[0].rewards[0].id = 999;
   assert.deepEqual(f.catalog, before);
 });
@@ -47,21 +56,22 @@ test('all globally known stages and unknown ability records do not become candid
   const f = fixture();
   f.catalog.visions[0].synchro.unshift(stage(6, [grant('ActiveSkill', 999999)]));
   f.catalog.visions[0].synchro.push(stage(40, [grant('ActiveSkill', 999999)]));
-  assert.equal(candidates(f.catalog, f.snapshot, 1, f.deps, f.build)[0].required, 30);
-  assert.ok(!candidates(f.catalog, f.snapshot, 1, f.deps, f.build)[0].rewards.some(row => row.id === 999999));
-  f.deps.stats.learned = () => ({learnedActiveIds: [102], learnedPassiveIds: [101], masterSkillIds: [103]});
-  assert.deepEqual(candidates(f.catalog, f.snapshot, 1, f.deps, f.build), []);
+  assert.deepEqual(candidates(f.catalog, f.snapshot, 1, f.deps, f.build).map(row=>row.required), [12,20,30]);
+  assert.ok(!candidates(f.catalog, f.snapshot, 1, f.deps, f.build).flatMap(row=>row.rewards).some(row => row.id === 999999));
+  f.deps.stats.learned = () => ({learnedActiveIds: [102], freeActiveIds: [102], learnedPassiveIds: [101], alwaysPassiveIds: [101], masterSkillIds: [103]});
+  assert.deepEqual(candidates(f.catalog, f.snapshot, 1, f.deps, f.build).map(row=>row.required), [20]);
 });
 
 test('future models change only chosen Sync points and keep gear, pins and options identical', () => {
   const f = fixture(), before = JSON.stringify({catalog: f.catalog, snapshot: f.snapshot, build: f.build}), messages = [];
   const result = recommend(f.catalog, f.snapshot, 1, f.build, f.enemy, {goals: ['damage'], rounds: 7, includeSupportOptions: true}, f.deps, message => messages.push(message));
   assert.equal(JSON.stringify({catalog: f.catalog, snapshot: f.snapshot, build: f.build}), before);
-  assert.equal(result.checked, 2); assert.equal(result.total, 2); assert.equal(result.unscored, 0);
-  assert.equal(result.results[0].visionId, 10); assert.equal(result.results[0].scoreDelta, 25);
-  assert.equal(result.results[0].earlierScore, 20); assert.equal(result.results[0].milestoneScoreDelta, 10);
+  assert.equal(result.checked, 3); assert.equal(result.total, 3); assert.equal(result.unscored, 0);
+  assert.deepEqual(result.results.map(row=>[row.required,row.milestoneScoreDelta]), [[20,15],[12,12],[30,10]]);
+  assert.equal(result.results[2].visionId, 10); assert.equal(result.results[2].scoreDelta, 25);
+  assert.equal(result.results[2].earlierScore, 20); assert.equal(result.results[2].milestoneScoreDelta, 10);
   assert.equal(result.evaluations, 4);
-  assert.equal(result.results[0].damageDelta, 250); assert.equal(result.results[0].staggerDelta, 50);
+  assert.equal(result.results[2].damageDelta, 250); assert.equal(result.results[2].staggerDelta, 50);
   assert.deepEqual(result.scenario, {rounds: 7}); assert.deepEqual(result.modelEvidence, {formula: 'fixture'});
   assert.deepEqual(result.baseline.warnings, ['Artifact not modeled.', 'Selected skill note.']);
   assert.deepEqual(result.results[0].evaluation.warnings, result.baseline.warnings);
@@ -73,7 +83,7 @@ test('future models change only chosen Sync points and keep gear, pins and optio
   const expected1 = structuredClone(f.snapshot); expected1.resonances[0].sync[0].points = 30;
   const expected2 = structuredClone(f.snapshot); expected2.resonances[1].sync.push({characterId: 1, points: 12});
   const earlier = structuredClone(f.snapshot); earlier.resonances[0].sync[0].points = 20;
-  assert.deepEqual(f.calls.map(call => call.snapshot), [f.snapshot, expected1, earlier, expected2]);
+  assert.deepEqual(f.calls.map(call => call.snapshot), [f.snapshot, expected2, earlier, expected1]);
   assert.equal(messages.length, 4);
 });
 
@@ -89,16 +99,16 @@ test('invalid or thrown evaluations are unscored and nonpositive gains never bec
   const f = fixture(); let n = 0;
   f.deps.battle.createModel = () => ({evaluate: () => ++n === 1 ? {valid: true, score: 10} : n === 2 ? {valid: false, score: 1000} : {valid: true, score: 9}});
   const result = recommend(f.catalog, f.snapshot, 1, f.build, f.enemy, {}, f.deps);
-  assert.equal(result.checked, 2); assert.equal(result.unscored, 1); assert.deepEqual(result.results, []);
+  assert.equal(result.checked, 3); assert.equal(result.unscored, 1); assert.deepEqual(result.results, []);
   n = 0; f.deps.battle.createModel = () => ({evaluate: () => {if (++n === 1) return {valid: true, score: 10}; throw new Error('Unmodeled.');}});
-  assert.equal(recommend(f.catalog, f.snapshot, 1, f.build, f.enemy, {}, f.deps).unscored, 2);
+  assert.equal(recommend(f.catalog, f.snapshot, 1, f.build, f.enemy, {}, f.deps).unscored, 3);
 });
 
 test('an invalid baseline never turns ability optimization into an apparent unlock gain', () => {
   const f = fixture();
   f.deps.battle.createModel = () => ({evaluate: () => ({valid: false, score: Infinity, reason: 'Unsupported action.'})});
   const result = recommend(f.catalog, f.snapshot, 1, f.build, f.enemy, {}, f.deps);
-  assert.equal(result.unscored, 2); assert.equal(result.checked, 0); assert.deepEqual(result.results, []);
+  assert.equal(result.unscored, 3); assert.equal(result.checked, 0); assert.deepEqual(result.results, []);
   assert.match(result.reason, /Unsupported action/);
 });
 
@@ -106,9 +116,9 @@ test('finite evaluation budgets stop between calls while obsolete elapsed limits
   const f = fixture();
   const result = recommend(f.catalog, f.snapshot, 1, f.build, f.enemy, {maxEvaluations: 2}, f.deps);
   assert.equal(result.checked, 1); assert.equal(result.timedOut, true); assert.equal(f.calls.length, 2);
-  assert.equal(result.unscored, 1); assert.deepEqual(result.results, []); assert.equal(result.evaluations, 2);
+  assert.equal(result.unscored, 0); assert.deepEqual(result.results.map(row=>row.visionId),[11]); assert.equal(result.evaluations, 2);
   const noTime = recommend(f.catalog, f.snapshot, 1, f.build, f.enemy, {timeMs: 0}, f.deps);
-  assert.equal(noTime.checked, 2); assert.equal(noTime.timedOut, false); assert.equal(noTime.evaluations, 4);
+  assert.equal(noTime.checked, 3); assert.equal(noTime.timedOut, false); assert.equal(noTime.evaluations, 4);
   const originalNow = Date.now; let clock = 0;
   try {
     Date.now = () => clock += 1e12;
@@ -130,8 +140,8 @@ test('earlier stat gains cannot make an ineffective later ability milestone look
     return {valid: true, score: points >= 20 ? 15 : 5, equippedSkillIds: [101]};
   }});
   const result = recommend(f.catalog, f.snapshot, 1, f.build, f.enemy, {}, f.deps);
-  assert.deepEqual(result.results, []);
-  assert.equal(result.checked, 1); assert.equal(result.unscored, 0); assert.equal(result.evaluations, 3);
+  assert.deepEqual(result.results.map(row=>row.required),[20]);
+  assert.equal(result.checked, 2); assert.equal(result.unscored, 0); assert.equal(result.evaluations, 3);
 });
 
 test('a milestone with its own permanent stat co-grant can still be useful', () => {
@@ -141,7 +151,7 @@ test('a milestone with its own permanent stat co-grant can still be useful', () 
     const points = snapshot.resonances[0].sync[0].points;
     return {valid: true, score: points >= 30 ? 25 : points >= 20 ? 15 : 5, equippedSkillIds: [101]};
   }});
-  const row = recommend(f.catalog, f.snapshot, 1, f.build, f.enemy, {}, f.deps).results[0];
+  const row = recommend(f.catalog, f.snapshot, 1, f.build, f.enemy, {}, f.deps).results.find(row=>row.required===30);
   assert.equal(row.scoreDelta, 20); assert.equal(row.milestoneScoreDelta, 10); assert.equal(row.earlierScore, 15);
   assert.ok(row.rewards.some(reward => reward.type === 'BaseParameter' && reward.value === 10));
 });
@@ -153,7 +163,7 @@ test('an unscorable earlier threshold cannot produce a verified milestone gain',
     return points === 20 ? {valid: false} : {valid: true, score: points};
   }});
   const result = recommend(f.catalog, f.snapshot, 1, f.build, f.enemy, {}, f.deps);
-  assert.deepEqual(result.results, []); assert.equal(result.unscored, 1); assert.equal(result.evaluations, 3);
+  assert.deepEqual(result.results, []); assert.equal(result.unscored, 2); assert.equal(result.evaluations, 3);
 });
 
 test('ranks finite positive gains by score then remaining points and returns at most three', () => {

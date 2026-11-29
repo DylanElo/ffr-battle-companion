@@ -106,6 +106,18 @@ test('legacy count-only pins allow either placement; new positive slot pins also
   assert.deepEqual(collect([null,32]),['-1,32','31,32']);
 });
 
+test('caller overrides cannot release gear or a Resonance on a temporarily absent character',()=>{
+  const f=fixture();
+  f.snapshot.characters[1].joinStatus='eUnitJoinStatus::Leave';f.saved.equippedSkillIds=[];
+  const data=run(f,{available:[[12,1],[31,3]],taken:[],evaluateFixed(args){
+    assert.notEqual(args.equipment.weaponId,12);
+    assert.notEqual(args.visionId,202);
+    return result(args);
+  }});
+  assert.equal(data.totalVisions,2);
+  assert.equal(data.loadoutEvaluations,'8');
+});
+
 test('negative imported costs can make an expensive pin legal when paid in the appropriate order',()=>{
   const f=fixture();f.catalog.skills[0].equipCost=8;f.catalog.skills[1].equipCost=-5;
   const paid=[];

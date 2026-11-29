@@ -1,5 +1,5 @@
 // Manually equipped abilities: what a character can equip, what it costs, and what no longer fits.
-import { describeAbility } from './piece-details.js?v=3';
+import { describeAbility } from './piece-details.js?v=4';
 
 const costOf = (id, indexes) => describeAbility(id, indexes)?.cost || 0;
 const learnedIds = l => [...(l.learnedActiveIds || []), ...(l.learnedPassiveIds || []), ...(l.masterSkillIds || [])];
@@ -41,6 +41,27 @@ export function dropUnavailable(ids, learned) {
 /** A build with its abilities filled in (from `saved` when it has none), empty (-1) slots dropped, so builds compare and stringify alike. */
 export const withAbilities = (build, saved) => ({ ...structuredClone(build), equippedSkillIds: (build.equippedSkillIds ?? saved?.equippedSkillIds ?? []).filter(id => id > 0) });
 
+/** Pins follow the same gear in the same slot, or the same equipped ability. */
+export function retainedLocks(previous, next) {
+  const locks=previous.locks || {};
+  const pinnedSlot=slot=>!!locks[slot] && next[slot+'Id']>0 && previous[slot+'Id']===next[slot+'Id'];
+  return {vision:pinnedSlot('vision'),weapon:pinnedSlot('weapon'),armor:pinnedSlot('armor'),
+    accessories:next.accessoryIds.map((id,i)=>!!locks.accessories?.[i] && id>0 && id===previous.accessoryIds[i]),
+    skillIds:(locks.skillIds || []).filter(id=>id>0 && previous.equippedSkillIds?.includes(id) && next.equippedSkillIds?.includes(id))};
+}
+
+export function sameDraft(a,b,saved) {
+  const signature=source=>{
+    const ids=[...(source.equippedSkillIds ?? saved?.equippedSkillIds ?? [])];
+    while(ids.length && !(ids.at(-1)>0))ids.pop();
+    const build={...source,equippedSkillIds:ids};
+    const locks=retainedLocks(build,build);
+    return JSON.stringify([build.visionId,build.weaponId,build.armorId,build.accessoryIds,build.equippedSkillIds,
+      locks.vision,locks.weapon,locks.armor,locks.accessories,[...locks.skillIds].sort((x,y)=>x-y)]);
+  };
+  return signature(a)===signature(b);
+}
+
 /** `learned` for a build. The AP budget follows the build's gear (EquipCost), not the saved gear stats.learned assumes. */
 export function learnedForBuild(stats, catalog, snapshot, charId, build) {
   const learned = stats.learned(catalog, snapshot, charId, Number(build.visionId) > 0 ? Number(build.visionId) : -1);
@@ -57,16 +78,18 @@ export function applyBuildResult(draft, result, learnedFor, indexes) {
   const locks = draft.locks, eq = result.equipment, pin = (on, id) => on && Number(id) > 0;
   const fillers = [...eq.accessoryIds];
   draft.accessoryIds.forEach((id, n) => { const at = fillers.indexOf(id); if (pin(locks.accessories[n], id) && at >= 0) fillers.splice(at, 1); });
-  const next = { ...eq, accessoryIds: draft.accessoryIds.map((id, n) => pin(locks.accessories[n], id) ? id : (fillers.shift() ?? -1)),
+  const ordered=eq.accessoryIds.length===draft.accessoryIds.length && draft.accessoryIds.every((id,n)=>!pin(locks.accessories[n],id) || eq.accessoryIds[n]===id);
+  const next = { ...eq, accessoryIds: ordered ? [...eq.accessoryIds] : draft.accessoryIds.map((id, n) => pin(locks.accessories[n], id) ? id : (fillers.shift() ?? -1)),
     visionId: pin(locks.vision, draft.visionId) ? draft.visionId : result.visionId,
     equippedSkillIds: (result.evaluation.equippedSkillIds || []).filter(id => id > 0), recommendedActionId: result.evaluation.skillId, locks: { ...locks, accessories: [...locks.accessories] } };
   if (pin(locks.weapon, draft.weaponId)) next.weaponId = draft.weaponId;
   if (pin(locks.armor, draft.armorId)) next.armorId = draft.armorId;
   const learned = learnedFor(next), dropped = [];
-  for (const id of locks.skillIds) {
+  const pinnedSkills=locks.skillIds.filter(id=>id>0 && draft.equippedSkillIds?.includes(id));
+  for (const id of pinnedSkills) {
     if (next.equippedSkillIds.includes(id)) continue;
     if (learned && !canEquip(id, next.equippedSkillIds, learned, indexes)) next.equippedSkillIds.push(id); else dropped.push(id);
   }
-  next.locks.skillIds = locks.skillIds.filter(id => !dropped.includes(id));
+  next.locks.skillIds = pinnedSkills.filter(id => !dropped.includes(id));
   return { draft: next, dropped };
 }

@@ -20,6 +20,13 @@ test('the share card names each member with their Resonance, move, damage, gear 
 test('the support caster reads Support instead of zero damage',()=>{
   assert.equal(shareCard(party(),indexes).members[0].damage,'Support');
 });
+test('every chosen caster shares the cast and evaluated MP cost',()=>{
+  const result=party({supportPolicies:[{characterId:1,kind:'buff',skillId:230110},{characterId:2,kind:'combined',skillId:600}]});
+  result.members[0].evaluation.rolePolicy=[{skillId:230110,mpCost:12}];
+  result.members[1].evaluation.resourceEvents=[{kind:'ally-heal',skillId:600,mpCost:4}];
+  const rows=shareCard(result,indexes).members;
+  assert.deepEqual(rows.map(row=>[row.move,row.damage]),[['Faith (12 MP)','Support'],['First Aid (4 MP)','Support']]);
+});
 test('the card carries the party total and the fight it was built for',()=>{
   const card=shareCard(party(),indexes,{title:'Gogmagog (Lv 34)'});
   assert.deepEqual([card.title,card.total],['Gogmagog (Lv 34)','27,787']);

@@ -1,17 +1,17 @@
-import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=6';
-import {mergeInstalledCatalog} from './catalog-installed.js?v=1';
+import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=7';
+import {mergeInstalledCatalog} from './catalog-installed.js?v=2';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=74';
-import {abilityList, alwaysOnList, moveDetails, gearExplanation} from './build-details.js?v=14';
-import {shareCard, partyImage} from './share-image.js?v=7';
-import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=8';
-import {equippableAbilities, abilityLoad, canEquip, validateAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult} from './abilities.js?v=6';
-import {describeItem, describeAbility} from './piece-details.js?v=3';
-import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=3';
-import {renderResultExplanations} from './result-explanations.js?v=6';
-import {renderUnlockRecommendations} from './unlock-ui.js?v=6';
-import {buildMetric,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=2';
-import {incomingControls, attackMatch} from './encounter-ui.js?v=1';
+import {createOptimizerController} from './optimizer-controller.js?v=75';
+import {abilityList, alwaysOnList, moveDetails, gearExplanation} from './build-details.js?v=15';
+import {shareCard, partyImage} from './share-image.js?v=8';
+import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=9';
+import {equippableAbilities, abilityLoad, canEquip, validateAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft} from './abilities.js?v=7';
+import {describeItem, describeAbility} from './piece-details.js?v=4';
+import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=4';
+import {renderResultExplanations} from './result-explanations.js?v=7';
+import {renderUnlockRecommendations} from './unlock-ui.js?v=7';
+import {buildMetric,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=3';
+import {incomingControls, attackMatch} from './encounter-ui.js?v=2';
 
 const C = globalThis.Companion;
 const $ = s => document.querySelector(s);
@@ -94,7 +94,7 @@ async function loadSave(file) {
 // Shared with the read-only desktop importer; the public site still reads uploaded files in the browser.
 export function loadSnapshot(parsed, file = null) {
   if(parsed.schemaVersion!==1 || !parsed.source?.sha256 || !Array.isArray(parsed.characters) || !Array.isArray(parsed.inventory) || !Array.isArray(parsed.resonances))throw new Error('Unsupported inventory snapshot.');
-  optimizerController.cancel();cancelDeep();ui.deep=null;snapshot=parsed;saveFile=file;
+  optimizerController.cancel();cancelDeep();ui.deep=null;warmCandidate=null;pending=null;snapshot=parsed;saveFile=file;error();
   const stored = readWorkspace(browserStorage(), snapshot.source.sha256);
   // Restoring a plan must not discard gear sharing chosen before reload; the editor shows reservation conflicts.
   restorePlans(stored);
@@ -131,17 +131,18 @@ function transferWorkspace() {
   const incoming = readWorkspace(browserStorage(), source.hash);
   const saved = snapshot.characters.find(c => c.id === ui.charId);
   const kept = plans[ui.charId] || saved?.equipment;
-  const dirtyDraft = draft && kept && JSON.stringify(C.withLocks(withAbilities(draft, saved), kept.accessoryIds.length)) !== JSON.stringify(C.withLocks(withAbilities(kept, saved), kept.accessoryIds.length));
+  const dirtyDraft = draft && kept && !sameDraft(draft, kept, saved);
   const edited = dirtyDraft ? structuredClone(draft) : null;
   // Existing character plans win; copying never discards work already kept in this workspace.
   const merged = revalidateWorkspace({plans: {...incoming.plans, ...plans}, goals: {...incoming.goals, ...goals}},
-    {catalog, snapshot, indexes: index, stats: globalThis.CompanionStats, core: C, reserve: ui.reserve});
+    {catalog, snapshot, indexes: index, stats: globalThis.CompanionStats, core: C, reserve: ui.reserve, protectedPlanIds:Object.keys(plans)});
   ui.transferIssues = merged.issues;
-  if (merged.issues.some(issue => Object.hasOwn(plans, issue.characterId))) {
+  const hasNew=Object.keys(merged.plans).some(id=>!Object.hasOwn(plans,id)) || Object.keys(merged.goals).some(id=>!Object.hasOwn(goals,id));
+  if (Object.keys(plans).some(id=>!Object.hasOwn(merged.plans,id)) || (merged.issues.length && !hasNew)) {
     render(); toast('Copy would conflict with a current plan. Your workspace is unchanged.'); return;
   }
   cancelDeep(); ui.deep = null;
-  plans = merged.plans; goals = merged.goals;
+  plans = {...merged.plans,...plans}; goals = {...merged.goals,...goals};
   ui.transferOpen = false;
   const storedPlans = storePlans(); let storedGoals = true;
   try { localStorage.setItem(goalsKey(), JSON.stringify(goals)); } catch { storedGoals = false; }
@@ -318,13 +319,13 @@ function usableSkills(visionId) {
 
 // Same rule as validPlan: one Resonance per character, counting others' plans and (if reserving) their saved gear.
 function takenVisions() {
-  return new Set(snapshot.characters.filter(c => c.id !== ui.charId && C.joined(c))
-    .map(c => (plans[c.id] || (ui.reserve ? c.equipment : null))?.visionId).filter(id => id > 0));
+  return C.takenVisions(snapshot,ui.charId,plans,ui.reserve);
 }
 
 // Full search: the party engine for one character against one enemy (Resonance, gear, attack,
 // abilities and passives), scored on predicted damage or stagger. Runs in the search worker.
 let deepWorker = null, deepRun = 0, deepStop = null;
+let warmCandidate = null;
 let deepDeadline = null, deepClock = null;
 const characterGearBudget = 5000, gearTrialsPerVision = 250;
 const characterSearchLimits = new Map([[0,'No time limit'],[30000,'30 seconds'],[120000,'2 minutes']]);
@@ -362,7 +363,7 @@ function draftCommandRoute(member,build) {
   const sameIds=(a,b)=>Array.isArray(a) && Array.isArray(b) && a.length===b.length && a.every((id,i)=>id===b[i]);
   if(member.visionId!==build.visionId || gear.weaponId!==build.weaponId || gear.armorId!==build.armorId ||
     !sameIds(gear.accessoryIds,build.accessoryIds) || !sameIds(evaluation.equippedSkillIds,build.equippedSkillIds))return null;
-  return {skillId:evaluation.skillId,equippedSkillIds:evaluation.equippedSkillIds,turn:evaluation.turn};
+  return {skillId:evaluation.skillId,equippedSkillIds:evaluation.equippedSkillIds,turn:evaluation.turn,actionSearch:evaluation.actionSearch};
 }
 let unlockWorker = null, unlockRun = 0;
 function cancelUnlockSearch() { unlockRun++; unlockWorker?.terminate(); unlockWorker = null; ui.unlocks = null; }
@@ -379,20 +380,30 @@ function findUnlocks() {
   if (refusal) { ui.unlocks = {error: refusal}; render(); return; }
   const id = unlockRun, charId = ui.charId, g = goalFor(charId);
   ui.unlocks = {busy: true, progress: 'Checking your owned Resonances…'};
-  const worker = unlockWorker = new Worker(new URL('./optimizer-worker.js?v=71', import.meta.url));
+  const failed=message=>{
+    if(id!==unlockRun)return;
+    cancelUnlockSearch();ui.unlocks={error:message};if(view==='characters')render();
+  };
+  let worker;
+  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=72', import.meta.url));}
+  catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
-    if (e.data.type === 'progress') ui.unlocks.progress = e.data.message;
-    else {
-      cancelUnlockSearch();
-      ui.unlocks = e.data.type === 'error' ? {error: e.data.message} : {...e.data.result, goals: [...g.goals]};
+    if (e.data.type === 'progress') {
+      ui.unlocks.progress=e.data.message;
+      const line=document.getElementById('unlock-progress');
+      if(line)line.textContent=ui.unlocks.progress;
+      return;
     }
-    render();
+    cancelUnlockSearch();
+    ui.unlocks = e.data.type === 'error' ? {error: e.data.message} : {...e.data.result, goals: [...g.goals]};
+    if(view==='characters')render();
   };
-  worker.onerror = e => { if (id === unlockRun) { cancelUnlockSearch(); ui.unlocks = {error: e.message || 'The unlock search couldn’t start.'}; render(); } };
-  worker.postMessage({id, mode: 'unlocks', catalog, snapshot, characterId: charId, build: structuredClone(draft), enemyId: g.enemyId,
-    options: {goals: [...g.goals], difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType,
-      critical: false, broken: false, minHealers: 0, minProtectors: 0, maxEvaluations: 53}});
+  worker.onerror = e => failed(e.message || 'The unlock search couldn’t start.');
+  try{worker.postMessage({id, mode: 'unlocks', catalog, snapshot, characterId: charId, build: structuredClone(draft), enemyId: g.enemyId,
+    options: {goals: [...g.goals], actionId:g.actionId, requirements:g.requirements, debuffOutcome:g.debuffOutcome, difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType,
+      critical: false, broken: false, minHealers: 0, minProtectors: 0, maxEvaluations: 53}});}
+  catch(e){failed(e.message || 'The unlock search could not be sent to the worker.');return;}
   render();
 }
 function deepSearch() {
@@ -406,30 +417,33 @@ function deepSearch() {
     || validateAbilities(before.equippedSkillIds || [], learnedFor(before.visionId), index);
   const pinned = !!(pins.locks.visionId || pins.locks.weaponId || pins.locks.armorId || pins.locks.accessoryIds.length || pins.locks.skillIds.length);
   const exhaustive=ui.characterSearchMethod==='exhaustive';
-  const baselineRoute=exhaustive && !beforeReason?draftCommandRoute(ui.deep?.results?.[ui.deep.pick],before):null;
+  const source = warmCandidate;
+  const baselineRoute=exhaustive && !beforeReason && source?.catalog===catalog && source.snapshot===snapshot &&
+    source.charId===charId && source.request===JSON.stringify(g) ? draftCommandRoute(source.member,before):null;
   const limitMs=exhaustive?0:characterSearchMs(), startedAt=Date.now();
   ui.deep = { busy: true, progress: 'Starting…', exhaustive:exhaustive?{completed:false}:null, startedAt, limitMs, before, beforeReason, enemyId, goals, pinned, request: g, pick: 0 };
-  const worker = deepWorker = new Worker(new URL('./optimizer-worker.js?v=71', import.meta.url));
+  const refresh=()=>{if(view==='characters')render();};
+  let worker;
   let checkpoint = null, previewAt = 0, previewPending = false;
   const finish = (result,status='ready',note='') => {
     // A stop may reuse an older checkpoint. Progress counters can have advanced since that build.
     const finalCounts=result===checkpoint?null:result.exhaustive;
     const coverage=exhaustive?{...ui.deep.exhaustive,...finalCounts,completed:status==='exhaustive'}:null;
-    ui.deep = { results: result.results, current: result.current, before, beforeReason, beforeEvaluation: result.before,
+    ui.deep = { results: result.results, current: result.current, before, beforeReason, beforeEvaluation: result.before, beforeStatus:result.beforeStatus,
       scenario: result.scenario, evidence: result.modelEvidence, pick: 0, enemyId, goals, pinned, request: g, status, exhaustive:coverage,
       lastProgress:ui.deep.progress, gearEvaluations:result.gearEvaluations, totalVisions:result.totalVisions,
       visionsSeeded:result.visionsSeeded, visionsCompared:result.visionsCompared, searchReasons:result.reasons || [],
       note:note || (result.results.length || exhaustive?'':'No completed build matched this request within the search budget. Try relaxing a requirement or locking fewer pieces.') };
-    cancelDeep(); if (ui.deep.results.length) applyDeep(0); render();
+    cancelDeep(); if (ui.deep.results.length) applyDeep(0); refresh();
   };
   const fail = message => {
     if (checkpoint) {
       const member=checkpoint.results[0];
       member.evaluation={...member.evaluation,searchTruncated:true,warnings:[...(member.evaluation.warnings || []),`Search interrupted: ${message} Using the best completed legal build.`]};
       finish(checkpoint,'limited');
-      ui.deep.error=message; render();
-    } else if(exhaustive){ finish({results:[]},'limited'); ui.deep.error=message; render(); }
-    else { ui.deep={error:message}; cancelDeep(); render(); }
+      ui.deep.error=message; refresh();
+    } else if(exhaustive){ finish({results:[]},'limited'); ui.deep.error=message; refresh(); }
+    else { ui.deep={error:message}; cancelDeep(); refresh(); }
   };
   const stop = timed => {
     if (id !== deepRun) return;
@@ -440,13 +454,15 @@ function deepSearch() {
       finish(checkpoint,timed?'limited':'stopped',timed?`${message} Kept the best completed build.`:'');
     }
     else if(exhaustive){ finish({results:[]},'stopped','Stopped before a build completed. Your draft is unchanged.'); }
-    else { ui.deep = {note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); render(); }
+    else { ui.deep = {note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); refresh(); }
   };
+  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=72', import.meta.url));}
+  catch(e){fail(e.message || 'The search worker could not start.');return;}
   deepStop = () => stop(false);
   if (limitMs) deepDeadline = setTimeout(() => stop(true),limitMs);
   const tick = () => {
     if (id !== deepRun) return;
-    if (previewPending) { previewPending=false; previewAt=Date.now(); render(); }
+    if (previewPending) { previewPending=false; previewAt=Date.now(); refresh(); }
     const clock=document.getElementById('deep-search-time');
     if(clock)clock.textContent=buildTimeText(ui.deep);
     deepClock=setTimeout(tick,1000);
@@ -456,9 +472,9 @@ function deepSearch() {
     if (id !== deepRun || e.data.id !== id || ui.charId !== charId) return;
     if (e.data.type === 'checkpoint') {
       checkpoint = e.data.result;
-      Object.assign(ui.deep,{results:checkpoint.results,scenario:checkpoint.scenario,evidence:checkpoint.modelEvidence});
+      Object.assign(ui.deep,{results:checkpoint.results,scenario:checkpoint.scenario,evidence:checkpoint.modelEvidence,beforeEvaluation:checkpoint.before,beforeStatus:checkpoint.beforeStatus});
       if(exhaustive && checkpoint.exhaustive)ui.deep.exhaustive={...ui.deep.exhaustive,...checkpoint.exhaustive,completed:false};
-      if (!previewAt || Date.now()-previewAt>=1000) { previewAt=Date.now(); previewPending=false; render(); }
+      if (!previewAt || Date.now()-previewAt>=1000) { previewAt=Date.now(); previewPending=false; refresh(); }
       else previewPending=true;
       return;
     }
@@ -486,17 +502,19 @@ function deepSearch() {
     }
   };
   worker.onerror = e => { if (id === deepRun && ui.charId === charId) fail(e.message || 'The search couldn’t start.'); };
-  worker.postMessage({ id, mode: 'single', catalog, snapshot, characterId: charId, enemyId, baseline: beforeReason ? null : before, ...(baselineRoute?{baselineRoute}:{}), taken: [...takenVisions()],
+  try{worker.postMessage({ id, mode: 'single', catalog, snapshot, characterId: charId, enemyId, baseline: beforeReason ? null : before, ...(baselineRoute?{baselineRoute}:{}), taken: [...takenVisions()],
     available: [...C.stock(snapshot, charId, plans, ui.reserve)],
-    options: { goals, actionId:g.actionId,requirements:g.requirements,difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType, broken: false, critical: false, minHealers: 0, minProtectors: 0,
+    options: { goals, actionId:g.actionId,requirements:g.requirements,debuffOutcome:g.debuffOutcome,difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType, broken: false, critical: false, minHealers: 0, minProtectors: 0,
       ...(exhaustive?{exhaustive:true}:{perLoadoutBudget:gearTrialsPerVision,candidatesPerVision:4,maxEvaluations:characterGearBudget}),
-      characterSearchMs:limitMs, visionIds:pins.visionIds, locks:exhaustive?{...pins.locks,
-        accessorySlots:before.accessoryIds.map((value,i)=>before.locks.accessories[i] && value>0?value:null)}:pins.locks } });
+      characterSearchMs:limitMs, visionIds:pins.visionIds, locks:{...pins.locks,
+        accessorySlots:before.accessoryIds.map((value,i)=>before.locks.accessories[i] && value>0?value:null)} } });}
+  catch(e){fail(e.message || 'The build could not be sent to the worker.');return;}
   render();
 }
 function applyDeep(i) {
   cancelUnlockSearch();
   const r = ui.deep.results[i]; ui.deep.pick = i;
+  warmCandidate={catalog,snapshot,charId:ui.charId,request:JSON.stringify(ui.deep.request),member:r};
   const learnedFor = d => { try { return learnedForBuild(globalThis.CompanionStats, catalog, snapshot, ui.charId, d); } catch { return null; } };
   const { draft: next, dropped } = applyBuildResult(ui.deep.before || draft, r, learnedFor, index);
   draft = next;
@@ -583,9 +601,8 @@ function characters() {
     changed: Number(draft.visionId) !== Number(saved.equipment.visionId) });
   const warning = C.validPlan(catalog, snapshot, ui.charId, draft, plans, ui.reserve)
     || validateAbilities(draft.equippedSkillIds || [], learnedFor(draft.visionId), index);
-  const basis = b => JSON.stringify(C.withLocks(withAbilities(b, saved), draft.accessoryIds.length));
-  const isPlan = plans[ui.charId] && basis(draft) === basis(plans[ui.charId]);
-  const changed = basis(draft) !== basis(plans[ui.charId] || saved.equipment);
+  const isPlan = plans[ui.charId] && sameDraft(draft,plans[ui.charId],saved);
+  const changed = !sameDraft(draft,plans[ui.charId] || saved.equipment,saved);
 
   const equip = `<section class="window equip">
     <div class="loadout-head"><div><h3>Loadout</h3><p class="dim small">Edit a piece, or lock it to keep it when building.</p></div>
@@ -696,13 +713,21 @@ function buildComparison(d, result) {
   const slots = [['Resonance', 'visions', before.visionId, after.visionId], ['Weapon', 'equipment', before.weaponId, after.weaponId], ['Armor', 'equipment', before.armorId, after.armorId],
     ...before.accessoryIds.map((id, i) => [`Accessory ${i + 1}`, 'equipment', id, after.accessoryIds?.[i]])];
   const abilityNames = ids => (ids || []).filter(id => Number(id)>0).map(id => describeAbility(id, index)?.name || `#${id}`).join(', ') || 'None';
+  let comparisonNote='';
+  if(d.beforeReason)comparisonNote=d.beforeReason;
+  else if(d.beforeStatus==='policy-scored')comparisonNote='The starting estimate uses one completed command sequence on your original loadout.';
+  else if(!base?.valid){
+    if(d.beforeStatus==='outside-search')comparisonNote='The starting loadout falls outside the selected search constraints.';
+    else if(d.beforeStatus==='unavailable' || base?.valid===false)comparisonNote=base?.reason || 'No estimate is available for the starting loadout.';
+    else comparisonNote=d.busy?'The starting loadout comparison is pending.':'This search ended before it scored the starting loadout.';
+  }
   return `<section class="build-comparison" aria-label="Compare with pre-Build draft">
     <h4>Before Build / selected result</h4><p class="dim small">Same goals and fight conditions. Your original abilities are kept fixed in the before estimate.</p>
     <div class="comparison-scroll"><table><thead><tr><th scope="col">Choice</th><th scope="col">Before Build</th><th scope="col">Selected result</th></tr></thead><tbody>
     ${base?.valid ? row('Damage per round', n(base.fightDamage ?? base.damage), n(ev.fightDamage ?? ev.damage)) + row('Stagger per round', n(base.fightBreakDamage ?? base.breakDamage), n(ev.fightBreakDamage ?? ev.breakDamage)) + row('Goal score', score(base.score), score(ev.score)) : ''}
     ${slots.map(([label, kind, a, b]) => row(label, name(kind, a), name(kind, b))).join('')}
     ${row('Abilities', abilityNames(before.equippedSkillIds), abilityNames(after.equippedSkillIds))}</tbody></table></div>
-    ${base?.valid ? '' : `<p class="dim small">The pre-Build draft could not be scored.${d.beforeReason ? ' ' + h(d.beforeReason) : ''} Gear and abilities can still be compared.</p>`}
+    ${comparisonNote ? `<p class="dim small">${h(comparisonNote)}${base?.valid?'':' Gear and abilities can still be compared.'}</p>` : ''}
   </section>`;
 }
 
@@ -881,7 +906,7 @@ function partyPlans(members) {
   }
   return next;
 }
-const optimizerController = createOptimizerController({ getCatalog: () => catalog, getSnapshot: () => snapshot, getFaces: () => faces, rerender: () => render(),
+const optimizerController = createOptimizerController({ getCatalog: () => catalog, getSnapshot: () => snapshot, getFaces: () => faces, rerender: () => render(), isVisible:()=>view==='party',
   stageParty: members => {
     const next = partyPlans(members);
     cancelDeep(); ui.deep = null;
@@ -911,12 +936,11 @@ async function shareParty(party, { enemyId, against, current, heading = 'Best pa
 const RENDER = { party, bosses, characters, resonances };
 
 function activateCatalog(next, record) {
-  optimizerController.cancel(); cancelDeep(); ui.deep = null;
+  optimizerController.cancel(); cancelDeep(); ui.deep = null; warmCandidate = null; pending=null;
   buildActionCache.delete(snapshot);
   const selected = snapshot.characters.find(c => c.id === ui.charId);
   const previousBuild = plans[ui.charId] || selected?.equipment;
-  const wasEditing = draft && previousBuild && JSON.stringify(draft) !==
-    JSON.stringify(C.withLocks(withAbilities(previousBuild, selected), previousBuild.accessoryIds.length));
+  const wasEditing = draft && previousBuild && !sameDraft(draft,previousBuild,selected);
   catalog = next; installedRecord = record;
   index = Object.fromEntries(['characters', 'visions', 'equipment', 'skills', 'passives', 'masterSkills', 'effects', 'enemies']
     .map(key => [key, new Map(catalog[key].map(row => [row.id, row]))]));
@@ -979,7 +1003,9 @@ function render() {
   const key = document.activeElement?.dataset?.key, sel = document.activeElement?.selectionStart;
   const pickerScroll = $('#slot-picker')?.scrollTop || 0;
   // Panels marked data-keep stay open across re-renders (e.g. the party search's "More" settings).
-  const keepOpen = new Set([...document.querySelectorAll('details[data-keep][open]')].map(d => d.dataset.keep));
+  const panels='details[data-keep], [data-party-member] details';
+  const detailKey=d=>d.dataset.keep || JSON.stringify([d.closest('[data-party-member]').dataset.partyMember,d.querySelector('summary')?.textContent]);
+  const keepOpen = new Set([...document.querySelectorAll(panels)].filter(d=>d.open).map(detailKey));
   $('#save').innerHTML = hasSave()
     ? `<span class="party" title="Your party">${snapshot.party.filter(id => id > 0).map(id => charFace(id, 'sm')).join('')}</span>
        <b>${h(snapshot.source.fileName)}</b><span class="dim">${recruited().length} characters, ${snapshot.resonances.length} Resonances</span>
@@ -987,9 +1013,9 @@ function render() {
     : `<label class="load"><input type="file" accept=".sav" data-pick><span>Load your save</span></label>${whereHelp}`;
   $('#app').innerHTML = `<nav class="window commands" aria-label="Sections"><ul>${VIEWS.map(([id, label]) =>
     `<li><button type="button" data-view="${id}" ${id === view ? 'aria-current="page"' : ''}>${label}</button></li>`).join('')}</ul></nav>${RENDER[view]()}`;
-  for (const d of document.querySelectorAll('details[data-keep]')) if (keepOpen.has(d.dataset.keep)) d.open = true;
+  for (const d of document.querySelectorAll(panels)) if (keepOpen.has(detailKey(d))) d.open = true;
   const picker = $('#slot-picker');
-  if (picker) { picker.showModal(); if ($('#slot-q')) { $('#slot-q').value = ui.slotQ; filterPicker(); } picker.scrollTop = pickerScroll; }
+  if (picker) { if(!picker.open)picker.showModal(); if ($('#slot-q')) { $('#slot-q').value = ui.slotQ; filterPicker(); } picker.scrollTop = pickerScroll; }
   const target = key && [...document.querySelectorAll('[data-key]')].find(e => e.dataset.key === key);
   if (target) { target.focus({ preventScroll: true }); if (sel != null && target.type === 'search') target.setSelectionRange(sel, sel); }
   if (!picker) $('.pick [aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
@@ -1030,12 +1056,18 @@ const download = (bytes, fileName) => {
 
 // Writes plans into a copy of the loaded save, then walks the player through swapping it in. Each download is its
 // own click: browsers ask before letting a page start a second download, and players miss that prompt.
+let equipRun=0;
 async function applyPlans(toWrite = plans) {
+  const id=++equipRun, source=saveFile, data=snapshot, gameCatalog=catalog;
+  const active=()=>id===equipRun && source===saveFile && data===snapshot && gameCatalog===catalog;
+  error();pending=null;
   try {
     // Chrome refuses to read a picked file that changed on disk since it was picked.
-    const original = new Uint8Array(await saveFile.arrayBuffer().catch(() => { throw new Error(SAVE_CHANGED); }));
-    const { bytes, removed } = await savedWithPlans(original, snapshot, toWrite, { catalog, core: C, stats: globalThis.CompanionStats });
-    const file = saveFile.name, base = file.replace(/\.sav$/i, '');
+    const original = new Uint8Array(await source.arrayBuffer().catch(() => { throw new Error(SAVE_CHANGED); }));
+    if(!active())return;
+    const { bytes, removed } = await savedWithPlans(original, data, toWrite, { catalog:gameCatalog, core: C, stats: globalThis.CompanionStats });
+    if(!active())return;
+    const file = source.name, base = file.replace(/\.sav$/i, '');
     pending = { backup: [original, `${base} (backup).sav`], save: [bytes, file] };
     const swapIn = new Intl.ListFormat('en').format(Object.keys(toWrite).map(Number).filter(id => !snapshot.party.includes(id)).map(id => name('characters', id)));
     $('#about-body').innerHTML = `<h2>Equip in your save</h2>
@@ -1049,8 +1081,8 @@ async function applyPlans(toWrite = plans) {
       </ol>
       ${removed.length ? `<details><summary>Taken off other characters (${removed.length})</summary><ul class="notes">${removed.map(r => `<li>${h(r)}</li>`).join('')}</ul></details>` : ''}
       <p class="dim small">Something wrong? Put the backup back under the name ${h(file)}.</p>`;
-    $('#about').showModal();
-  } catch (e) { error(e.message); }
+    if(!$('#about').open)$('#about').showModal();
+  }catch(e){if(active())throw e;}
 }
 function exportPlans() {
   const content = { created: new Date().toISOString(), save: snapshot.source.fileName, note: 'Gear plans from Resonance Battle Companion. Not a game save.',
@@ -1067,7 +1099,7 @@ document.addEventListener('click', e => {
     return;
   }
   const t = e.target.closest('button, [data-enemy], [data-char], [data-kit]'); if (!t || !catalog) return;
-  if (t.id === 'manage-catalog') { $('#catalog-dialog').showModal(); return; }
+  if (t.id === 'manage-catalog') { if(!$('#catalog-dialog').open)$('#catalog-dialog').showModal(); return; }
   if (t.id === 'catalog-reset') { changeCatalog(null); return; }
   if (t.dataset.download) {
     const [bytes, fileName] = pending?.[t.dataset.download] || [];
@@ -1088,7 +1120,7 @@ document.addEventListener('click', e => {
   if (t.dataset.view) { if (t.dataset.view !== view) go(() => { view = t.dataset.view; }); return; }
   if (t.dataset.enemy) { if (+t.dataset.enemy !== ui.bossId) go(() => { ui.bossId = +t.dataset.enemy; }, t); return; }
   if (t.dataset.tab) { const [key, value] = t.dataset.tab.split(':'); ui[key] = value; render(); return; }
-  if (t.id === 'how') { $('#about-body').innerHTML = about(); $('#about').showModal(); return; }
+  if (t.id === 'how') { $('#about-body').innerHTML = about(); if(!$('#about').open)$('#about').showModal(); return; }
   if (t.dataset.kit) {
     go(() => {
       ui.kitId = +t.dataset.kit;
@@ -1167,14 +1199,19 @@ document.addEventListener('click', e => {
     render(); return;
   }
   if ('rfClear' in t.dataset) { ui.rf = { tags: [], targets: [], calcs: [], elements: [] }; ui.rfUnlocked = false; render(); return; }
-  if (t.id === 'saved-gear') { const saved = snapshot.characters.find(c => c.id === ui.charId); const locks = draft.locks; draft = withAbilities(saved.equipment, saved); draft.locks = locks; cancelDeep(); ui.deep = null; render(); return; }
+  if (t.id === 'saved-gear') {
+    const saved=snapshot.characters.find(c=>c.id===ui.charId), next=structuredClone(saved.equipment);
+    next.equippedSkillIds=[...(next.equippedSkillIds ?? saved.equippedSkillIds ?? [])];
+    next.locks=retainedLocks(draft,next);draft=next;
+    cancelDeep();ui.deep=null;render();return;
+  }
   if (t.id === 'keep') {
     const why = C.validPlan(catalog, snapshot, ui.charId, draft, plans, ui.reserve) || validateAbilities(draft.equippedSkillIds || [], learnedFor(draft.visionId), index);
     if (why) { toast(why); return; }
     plans[ui.charId] = structuredClone(draft); storePlans(); render(); toast(`Kept plan for ${name('characters', ui.charId)}`); return;
   }
   if (t.id === 'export') exportPlans();
-  if (t.id === 'apply-plans') applyPlans();
+  if (t.id === 'apply-plans') applyPlans().catch(e=>error(e.message));
 });
 
 document.addEventListener('keydown', e => {
@@ -1206,7 +1243,12 @@ document.addEventListener('change', e => {
   else if (t.name === 'deep-goal') { cancelDeep(); ui.deep = null; const cur = goalFor(ui.charId).goals; setGoal(ui.charId, { goals: t.checked ? [...cur, t.value] : cur.filter(x => x !== t.value) }); }
   else if (t.id === 'next-enemy') { if (t.value !== 'general') ui.enemyId = +t.value; optimizerController.setAgainst(t.value === 'general' ? 'general' : 'enemy'); }
   else if (t.id === 'deep-search-limit') { if(!ui.deep?.busy && characterSearchLimits.has(Number(t.value))) ui.characterSearchMs=Number(t.value); }
-  else if (t.id === 'deep-search-method') { if(!ui.deep?.busy && ['standard','exhaustive'].includes(t.value))ui.characterSearchMethod=t.value; }
+  else if (t.id === 'deep-search-method') {
+    if(!ui.deep?.busy && ['standard','exhaustive'].includes(t.value) && ui.characterSearchMethod!==t.value){
+      ui.characterSearchMethod=t.value;ui.deep=null;
+    }
+  }
+  else if (t.id === 'deep-debuff-landed') { setGoal(ui.charId,{debuffOutcome:t.checked?'landed':'guaranteed'}); cancelDeep();ui.deep=null; }
   else if (t.id === 'deep-incoming-mode') { setGoal(ui.charId, { incomingMode: t.value }); cancelDeep(); ui.deep = null; }
   else if (t.id === 'deep-incoming-damage') { setGoal(ui.charId, { incomingDamage: t.value }); cancelDeep(); ui.deep = null; }
   else if (t.id === 'deep-incoming-type') { setGoal(ui.charId, { incomingType: t.value }); cancelDeep(); ui.deep = null; }

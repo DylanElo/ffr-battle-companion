@@ -129,8 +129,8 @@ test('internal refinement scores only the completed recipe while preserving pins
 test('joint packages use actual gear and do not reuse the saved-gear package across loadouts',()=>{
   // Native continuous-parameter layout: STR5, variation0 flat / variation2 percent.
   const native=source.effects.find(row=>row.id===1341);
-  const flat={...native,id:91001,params:[200,5,0,...native.params.slice(3)]};
-  const percent={...native,id:91002,params:[100,5,2,...native.params.slice(3)]};
+  const flat={...native,id:91001,duration:-1,params:[200,5,0,...native.params.slice(3)]};
+  const percent={...native,id:91002,duration:-1,params:[100,5,2,...native.params.slice(3)]};
   const f=fixture([passive(FLAT_STR,flat.id),passive(PERCENT_STR,percent.id)],[flat,percent],{budget:20});
   f.enemy.stats.Defence=2000; // Keep both actual-gear choices inside the native non-saturated attack curve.
   f.catalog.equipment=[{id:10,name:'STR gear fixture',type:'Weapon',detailType:'Sword',sexLimit:'None',stats:{Attack:1000},passiveIds:[]}];
@@ -203,6 +203,23 @@ test('a selected Spirit supplies the required active without charging its AP or 
   assert.equal(model.evaluate({...f.input,equippedSkillIds:[]}).valid,false,'the unlearned active is not available without its physical Spirit source');
 });
 
+test('a future Sync milestone can win by unlocking Ultima through a paid Spirit',()=>{
+  const f=fixture([],[],{budget:95});
+  const spirit=source.masterSkills.find(row=>row.id===1312700);
+  const ultima={...source.skills.find(row=>row.id===220340),cost:0,accuracy:100};
+  f.catalog.skills.push(ultima);
+  f.catalog.masterSkills=[{...spirit,grants:{activeIds:[ultima.id],passiveIds:[]}}];
+  f.catalog.visions=[{id:13127,name:'Future Spirit',awakening:[],synchro:[{requiredPoints:1,grants:[{type:'MasterSkill',id:spirit.id}]}]}];
+  f.snapshot.resonances=[{id:13127,sync:[],awakeningPoints:0}];
+  const {recommend}=require('../docs/unlock-recommendations.js');
+  const result=recommend(f.catalog,f.snapshot,1001,f.input.equipment,f.enemy,{goals:['damage'],rounds:1},
+    {core:require('../docs/core.js'),stats:S,battle:B});
+  assert.equal(result.results.length,1,result.reason);
+  assert.equal(result.results[0].evaluation.skillId,ultima.id);
+  assert.deepEqual(result.results[0].evaluation.equippedSkillIds,[spirit.id]);
+  assert.ok(result.results[0].milestoneScoreDelta>0);
+});
+
 test('physical active pins keep their AP and slot even when a selected Spirit grants the same action',async()=>{
   const {applyBuildResult,learnedForBuild}=await import('../docs/abilities.js');
   const pins=[1312700,220340];
@@ -261,8 +278,8 @@ test('a tiny joint budget retains a fully scored affordable incumbent and marks 
 
 test('joint accessory and ability search matches complete native-scored brute force on a small space',()=>{
   const native=source.effects.find(row=>row.id===1341);
-  const flat={...native,id:91001,params:[200,5,0,...native.params.slice(3)]};
-  const percent={...native,id:91002,params:[100,5,2,...native.params.slice(3)]};
+  const flat={...native,id:91001,duration:-1,params:[200,5,0,...native.params.slice(3)]};
+  const percent={...native,id:91002,duration:-1,params:[100,5,2,...native.params.slice(3)]};
   const f=fixture([passive(FLAT_STR,flat.id),passive(PERCENT_STR,percent.id)],[flat,percent],{budget:20});
   f.enemy.stats.Defence=2000;
   f.input.equipment.accessoryIds=[-1];

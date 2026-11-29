@@ -10,8 +10,8 @@ function passive(id,effectId,cost=40){
 }
 function fixture(){
   const template=source.effects.find(row=>row.id===1341);
-  const effects=[{...template,id:91001,params:[100,1,2,...template.params.slice(3)]},
-    {...template,id:91002,params:[1000,5,0,...template.params.slice(3)]}];
+  const effects=[{...template,id:91001,duration:-1,params:[100,1,2,...template.params.slice(3)]},
+    {...template,id:91002,duration:-1,params:[1000,5,0,...template.params.slice(3)]}];
   const passives=[passive(90001,91001),passive(90002,91002)];
   const character={...source.characters.find(row=>row.id===1001),levelParamId:1,passiveIds:[],baseSkillEquipCost:40,
     stats:{HitPoint:1000,MagicPoint:1000,Attack:100,Intelligence:100,Defence:30,Mind:30,Agility:50}};
@@ -114,6 +114,57 @@ test('requested ordinary action overrides automatic damage choice and refuses un
   const unavailable=model(f,{actionId:ice.id}).evaluate(f.input);
   assert.equal(unavailable.valid,false);assert.match(unavailable.reason,/not an available/);
 });
+
+for(const special of ['LimitBurst','FinishBlow']){
+  test('a required damage element preserves an ordinary route alongside an optional '+special,()=>{
+    const f=fixture(),fire={...source.skills.find(row=>row.id===220010),mag:5,breakDmg:100,accuracy:100,cost:0};
+    const optional={...fire,id:910020,attr:special,hasUnit:'Rain',element:'Ice',mag:500,cost:special==='LimitBurst'?100:0};
+    f.catalog.skills=[fire,optional];
+    f.catalog.passives=source.passives.filter(row=>row.id===1004);
+    f.catalog.effects=source.effects.filter(row=>row.id===1014).map(row=>({...row,params:[100,...row.params.slice(1)]}));
+    f.catalog.characters[0].passiveIds=[1004];
+    f.catalog.statGrowth[1].rows[0].skillIds=[];
+    f.snapshot.characters[0].activeSkillIds=[fire.id];
+    f.enemy.stats.MaxBreakPoint=special==='FinishBlow'?1:1e9;
+    if(special==='FinishBlow'){
+      const visionId=13108;
+      f.catalog.visions=[{id:visionId,finishBlow:optional.id,awakening:[],synchro:[]}];
+      f.snapshot.resonances=[{id:visionId,awakeningPoints:0,sync:[]}];
+      f.input.visionId=visionId;f.input.equipment.visionId=visionId;
+    }
+    const input={...f.input,equippedSkillIds:[]},uses=result=>special==='LimitBurst'?result.limitUses:result.finishUses;
+    const unrestricted=model(f).evaluate(input);
+    assert.ok(uses(unrestricted).some(row=>row.skillId===optional.id),'the off-element command wins without a requirement');
+    const constrained=model(f,{requirements:{element:'Fire'}});
+    for(const mode of [{},{quickSearch:true},{exhaustiveActions:true},{}]){
+      const result=constrained.evaluate({...input,...mode});
+      assert.equal(result.valid,true,result.reason);
+      assert.deepEqual(result.damageElements,['Fire']);
+      assert.deepEqual(uses(result),[]);
+      assert.ok(result.fightDamage>0);
+      const member={characterId:1001,equipment:f.input.equipment,evaluation:result};
+      const party=constrained.evaluateParty([member]);
+      assert.deepEqual(uses(party)[1001],[]);
+    }
+    f.catalog.skills=[fire,{...optional,element:'Fire'}];
+    const matched=model(f,{requirements:{element:'Fire'}}).evaluate(input);
+    assert.equal(matched.valid,true,matched.reason);
+    assert.ok(uses(matched).some(row=>row.skillId===optional.id),'an on-element command stays eligible');
+    if(special==='FinishBlow'){
+      f.catalog.visions[0].finishBlow=440210;
+      f.catalog.skills=[fire,{...optional,id:440210,element:'Fire'},{...optional,id:440230,element:'Ice'}];
+      assert.ok(model(f).evaluate(input).resourceEvents.some(row=>row.kind==='finish-append'));
+      const mixed=model(f,{requirements:{element:'Fire'}}).evaluate(input);
+      assert.equal(mixed.valid,true,mixed.reason);
+      assert.deepEqual(mixed.finishUses,[],'a damaging append belongs to the same Finish command');
+      const heal=source.skills.find(row=>row.id===414100);
+      f.catalog.visions[0].finishBlow=heal.id;f.catalog.skills=[fire,heal];
+      const support=model(f,{requirements:{element:'Fire'}}).evaluate(input);
+      assert.equal(support.valid,true,support.reason);
+      assert.ok(support.finishUses.some(row=>row.skillId===heal.id),'healing does not introduce off-element damage');
+    }
+  });
+}
 
 test('element requirements reject mixed damaging leaves even when the main leaf matches',()=>{
   const f=fixture();

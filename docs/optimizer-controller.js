@@ -1,15 +1,17 @@
-import {renderOptimizer} from './optimizer-ui.js?v=46';
+import {renderOptimizer} from './optimizer-ui.js?v=47';
 
-export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),rerender,stageParty,canEquip=()=>false,equipParty,shareParty}){
+export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
   const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',fixedCharacterIds:[],progress:'',partyIndex:0};
   let result=null,busy=false,error='',worker=null,run=0,sourceHash='',checkpoint=null;
   let sourceCatalog;
+  state.debuffOutcome='guaranteed';
+  const refresh=()=>{if(isVisible())rerender();};
   function cancel(){run++;worker?.terminate();worker=null;busy=false;checkpoint=null;}
   function keepCompleted(message){
     const completed=checkpoint;cancel();
     if(completed){result={...completed,approximate:true,stopMessage:message,reasons:[...(completed.reasons || []),message+' The best completed party was kept.']};error='';}
     else error=message+' No legal party completed; try fewer requirements.';
-    rerender();
+    refresh();
   }
   function render(view={}){
     const snapshot=getSnapshot(),hash=snapshot.source?.sha256 || '',catalog=getCatalog();
@@ -29,19 +31,32 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     cancel();const id=run,hash=snapshot.source?.sha256;
     busy=true;error='';result=null;state.partyIndex=0;state.progress='Preparing progression, passive packages and legal equipment…';
     const options={...state,partySize:4,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
-    worker=new Worker(new URL('./optimizer-worker.js?v=71',import.meta.url));
+    const failed=message=>{
+      if(id!==run)return;
+      if(checkpoint){keepCompleted(message);return;}
+      error=message;cancel();refresh();
+    };
+    try{worker=new Worker(new URL('./optimizer-worker.js?v=72',import.meta.url));}
+    catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
       if(event.data.id!==run || getSnapshot().source?.sha256!==hash)return;
-      if(event.data.type==='progress')state.progress=event.data.message;
+      if(event.data.type==='progress'){
+        state.progress=event.data.message;
+        const line=isVisible() && document.getElementById('party-progress');
+        if(line)line.textContent=(checkpoint?'Best party so far. ':'')+state.progress;
+        return;
+      }
       else if(event.data.type==='checkpoint'){checkpoint=event.data.result;state.progress='A legal party is ready. Refining gear and abilities…';}
       else if(event.data.type==='result'){if(!event.data.result.results?.length && checkpoint){keepCompleted('Search ended without a stronger party.');return;}result=event.data.result;cancel();}
       else if(event.data.type==='error'){if(checkpoint){keepCompleted(event.data.message);return;}error=event.data.message;cancel();}
-      rerender();
+      refresh();
     };
-    worker.onerror=event=>{if(id!==run)return;if(checkpoint){keepCompleted(event.message || 'Search interrupted.');return;}error=event.message || 'The search worker could not start.';cancel();rerender();};
-    worker.postMessage({id,catalog,snapshot,enemyId:state.against==='general'?'general':state.enemyId,options});rerender();
+    worker.onerror=event=>failed(event.message || 'The search worker could not start.');
+    try{worker.postMessage({id,catalog,snapshot,enemyId:state.against==='general'?'general':state.enemyId,options});}
+    catch(e){failed(e.message || 'The search could not be sent to the worker.');return;}
+    refresh();
   }
-  document.addEventListener('click',event=>{
+  document.addEventListener('click',async event=>{
     const button=event.target.closest('button');if(!button)return;
     if(button.hasAttribute('data-solve-party'))start();
     else if(button.hasAttribute('data-party-tab')){state.partyIndex=Number(button.dataset.partyTab);rerender();}
@@ -51,7 +66,11 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       if(party){try{stageParty(party.members);error='';}catch(e){error=e.message;}rerender();}
     }else if(button.hasAttribute('data-equip-party-index')){
       const party=result?.results?.[Number(button.dataset.equipPartyIndex)];
-      if(party){try{error='';equipParty(party.members);}catch(e){error=e.message;}rerender();}
+      if(party){
+        const id=run;
+        try{error='';await equipParty(party.members);}catch(e){if(id===run)error=e.message;}
+        if(id===run)refresh();
+      }
     }else if(button.hasAttribute('data-share-party-index')){
       const party=result?.results?.[Number(button.dataset.sharePartyIndex)];
       if(party)shareParty(party,{enemyId:state.enemyId,against:state.against,current:result.current});
@@ -64,11 +83,16 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const input=event.target;
     const fields={'optimizer-enemy':'enemyId','optimizer-against':'against','optimizer-boss-only':'bossOnly',
       'optimizer-healer':'minHealers','optimizer-protector':'minProtectors','optimizer-difficulty':'difficulty',
-      'optimizer-incoming-mode':'incomingMode','optimizer-incoming-damage':'incomingDamage','optimizer-incoming-type':'incomingType','optimizer-broken':'broken','optimizer-critical':'critical','optimizer-mp':'mpPercent'};
+      'optimizer-incoming-mode':'incomingMode','optimizer-incoming-damage':'incomingDamage','optimizer-incoming-type':'incomingType','optimizer-broken':'broken','optimizer-critical':'critical','optimizer-mp':'mpPercent','optimizer-debuff-landed':'debuffOutcome'};
     if(fields[input.id]){
       cancel();
-      const key=fields[input.id];state[key]=input.type==='checkbox'?(key.startsWith('min')?Number(input.checked):input.checked):
-        key==='incomingDamage'?Math.max(0,Math.min(99999999,Math.trunc(Number(input.value)||0))):['enemyId','mpPercent'].includes(key)?Number(input.value):key==='incomingType'?(input.value==='Magic'?'Magic':'Physic'):input.value;
+      const key=fields[input.id];
+      if(key==='mpPercent'){
+        const value=Number(input.value);
+        if(String(input.value).trim() && Number.isFinite(value))state.mpPercent=Math.max(0,Math.min(100,value));
+      }else if(key==='debuffOutcome')state.debuffOutcome=input.checked?'landed':'guaranteed';
+      else state[key]=input.type==='checkbox'?(key.startsWith('min')?Number(input.checked):input.checked):
+        key==='incomingDamage'?Math.max(0,Math.min(99999999,Math.trunc(Number(input.value)||0))):key==='enemyId'?Number(input.value):key==='incomingType'?(input.value==='Magic'?'Magic':'Physic'):input.value;
       result=null;error='';rerender();
     }else if(input.dataset.partyGoal){
       cancel();

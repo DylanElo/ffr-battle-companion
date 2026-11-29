@@ -1,6 +1,6 @@
 // Reading a save into a snapshot, and writing plans back into a copy of it. No DOM: runs in the browser and Node.
 import * as S from './save.js?v=21';
-import { validateAbilities, learnedForBuild } from './abilities.js?v=6';
+import { validateAbilities, learnedForBuild } from './abilities.js?v=7';
 
 export const SAVE_CHANGED = 'Your save changed after you loaded it (the game probably saved again). '
   + 'Load it again so your newer progress isn’t overwritten.';
@@ -70,17 +70,19 @@ export async function savedWithPlans(bytes, snap, plans, { catalog, core: C, sta
   const save = await S.openSave(bytes);
   let data = save.data;
   const fields = S.parse(data), at = new Map(fields.map(f => [f.path, f]));
-  const set = (path, value) => { const f = at.get(path); if (!f) throw new Error(`The save has no ${path}.`); data = S.writeField(data, f, value); };
-  const have = C.ownedStock(snap), used = new Map(), taken = new Map(), removed = [];
+  const set = (path, value) => { const f = at.get(path); if (!f) throw new Error(`The save has no ${path}.`); if(f.value!==value)data = S.writeField(data, f, value); };
+  const have = C.stock(snap,0,{},false), total=C.ownedStock(snap),used = new Map(), taken = new Map(), removed = [];
   const use = item => {
     const n = (used.get(item) || 0) + 1;
-    if (n > (have.get(item) || 0)) throw new Error(`Your plans use ${name('equipment', item)} ${n} times, but you own ${have.get(item) || 0}.`);
+    if(n>(have.get(item)||0) && n<=(total.get(item)||0))
+      throw new Error(`${name('equipment',item)} is reserved on an unavailable character.`);
+    if (n > (have.get(item) || 0)) throw new Error(`Your plans use ${name('equipment', item)} ${n} times, but you own ${total.get(item) || 0}.`);
     used.set(item, n);
   };
   for (const [id, plan] of Object.entries(plans)) {
-    if (!people.some(c => c.id === Number(id))) throw new Error('Character is not available.');
-    if (!plan || !Array.isArray(plan.accessoryIds) || ![plan.weaponId, plan.armorId, plan.visionId, ...plan.accessoryIds].every(n => Number.isInteger(n) && n >= -1)
-      || ('equippedSkillIds' in plan && (!Array.isArray(plan.equippedSkillIds) || !plan.equippedSkillIds.every(n => Number.isInteger(n) && n >= -1))))
+    if (String(Number(id))!==id || !people.some(c => c.id === Number(id))) throw new Error('Character is not available.');
+    if (!plan || !Array.isArray(plan.accessoryIds) || ![plan.weaponId, plan.armorId, plan.visionId, ...plan.accessoryIds].every(C.equipId)
+      || ('equippedSkillIds' in plan && (!Array.isArray(plan.equippedSkillIds) || !plan.equippedSkillIds.every(C.equipId))))
       throw new Error(`${name('characters', id)} has an invalid plan.`);
     for (const item of C.equipmentIds(plan)) use(Number(item));
     const v = Number(plan.visionId);
@@ -99,39 +101,54 @@ export async function savedWithPlans(bytes, snap, plans, { catalog, core: C, sta
   }
   // Characters without a plan give up anything a plan needs, as the game's own equip screen would.
   const changes = { ...plans };
+  const claimedItems=new Set(used.keys());
   for (const c of people) {
     if (plans[c.id]) continue;
     const e = c.equipment, keep = item => {
-      if (!(Number(item) > 0)) return item;
+      if (!claimedItems.has(Number(item))) return item;
       if ((used.get(Number(item)) || 0) < (have.get(Number(item)) || 0)) { use(Number(item)); return item; }
       removed.push(`${name('characters', c.id)}: ${name('equipment', item)}`); return -1;
     };
     const next = { weaponId: keep(e.weaponId), armorId: keep(e.armorId), accessoryIds: e.accessoryIds.map(keep), visionId: e.visionId };
     if (taken.has(Number(e.visionId))) { removed.push(`${name('characters', c.id)}: ${name('visions', e.visionId)}`); next.visionId = -1; }
-    if (JSON.stringify(next) !== JSON.stringify({ ...e, accessoryIds: e.accessoryIds })) changes[c.id] = next;
+    if(next.weaponId!==e.weaponId || next.armorId!==e.armorId || next.visionId!==e.visionId ||
+      next.accessoryIds.some((a,i)=>a!==e.accessoryIds[i]))changes[c.id]=next;
   }
   const row = new Map(fields.filter(f => /^unitParameterList\[\d+\]\.UnitId$/.test(f.path)).map(f => [Number(f.value), f.path.slice(0, -'UnitId'.length)]));
   for (const [id, plan] of Object.entries(changes)) {
     const p = row.get(Number(id)), saved = people.find(c => c.id === Number(id));
-    if (!p || !saved) continue;
+    if (!p || !saved) throw new Error(`Character ${id} is missing from the save.`);
     set(p + 'EquipWeaponId', plan.weaponId); set(p + 'EquipArmorId', plan.armorId); set(p + 'equipVisionId', plan.visionId);
     if (plan.accessoryIds.length !== saved.equipment.accessoryIds.length) throw new Error(`${name('characters', id)}'s plan has the wrong number of accessories.`);
     plan.accessoryIds.forEach((a, i) => set(`${p}EquipAccessoryIdList[${i}]`, a));
-    const explicit = Array.isArray(plan.equippedSkillIds), wanted = (plan.equippedSkillIds || []).map(Number);
-    // A plan that lists abilities is exact (an empty list clears them); one without keeps what is on while it still fits.
-    // The plan's abilities first, then the ones already on, while they're learned and fit the slots and EquipCost budget.
-    const cost = id => Number((index.skills.get(id) || index.passives.get(id) || index.masterSkills.get(id))?.equipCost || 0);
-    const learn = stats.learned(catalog, snap, saved.id, plan.visionId), known = new Set([...learn.learnedPassiveIds, ...learn.learnedActiveIds, ...learn.masterSkillIds]);
-    const budget = Number(stats.characterStats(catalog, snap, saved.id, plan).skillBudget), slots = saved.equippedSkillIds.length;
-    const skills = [];
-    let spent = 0;
-    for (const id of (explicit ? wanted : [...wanted, ...saved.equippedSkillIds]).map(Number)) {
-      if (!(id > 0) || skills.includes(id) || skills.length >= slots || spent + cost(id) > budget) continue;
-      if (!known.has(id)) continue;
-      skills.push(id); spent += cost(id);
+    const savedSkills=saved.equippedSkillIds,slots=savedSkills.length;
+    if(Array.isArray(plan.equippedSkillIds)){
+      const wanted=plan.equippedSkillIds;
+      if(wanted.slice(slots).some(skill=>skill>0))throw new Error(`${name('characters', id)}'s planned abilities exceed its slots.`);
+      for(let i=0;i<slots;i++)set(`${p}equipSkillList[${i}]`,wanted[i] ?? -1);
+      continue;
     }
-    if (wanted.filter(id => id > 0).some(id => !skills.includes(id))) throw new Error(`${name('characters', id)}'s planned abilities don't fit its slots.`);
-    for (let i = 0; i < slots; i++) set(`${p}equipSkillList[${i}]`, skills[i] ?? -1);
+    if(!savedSkills.some(skill=>skill>0) || (saved.equipment.weaponId===plan.weaponId && saved.equipment.armorId===plan.armorId &&
+      saved.equipment.visionId===plan.visionId && saved.equipment.accessoryIds.every((item,i)=>item===plan.accessoryIds[i])))continue;
+    // A gear-only plan has no instruction to change abilities. Keep their exact saved slots,
+    // including unknown mod IDs, unless this change demonstrably takes away AP or a learned skill.
+    const old=learnedForBuild(stats,catalog,snap,saved.id,saved.equipment);
+    const next=learnedForBuild(stats,catalog,snap,saved.id,plan);
+    const learned=l=>new Set([...(l.learnedActiveIds || []),...(l.learnedPassiveIds || []),...(l.masterSkillIds || [])]);
+    const before=learned(old),after=learned(next),lessAp=next.skillBudget<old.skillBudget;
+    if(!lessAp && !savedSkills.some(skill=>before.has(skill) && !after.has(skill)))continue;
+    let spent=0;
+    for(let i=0;i<slots;i++){
+      const skill=savedSkills[i];
+      if(!(skill>0))continue;
+      const ability=index.skills.get(skill) || index.passives.get(skill) || index.masterSkills.get(skill);
+      if(!ability && lessAp)throw new Error(`Cannot verify ${name('characters',id)}'s ability #${skill} after reducing its AP budget. Load its installed catalog to keep this assignment.`);
+      const cost=Number(ability?.equipCost)||0;
+      if(before.has(skill) && !after.has(skill) || lessAp && spent+cost>next.skillBudget){
+        set(`${p}equipSkillList[${i}]`,-1);
+        removed.push(`${name('characters',id)}: ${ability?.name || 'Ability #'+skill}`);
+      }else spent+=cost;
+    }
   }
   return { bytes: await S.encodeSave(save, data), removed };
 }

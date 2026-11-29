@@ -1,21 +1,42 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync(require.resolve('../docs/optimizer-controller.js'),'utf8')
   .replace(/^import .*\r?\n/,'').replace('export function','function').replaceAll('import.meta.url',"'http://example.test/'")+'\nglobalThis.create=createOptimizerController;';
-function fixture(){
+function fixture(overrides={}){
   const handlers={},workers=[],timers=new Map(),snapshot={source:{sha256:'save1'}};
   let catalog={enemies:[]};
   const context=vm.createContext({URL,renderOptimizer:args=>args,document:{getElementById:()=>null,addEventListener:(name,fn)=>handlers[name]=fn},
     setTimeout:(fn,ms)=>{const id=timers.size+1;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id),
     Worker:class{constructor(){workers.push(this);}postMessage(data){this.message=data;}terminate(){this.terminated=true;}}});
   vm.runInContext(source,context);
-  const controller=context.create({getCatalog:()=>catalog,getSnapshot:()=>snapshot,rerender:()=>{},stageParty:()=>{},equipParty:()=>{},shareParty:()=>{}});
+  const controller=context.create({getCatalog:()=>catalog,getSnapshot:()=>snapshot,rerender:()=>{},stageParty:()=>{},equipParty:()=>{},shareParty:()=>{},...overrides});
   controller.render();
   const click=attribute=>handlers.click({target:{closest:()=>({hasAttribute:name=>name===attribute})}});
   const start=()=>{click('data-solve-party');return workers.at(-1);};
   const completed={results:[{score:10,members:[1,2,3,4].map(characterId=>({characterId}))}]};
   const checkpoint=worker=>worker.onmessage({data:{id:worker.message.id,type:'checkpoint',result:completed}});
-  return {controller,workers,timers,snapshot,handlers,click,start,completed,checkpoint,replaceCatalog:()=>{catalog={enemies:[]};}};
+  return {context,controller,workers,timers,snapshot,handlers,click,start,completed,checkpoint,replaceCatalog:()=>{catalog={enemies:[]};}};
 }
+test('MP is finite and bounded, preserves genuine zero and restores the previous value for blanks',()=>{
+  const f=fixture();
+  const change=value=>{f.handlers.change({target:{id:'optimizer-mp',value,dataset:{}}});return f.controller.render().state.mpPercent;};
+  assert.equal(change('32.5'),32.5);assert.equal(change(''),32.5);assert.equal(change('NaN'),32.5);
+  assert.equal(change('160'),100);assert.equal(change('-1'),0);assert.equal(change('0'),0);
+});
+test('party progress patches a status line and background checkpoints leave the active page alone',()=>{
+  let calls=0,visible=true;
+  const f=fixture({rerender:()=>calls++,isVisible:()=>visible}), w=f.start(),line={};
+  f.context.document.getElementById=()=>line;
+  w.onmessage({data:{id:w.message.id,type:'progress',message:'stage one'}});
+  assert.equal(calls,1);assert.equal(line.textContent,'stage one');
+  visible=false;f.checkpoint(w);
+  assert.equal(calls,1);assert.equal(f.controller.render().result.results.length,1);
+});
+test('a rejected party equip is reported after the async operation',async()=>{
+  const f=fixture({equipParty:async()=>{throw Error('Unable to write this copy.');}}), w=f.start();
+  w.onmessage({data:{id:w.message.id,type:'result',result:f.completed}});
+  await f.handlers.click({target:{closest:()=>({hasAttribute:name=>name==='data-equip-party-index',dataset:{equipPartyIndex:'0'}})}});
+  assert.match(f.controller.render().error,/Unable to write/);
+});
 test('changing the active catalog clears party estimates even when the same save is loaded',()=>{
   const f=fixture(),worker=f.start();
   f.checkpoint(worker);

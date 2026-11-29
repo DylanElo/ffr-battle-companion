@@ -1,5 +1,5 @@
 // A party result as a picture to paste into Discord, drawn on a canvas from the site's own font and portraits.
-import { commandPlan } from './build-details.js?v=14';
+import { commandPlan,partySupportPolicies,supportMoves } from './build-details.js?v=15';
 
 const list = value => Array.isArray(value) ? value : [];
 const whole = value => Math.round(Number(value) || 0).toLocaleString('en-US');
@@ -9,25 +9,24 @@ const GEAR_LABELS = ['Weapon', 'Armor', 'Acc. 1', 'Acc. 2', 'Acc. 3', 'Acc. 4'];
 
 /** What the picture says, kept apart from the drawing so it can be checked without a canvas. */
 export function shareCard(party, indexes, { heading = 'Best party', title = 'Any fight', current = null, weak = [] } = {}) {
-  const members = list(party.members), evaluated = party.evaluation || {}, support = evaluated.supportUsed;
-  const total = Number.isFinite(Number(evaluated.damage)) ? Number(evaluated.damage)
-    : members.reduce((sum, m) => sum + (Number(expected(m.evaluation?.damage)) || 0), 0);
-  const change = current?.damage > 0 ? Math.round((total - current.damage) / current.damage * 100) : 0;
+  const members = list(party.members), evaluated = party.evaluation || {}, policies=partySupportPolicies(evaluated);
+  const total = evaluated.damage==null?NaN:Number(evaluated.damage);
+  const change = Number.isFinite(total) && current?.damage > 0 ? Math.round((total - current.damage) / current.damage * 100) : 0;
   const named = (kind, id, empty) => indexes[kind]?.get(Number(id))?.name || (Number(id) > 0 ? `New #${id}` : empty);
   return {
-    heading, title, total: whole(total), weak: list(weak),
+    heading, title, total: Number.isFinite(total)?whole(total):'—', weak: list(weak),
     change: change ? `${change > 0 ? '+' : ''}${change}% vs current setup` : '',
     members: members.map(m => {
       const ev = m.evaluation || {}, e = m.equipment || {}, visionId = Number(m.visionId ?? e.visionId);
-      const defending = Number(support?.characterId) === Number(m.characterId) && ['healer','protector'].includes(support.kind);
+      const moves=supportMoves(m,policies,indexes);
       const abilities = list((m.explanationEvaluation || ev).equippedSkillIds)
         .map(id => (indexes.skills?.get(Number(id)) || indexes.passives?.get(Number(id)) || indexes.masterSkills?.get(Number(id)))?.name).filter(Boolean);
       return {
         id: Number(m.characterId), visionId, name: named('characters', m.characterId, `#${m.characterId}`),
         resonance: named('visions', visionId, 'No Resonance'),
         ...(indexes.visions?.get(visionId)?.portraitAvailable === false ? {portraitAvailable:false} : {}),
-        move: defending ? named('skills',support.skillId,'Ally support') : commandPlan(ev, indexes) || indexes.skills?.get(Number(ev.skillId))?.name || 'No attack',
-        damage: Number(support?.characterId) === Number(m.characterId) ? 'Support' : whole(expected(ev.damage)),
+        move: moves.length ? moves.map(move=>move.name+(move.mpCosts.length?' ('+move.mpCosts.join('/')+' MP)':'')).join(' / ') : commandPlan(ev, indexes) || indexes.skills?.get(Number(ev.skillId))?.name || 'No attack',
+        damage: moves.length ? 'Support' : whole(expected(ev.damage)),
         gear: [e.weaponId, e.armorId, ...list(e.accessoryIds)].map((id, i) => ({ label: GEAR_LABELS[i], name: named('equipment', id, '—') })),
         abilities: abilities.length > MAX_ABILITIES ? [...abilities.slice(0, MAX_ABILITIES - 1), `+${abilities.length - MAX_ABILITIES + 1} more`] : abilities,
       };

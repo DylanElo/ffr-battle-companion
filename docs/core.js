@@ -3,6 +3,8 @@
   // Hot in the optimizer: native enum strings repeat, so memoize.
   const cleaned=new Map(),clean=x=>{const s=String(x??'');let v=cleaned.get(s);if(v===undefined){v=s.split('::').pop();if(cleaned.size<50000)cleaned.set(s,v);}return v;};
   const joined = c => clean(c.joinStatus) === 'Join' && c.usable === true;
+  const unavailableHolder = c => clean(c.joinStatus)==='Leave' || (clean(c.joinStatus)==='Join' && !joined(c));
+  const equipId = n => Number.isSafeInteger(n) && (n===-1 || n>0);
   const goals = {
     physical: {label:'Physical damage', weights:{PhysicalAttack:1}},
     magic: {label:'Magic damage', weights:{MagicalAttack:1}},
@@ -34,43 +36,43 @@
     }
     return {weights};
   }
-  // What a character's usable skills (own + Resonance) actually scale on. Damage and healing both
-  // read the user's own PhysicalAttack (Physic) or MagicalAttack (Magic), whoever grants the skill.
-  // Heals only steer the attack stat for Healers; a Defender's spare Cure shouldn't make them a mage.
+  function kitSkill(s){
+    const mag=Number(s.mag),calc=clean(s.calcType),dir=clean(s.parameterVariationType);
+    if(!Number.isFinite(mag) || mag<=0 || clean(s.parameterType)!=='HitPoint')return null;
+    if(s.relation==='Friendlies' && dir==='Increase' && ['Magic','Fixed','TargetMaxHPRatio'].includes(calc))
+      return {heal:true,key:calc==='Magic'?'Divine':null,power:mag};
+    if(s.relation!=='Enemies' || dir!=='Decrease' || !['Physic','Magic'].includes(calc))return null;
+    const ratios=(s.ratios || []).slice(0,Math.max(1,Number(s.hits)||1)).filter(r=>Number.isFinite(r) && r>0);
+    return {heal:false,key:calc==='Physic'?'PhysicalAttack':clean(s.element)==='Light'?'Divine':'MagicalAttack',
+      power:mag*(ratios.reduce((sum,r)=>sum+r,0)||1)};
+  }
   function kitProfile(skills, nativeCharacter) {
     const roles = (nativeCharacter?.roles || []).map(clean), healer = roles.includes('Healer');
-    const power = {Physic:0, Magic:0}, counts = {damage:0, heal:0};
+    const power = {PhysicalAttack:0,MagicalAttack:0,Divine:0}, counts = {damage:0, heal:0};
     for (const s of skills || []) {
-      const calc = clean(s.calcType), mag = Number(s.mag) || 0;
-      if (!(calc in power) || mag <= 0 || clean(s.parameterType) !== 'HitPoint') continue;
-      const dir = clean(s.parameterVariationType);
-      if (s.relation === 'Enemies' && dir === 'Decrease') counts.damage++;
-      else if (s.relation === 'Friendlies' && dir === 'Increase') { counts.heal++; if (!healer) continue; }
-      else continue;
-      power[calc] += mag * Math.max(1, Number(s.hits) || 1);
+      const skill=kitSkill(s);
+      if(!skill)continue;
+      counts[skill.heal?'heal':'damage']++;
+      if(skill.key && (!skill.heal || healer))power[skill.key]+=skill.power;
     }
-    const total = power.Physic + power.Magic, base = nativeCharacter?.stats || {};
+    const total=power.PhysicalAttack+power.MagicalAttack+power.Divine,base=nativeCharacter?.stats || {};
     const keys = [];
     if (total > 0) {
-      if (power.Physic >= total * 0.3) keys.push('PhysicalAttack');
-      if (power.Magic >= total * 0.3) keys.push('MagicalAttack');
+      for(const [key,value] of Object.entries(power))if(value>=total*.3)keys.push(key);
     } else keys.push(Number(base.Intelligence) > Number(base.Attack) ? 'MagicalAttack' : 'PhysicalAttack');
     if (roles.includes('Defender')) keys.push('PhysicalDefense', 'MagicalDefense');
     if (healer) keys.push('MagicalDefense', 'HitPoint');
-    return {keys:[...new Set(keys)], physicalShare: total ? power.Physic / total : null, damageSkills: counts.damage, healSkills: counts.heal, roles};
+    return {keys:[...new Set(keys)], physicalShare: total ? power.PhysicalAttack / total : null, damageSkills: counts.damage, healSkills: counts.heal, roles};
   }
   // How much a Resonance's unlocked skills add in the attack stats being geared for.
   // `skills` are only what the Resonance adds (the character's own abilities don't change).
   function resonanceFit(skills, keys, healer) {
-    const wants = {Physic: keys.includes('PhysicalAttack'), Magic: keys.includes('MagicalAttack')};
     let fit = 0, attacks = 0;
     for (const s of skills || []) {
-      const calc = clean(s.calcType), mag = Number(s.mag) || 0, dir = clean(s.parameterVariationType);
-      if (!wants[calc] || mag <= 0 || clean(s.parameterType) !== 'HitPoint') continue;
-      const attack = s.relation === 'Enemies' && dir === 'Decrease', heal = healer && s.relation === 'Friendlies' && dir === 'Increase';
-      if (!attack && !heal) continue;
-      if (attack) attacks++;
-      fit += mag * Math.max(1, Number(s.hits) || 1);
+      const skill=kitSkill(s);
+      if(!skill || !skill.key || !keys.includes(skill.key) || (skill.heal && !healer))continue;
+      if(!skill.heal)attacks++;
+      fit+=skill.power;
     }
     return {fit, attacks};
   }
@@ -99,17 +101,24 @@
       if(Number.isFinite(quantity) && quantity>0)counts.set(id,(counts.get(id)||0)+Math.floor(quantity));
     }
     // Equipped-only items are owned too; inventory rows already count total copies, including equipped gear.
-    for(const person of snapshot.characters || [])if(joined(person))for(const id of equipmentIds(person.equipment).map(Number))
+    for(const person of snapshot.characters || [])if(joined(person) || unavailableHolder(person))for(const id of equipmentIds(person.equipment).map(Number))
       if(!recorded.has(id))counts.set(id,(counts.get(id)||0)+1);
     return counts;
+  }
+  function heldEquipment(person,plans,reserve){
+    if(unavailableHolder(person))return person.equipment;
+    return joined(person)?plans[person.id] || (reserve?person.equipment:null):null;
+  }
+  function takenVisions(snapshot,selectedId,plans={},reserve=true){
+    return new Set((snapshot.characters || []).filter(c=>Number(c.id)!==Number(selectedId))
+      .map(c=>Number(heldEquipment(c,plans,reserve)?.visionId)).filter(id=>id>0));
   }
   function stock(snapshot, selectedId, plans={}, reserve=true) {
     const available = ownedStock(snapshot);
     for (const character of snapshot.characters || []) {
-      if (Number(character.id) === Number(selectedId) || !joined(character)) continue;
-      const plan = plans[character.id];
-      if (!plan && !reserve) continue;
-      for (const id of equipmentIds(plan || character.equipment)) available.set(id,Math.max(0,(available.get(id)||0)-1));
+      if (Number(character.id) === Number(selectedId)) continue;
+      for (const id of equipmentIds(heldEquipment(character,plans,reserve)).map(Number))
+        available.set(id,Math.max(0,(available.get(id)||0)-1));
     }
     return available;
   }
@@ -138,7 +147,10 @@
       // Keep existing gear on equal scores instead of making arbitrary sidegrades.
       return items.find(item=>item.id===currentId && score(item,goal)===score(best,goal)) || best;
     }
-    const picks = {weaponId:bestItem(weapons,saved.equipment.weaponId)?.id || -1,armorId:bestItem(armors,saved.equipment.armorId)?.id || -1,accessoryIds:[],visionId:saved.equipment.visionId};
+    const vision=Number(saved.equipment.visionId);
+    const keepVision=vision>0 && !takenVisions(snapshot,characterId,plans,reserve).has(vision) &&
+      (snapshot.resonances || []).some(v=>Number(v.id)===vision) && (!Array.isArray(catalog.visions)||catalog.visions.some(v=>Number(v.id)===vision));
+    const picks = {weaponId:bestItem(weapons,saved.equipment.weaponId)?.id || -1,armorId:bestItem(armors,saved.equipment.armorId)?.id || -1,accessoryIds:[],visionId:keepVision?vision:-1};
     for (let i=0;i<(saved.equipment.accessoryIds || []).length;i++) {
       const best = bestItem(accessories.filter(item=>(available.get(item.id)||0)>0),saved.equipment.accessoryIds[i]);
       picks.accessoryIds.push(best?.id || -1);
@@ -150,6 +162,8 @@
     const character = catalog.characters.find(c=>c.id===Number(id));
     const saved = snapshot.characters.find(c=>c.id===Number(id));
     if(!character || !saved || !joined(saved)) return 'Character is not available.';
+    if(!plan || !Array.isArray(plan.accessoryIds) || ![plan.weaponId,plan.armorId,plan.visionId,...plan.accessoryIds].every(equipId))
+      return 'Plan has invalid equipment or Resonance IDs.';
     if(plan.accessoryIds.length !== saved.equipment.accessoryIds.length) return 'Accessory slot count changed.';
     const available = stock(snapshot,id,plans,reserve);
     const slots = [['weapon',plan.weaponId],['armor',plan.armorId],...plan.accessoryIds.map(x=>['accessory',x])];
@@ -160,10 +174,10 @@
       if((available.get(Number(itemId))||0)<1) return `No unreserved copy of ${item.name}.`;
       available.set(Number(itemId),available.get(Number(itemId))-1);
     }
-    if(Number(plan.visionId)>0 && !(snapshot.resonances || []).some(v=>v.id===Number(plan.visionId))) return 'Resonance is not owned.';
+    if(Number(plan.visionId)>0 && !(snapshot.resonances || []).some(v=>Number(v.id)===Number(plan.visionId))) return 'Resonance is not owned.';
     if(Number(plan.visionId)>0 && Array.isArray(catalog.visions) && !catalog.visions.some(v=>Number(v.id)===Number(plan.visionId))) return 'This Resonance is missing from the active catalog. Load the installed catalog to build with it.';
     // Conservative plan rule: reserve one resonance per character; simultaneous sharing is not verified.
-    if(Number(plan.visionId)>0 && (snapshot.characters || []).some(c=>c.id!==Number(id) && joined(c) && (plans[c.id] || (reserve?c.equipment:null))?.visionId===Number(plan.visionId))) return 'Resonance is reserved on another character. Release their reservation first.';
+    if(Number(plan.visionId)>0 && takenVisions(snapshot,id,plans,reserve).has(plan.visionId)) return 'Resonance is reserved on another character.';
     return '';
   }
   function emptyLocks(accessorySlots) { return {vision:false,weapon:false,armor:false,accessories:Array(accessorySlots).fill(false),skillIds:[]}; }
@@ -303,13 +317,14 @@
     const actionId=Number(raw?.actionId),minHp=Math.trunc(Number(raw?.requirements?.minHp));
     const element=raw?.requirements?.element;
     return {goals:goals.length?goals:['damage'],enemyId:raw?.enemyId!=='general'&&bossIds.includes(Number(raw?.enemyId))?Number(raw.enemyId):'general',
+      debuffOutcome:raw?.debuffOutcome==='landed'?'landed':'guaranteed',
       incomingMode:raw?.incomingMode==='fixed' || (raw?.incomingMode!=='boss' && dmg>0)?'fixed':'boss',
       incomingDamage:Number.isFinite(dmg)?Math.max(0,Math.min(99999999,dmg)):0,incomingType:raw?.incomingType==='Magic'?'Magic':'Physic',
       actionId:Number.isSafeInteger(actionId)&&actionId>0?actionId:0,
       requirements:{minHp:Number.isFinite(minHp)?Math.max(0,Math.min(99999999,minHp)):0,survive:raw?.requirements?.survive===true,
         element:['None','Fire','Ice','Thunder','Water','Wind','Earth','Light','Dark'].includes(element)?element:''}};
   }
-  const api={normalizeGoal,isOrdinaryAttack,clean,joined,goals,statLabels,stats,score,priorityStats,priorityGoal,kitProfile,resonanceFit,skillFacts,resonanceFacts,matchFacts,eligible,equipmentIds,ownedStock,stock,stockForSlot,candidates,recommend,validPlan,emptyLocks,withLocks,lockedPieces,searchOptionsFor,checkLocks,mastery,accessibleSkills,encounterOptions};
+  const api={normalizeGoal,isOrdinaryAttack,clean,joined,unavailableHolder,equipId,takenVisions,goals,statLabels,stats,score,priorityStats,priorityGoal,kitProfile,resonanceFit,skillFacts,resonanceFacts,matchFacts,eligible,equipmentIds,ownedStock,stock,stockForSlot,candidates,recommend,validPlan,emptyLocks,withLocks,lockedPieces,searchOptionsFor,checkLocks,mastery,accessibleSkills,encounterOptions};
   if(typeof module!=='undefined') module.exports=api;
   else root.Companion=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

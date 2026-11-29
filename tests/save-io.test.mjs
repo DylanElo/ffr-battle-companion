@@ -39,21 +39,21 @@ const [sword, otherSword] = eligible(rain, 'weapon'), [katana] = eligible(lasswe
 const [ring, charm] = eligible(rain, 'accessory');
 const [amelia, second] = catalog.visions.map(v => v.id);
 
-function unit(id, { weaponId = -1, accessoryIds = [-1, -1], visionId = -1 } = {}) {
-  return [intProp('UnitId', id), enumProp('JoinStatus', 'eUnitJoinStatus::Join'), boolProp('IsUsable', true),
+function unit(id, { weaponId = -1, accessoryIds = [-1, -1], visionId = -1,joinStatus='Join',usable=true,skills=Array(8).fill(-1) } = {}) {
+  return [intProp('UnitId', id), enumProp('JoinStatus', 'eUnitJoinStatus::'+joinStatus), boolProp('IsUsable', usable),
     intProp('Experience', 200000), intProp('HitPoint', 100), intProp('MagicPoint', 50),
     intProp('EquipWeaponId', weaponId), intProp('EquipArmorId', -1), intList('EquipAccessoryIdList', accessoryIds),
     intProp('equipVisionId', visionId), intList('baseParameterList', Array(20).fill(0)),
-    intList('equipSkillList', Array(8).fill(-1)), intList('activeSkillIdList', [])];
+    intList('equipSkillList', skills), intList('activeSkillIdList', [])];
 }
 
-async function gameSave(money = 1000) {
+async function gameSave(money = 1000, secondUnit = {}) {
   const body = cat(
     struct('Player', 'SaveData_Player', intProp('currentMoney', money), enumProp('GameDifficulty', 'EGameDifficulty::Normal')),
     struct('Party', 'SaveData_Party', intList('partyList', [1001, 1002, -1, -1])),
     structList('unitParameterList', 'SaveData_Unit', [
       unit(1001, { weaponId: sword, visionId: amelia }),
-      unit(1002, { weaponId: katana, accessoryIds: [ring, -1], visionId: second })]),
+      unit(1002, { weaponId: katana, accessoryIds: [ring, -1], visionId: second,...secondUnit })]),
     structList('inventory', 'SaveData_Inventory', [[sword, 1], [otherSword, 1], [katana, 1], [ring, 1], [charm, 1]]
       .map(([id, n]) => [intProp('ItemId', id), intProp('Num', n)])),
     structList('visionList', 'SaveData_Vision', [amelia, second]
@@ -130,6 +130,47 @@ test('a character without a plan gives up an item a plan needs, and the change i
     { removed: [`${lasswell.name}: ${catalog.equipment.find(e => e.id === ring).name}`], accessories: [-1, -1] });
 });
 
+test('an unavailable recruited holder keeps scarce gear and unique Resonances',async()=>{
+  const file=await gameSave(1000,{joinStatus:'Leave'}),snapshot=await load(file),original=file.slice();
+  for(const change of [{visionId:second},{accessoryIds:[ring,-1]}]){
+    await assert.rejects(savedWithPlans(file,snapshot,{1001:planFor(snapshot,1001,change)},deps),/reserved|unreserved|own/);
+    assert.deepEqual(file,original);
+  }
+});
+
+test('exporting gear leaves unmapped abilities and original slot positions intact on an unplanned unit',async()=>{
+  const skills=[-1,999999,...Array(6).fill(-1)];
+  const file=await gameSave(1000,{skills}),snapshot=await load(file),original=file.slice();
+  for(const accessories of [[charm,-1],[ring,-1]]){
+    const {bytes}=await savedWithPlans(file,snapshot,{1001:planFor(snapshot,1001,{accessoryIds:accessories})},deps);
+    assert.deepEqual(character(await load(bytes),1002).equippedSkillIds,skills);
+    assert.deepEqual(file,original);
+  }
+});
+
+test('an actual AP loss reports the donor ability removed and retains all other saved positions',async()=>{
+  const ability=catalog.skills.find(s=>s.equipCost>0);
+  const file=await gameSave(1000,{skills:[-1,ability.id,...Array(6).fill(-1)]});
+  const snapshot=await load(file);
+  const changed={...deps,stats:{...stats,characterStats(c,s,id,gear){
+    const result=stats.characterStats(c,s,id,gear);
+    return id===1002?{...result,skillBudget:(gear.accessoryIds.includes(ring)?ability.equipCost:0)}:result;
+  }}};
+  const output=await savedWithPlans(file,snapshot,{1001:planFor(snapshot,1001,{accessoryIds:[ring,-1]})},changed);
+  assert.equal(character(await load(output.bytes),1002).equippedSkillIds[1],-1);
+  assert.ok(output.removed.includes(`${lasswell.name}: ${ability.name}`));
+});
+
+test('an unknown donor skill and a reduced AP budget are never silently rewritten',async()=>{
+  const file=await gameSave(1000,{skills:[-1,999999,...Array(6).fill(-1)]}),original=file.slice(),snapshot=await load(file);
+  const changed={...deps,stats:{...stats,characterStats(c,s,id,gear){
+    const result=stats.characterStats(c,s,id,gear);
+    return {...result,skillBudget:id===1002 && !gear.accessoryIds.includes(ring)?0:result.skillBudget};
+  }}};
+  await assert.rejects(savedWithPlans(file,snapshot,{1001:planFor(snapshot,1001,{accessoryIds:[ring,-1]})},changed),/cannot verify.*999999/i);
+  assert.deepEqual(file,original);
+});
+
 // Fill the saved character's skill slots by writing a plan, then use that save as the starting point.
 const costly = id => Number(catalog.skills.find(s => s.id === id)?.equipCost) > 0;
 async function withSkill() {
@@ -192,7 +233,7 @@ test('explicit duplicate abilities are rejected rather than silently discarded',
 
 test('malformed restored plans are rejected at the write boundary', async () => {
   const file = await gameSave(), snapshot = await load(file);
-  for (const patch of [{weaponId:1.5}, {accessoryIds:null}, {equippedSkillIds:{}}, {equippedSkillIds:[NaN]}]) {
+  for (const patch of [{weaponId:1.5},{weaponId:0},{visionId:0},{accessoryIds:[0,-1]},{equippedSkillIds:[0]}, {accessoryIds:null}, {equippedSkillIds:{}}, {equippedSkillIds:[NaN]}]) {
     await assert.rejects(savedWithPlans(file, snapshot, {1001:planFor(snapshot,1001,patch)}, deps), /invalid plan/);
   }
 });

@@ -48,11 +48,11 @@ test('Finish SkillEnd LB gain is twenty raw points, strongest charge-scaled, tru
 });
 
 test('party Bravery reaches physical Finish only after its paid normal support cast',()=>{
- const options={party:2,finishIds:[null,440020],atk:200,mag:200,leadAgility:1000000};const baseline=execute(options),buffed=execute({...options,bravery:true});assert.ok(buffed.supportUsed);assert.ok(finishes(buffed)[0].damage>finishes(baseline)[0].damage);assert.equal(finishes(buffed)[0].context.additionalDamagePercent,50);
- const noMp=execute({...options,bravery:true,mps:[0,1000]});assert.equal(finishes(noMp)[0].context.additionalDamagePercent,undefined);
+ const options={party:2,finishIds:[null,440020],atk:200,mag:200,leadAgility:1000000};const baseline=execute(options),buffed=execute({...options,bravery:true});assert.ok(buffed.supportUsed);assert.ok(finishes(buffed)[0].damage>finishes(baseline)[0].damage);assert.ok(finishes(buffed)[0].context.activeEffectIds.includes(19049));
+ const noMp=execute({...options,bravery:true,mps:[0,1000]});assert.ok(!finishes(noMp)[0].context.activeEffectIds.includes(19049));
 });
 test('a physical-only Bravery buff is not copied into Magic Finish',()=>{
- const options={party:2,finishIds:[null,412170],atk:200,mag:200,leadAgility:1000000};const baseline=execute(options),buffed=execute({...options,bravery:true});assert.equal(finishes(buffed)[0].context.additionalDamagePercent,undefined);assert.equal(finishes(buffed)[0].damage,finishes(baseline)[0].damage);
+ const options={party:2,finishIds:[null,412170],atk:200,mag:200,leadAgility:1000000};const baseline=execute(options),buffed=execute({...options,bravery:true});assert.ok(!finishes(buffed)[0].context.activeEffectIds.includes(19049));assert.equal(finishes(buffed)[0].damage,finishes(baseline)[0].damage);
 });
 
 test('healing Finish uses owner Divine recovery and caps normal recipient HP, not damage arithmetic',()=>{

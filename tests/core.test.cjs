@@ -64,6 +64,28 @@ test('staged plans replace previous equipment reservations even when unstaged re
   assert.equal(stock.get(201),2);
 });
 
+test('Leave and temporarily unusable recruited characters retain equipment and Resonances when reservations are released',()=>{
+  for(const [joinStatus,usable] of [['eUnitJoinStatus::Leave',true],['Join',false]]){
+    const {snapshot,catalog}=fixture(),absent=snapshot.characters[1];
+    Object.assign(absent,{joinStatus,usable});
+    snapshot.resonances.push({id:13002});catalog.visions.push({id:13002});
+    assert.equal(core.stock(snapshot,1001,{},false).get(102),0);
+    assert.match(core.validPlan(catalog,snapshot,1001,{...snapshot.characters[0].equipment,visionId:13002},{},false),/reserved/);
+  }
+});
+
+test('string-valued reservations cannot bypass ownership and illegal slot IDs are rejected',()=>{
+  const {catalog,snapshot}=fixture(),own=snapshot.characters[0].equipment;
+  const staged={1002:{weaponId:-1,armorId:-1,accessoryIds:['301'],visionId:'13001'}};
+  assert.equal(core.stock(snapshot,1001,staged,false).get(301),0);
+  assert.match(core.validPlan(catalog,snapshot,1001,{...own,accessoryIds:[-1,-1]},staged,false),/reserved/);
+  assert.equal(core.recommend(catalog,snapshot,1001,'physical',staged,false).visionId,-1);
+  for(const bad of [NaN,0,-2,1.5,null,'bad']){
+    assert.ok(core.validPlan(catalog,snapshot,1001,{...own,visionId:bad}));
+    assert.ok(core.validPlan(catalog,snapshot,1001,{...own,weaponId:bad}));
+  }
+});
+
 test('recommend respects item categories, sex restrictions and finite accessory copies',()=>{
   const {catalog,snapshot}=fixture();
   const plan=core.recommend(catalog,snapshot,1001,'physical');
@@ -121,9 +143,9 @@ test('kit profile follows the skills the character can use, plus their role',()=
   const rain=core.kitProfile([slash,cure],{roles:['Defender'],stats:{Attack:35,Intelligence:16}});
   assert.deepEqual(rain.keys,['PhysicalAttack','PhysicalDefense','MagicalDefense']);
   assert.equal(rain.healSkills,1);
-  // A Healer's heals count, and scale on Magic like her spells.
+  // A Healer's Cure scales on Divine independently of ordinary offensive magic.
   const fina=core.kitProfile([slash,fire,cure],{roles:['Healer'],stats:{Attack:25,Intelligence:15}});
-  assert.deepEqual(fina.keys,['PhysicalAttack','MagicalAttack','MagicalDefense','HitPoint']);
+  assert.deepEqual(fina.keys,['PhysicalAttack','Divine','MagicalDefense','HitPoint']);
   const none=core.kitProfile([],{roles:['Attacker'],stats:{Attack:18,Intelligence:40}});
   assert.deepEqual(none.keys,['MagicalAttack']);
 });
@@ -131,9 +153,13 @@ test('kit profile follows the skills the character can use, plus their role',()=
 test('resonance fit counts only skills in the stats being geared for',()=>{
   const skill=(calcType,relation,dir,mag,hits=1)=>({calcType,relation,parameterType:'HitPoint',parameterVariationType:dir,mag,hits});
   const slash=skill('Physic','Enemies','Decrease',100,3),fire=skill('Magic','Enemies','Decrease',250),cure=skill('Magic','Friendlies','Increase',200);
-  assert.deepEqual(core.resonanceFit([slash,fire,cure],['PhysicalAttack','PhysicalDefense'],false),{fit:300,attacks:1});
+  assert.deepEqual(core.resonanceFit([slash,fire,cure],['PhysicalAttack','PhysicalDefense'],false),{fit:100,attacks:1});
   assert.deepEqual(core.resonanceFit([slash,fire,cure],['MagicalAttack'],false),{fit:250,attacks:1});
-  assert.deepEqual(core.resonanceFit([slash,fire,cure],['MagicalAttack'],true),{fit:450,attacks:1});
+  assert.deepEqual(core.resonanceFit([slash,fire,cure],['MagicalAttack'],true),{fit:250,attacks:1});
+  const holy={...fire,element:'Light'},multi={...slash,ratios:[.4,.3,.3,7]};
+  assert.deepEqual(core.resonanceFit([holy,cure],['Divine'],true),{fit:450,attacks:1});
+  assert.deepEqual(core.resonanceFit([multi],['PhysicalAttack'],false),{fit:100,attacks:1});
+  assert.deepEqual(core.resonanceFit([{...cure,calcType:'TargetMaxHPRatio'}],['Divine'],true),{fit:0,attacks:0});
   assert.equal(core.resonanceFit([slash],['HitPoint'],false).fit,0);
 });
 
@@ -216,6 +242,8 @@ test('normalizeGoal defaults and clamps', () => {
   assert.equal(n({incomingDamage: '12.9'}).incomingDamage, 12);
   assert.equal(n({}).incomingType, 'Physic');
   assert.equal(n({incomingType: 'Magic'}).incomingType, 'Magic');
+  assert.equal(n({debuffOutcome:'landed'}).debuffOutcome,'landed');
+  assert.equal(n({debuffOutcome:'other'}).debuffOutcome,'guaranteed');
   assert.equal(n({enemyId:8,incomingDamage:0}).incomingMode,'boss');
   assert.equal(n({enemyId:8,incomingDamage:500}).incomingMode,'fixed');
   assert.equal(n({enemyId:8,incomingDamage:500,incomingMode:'boss'}).incomingMode,'boss');

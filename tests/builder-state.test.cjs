@@ -14,7 +14,7 @@ function fixture() {
     clearTimeout: id => timers.delete(id),
     C: {...core, checkLocks: () => '', validPlan: () => '', stock: () => new Map()},
     document: {getElementById: () => null, addEventListener: (event, handler) => { handlers[event] = handler; }},
-    catalog: {}, snapshot: {characters: []}, plans: {},
+    catalog: {}, snapshot: {characters: []}, plans: {}, view:'characters',
     ui: {charId: 1, deep: null, reserve: false},
     draft: {weaponId: 10, armorId: 20, accessoryIds: [30], visionId: 100, equippedSkillIds: [],
       locks: {vision: true, weapon: true, armor: true, accessories: [true], skillIds: []}},
@@ -116,16 +116,20 @@ test('stopped coverage distinguishes completed assignments from policies scored 
   assert.match(immediate,/current loadout reached 1 command sequence\./);
 });
 
-test('an earlier winning sequence is replayed only for its matching physical loadout', () => {
+test('switching methods clears old results and offers a matching prior route as a hint', () => {
   const {context,start,change}=fixture();
   context.draft.equippedSkillIds=[8,9];
-  const earlier=()=>({pick:0,results:[{visionId:100,equipment:{...context.draft},
-    evaluation:{skillId:7,equippedSkillIds:[8,9],turn:{recipeLabel:'Completed sequence'}}}]});
+  context.applyBuildResult=(before)=>({draft:before,dropped:[]});
+  const worker=start();
+  worker.onmessage({data:{id:worker.message.id,type:'result',result:{results:[{visionId:100,equipment:{...context.draft},
+    evaluation:{skillId:7,equippedSkillIds:[8,9],turn:{recipeLabel:'Completed sequence'}}}]}}});
   change({id:'deep-search-method',value:'exhaustive'});
-  context.ui.deep=earlier();
-  assert.equal(start().message.baselineRoute.skillId,7);
-  context.ui.deep=earlier();
+  assert.equal(context.ui.deep,null);
+  const route=start().message.baselineRoute;
+  assert.equal(route.skillId,7);assert.equal(route.actionSearch,undefined);
   context.draft.equippedSkillIds=[9,8];
+  assert.equal(start().message.baselineRoute,undefined);
+  context.draft.equippedSkillIds=[8,9];context.goalFor=()=>({goals:['damage'],enemyId:999});
   assert.equal(start().message.baselineRoute,undefined);
 });
 
@@ -338,18 +342,39 @@ test('build comparison keeps fractional scores and escapes ability names', () =>
   const html = vm.runInContext('buildComparison(d, result)', context);
   assert.match(html, /0\.1234/); assert.match(html, /0\.3456/);
   assert.ok(!html.includes('<unsafe>'));
+  context.d.beforeEvaluation=null;context.d.status='stopped';
+  assert.match(vm.runInContext('buildComparison(d, result)',context),/ended before it scored/);
+  context.d.beforeStatus='outside-search';
+  assert.match(vm.runInContext('buildComparison(d, result)',context),/outside the selected search constraints/);
 });
 
 test('unlock recommendations stay outside the draft and kept plans', () => {
   const {context, workers, click} = fixture();
+  context.goalFor=()=>({goals:['damage'],actionId:42,enemyId:3,requirements:{element:'Fire',minHp:900,survive:true},debuffOutcome:'landed'});
   const before = JSON.stringify({draft: context.draft, plans: context.plans});
   click({id: 'find-unlocks'});
   const worker = workers.at(-1);
   assert.equal(worker.message.mode, 'unlocks');
+  assert.equal(worker.message.options.actionId,42);assert.equal(worker.message.options.debuffOutcome,'landed');
+  assert.deepEqual(worker.message.options.requirements,{element:'Fire',minHp:900,survive:true});
   assert.equal(JSON.stringify(worker.message.build), JSON.stringify(context.draft));
   worker.onmessage({data: {id: worker.message.id, type: 'result', result: {results: [{required: 95}], checked: 1, total: 1}}});
   assert.equal(context.ui.unlocks.results[0].required, 95);
   assert.equal(JSON.stringify({draft: context.draft, plans: context.plans}), before);
+});
+
+test('worker startup and message failures release single and unlock controls and scheduled timers',()=>{
+  for(const path of ['single','unlocks'])for(const phase of ['constructor','postMessage']){
+    const f=fixture();
+    f.context.Worker=class{
+      constructor(){if(phase==='constructor')throw Error('Cannot launch');}
+      postMessage(){throw Error('Cannot send');}
+      terminate(){}
+    };
+    if(path==='single')f.start();else f.click({id:'find-unlocks'});
+    const state=path==='single'?f.context.ui.deep:f.context.ui.unlocks;
+    assert.match(state.error,/Cannot (launch|send)/);assert.ok(!state.busy);assert.equal(f.timers.size,0);
+  }
 });
 
 for (const [label, data] of [

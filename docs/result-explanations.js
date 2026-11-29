@@ -1,5 +1,5 @@
-import {h} from './build-details.js?v=14';
-import {encounterSummary} from './encounter-ui.js?v=1';
+import {h} from './build-details.js?v=15';
+import {encounterSummary} from './encounter-ui.js?v=2';
 
 const list = value => Array.isArray(value) ? value : [];
 const numeric = value => typeof value === 'number' && Number.isFinite(value);
@@ -40,6 +40,7 @@ export function renderResultExplanations({evaluation = {}, scenario = {}, enemyN
   const sources = ['formula', 'stats', 'passives', 'search', 'calibration'].map(key => evidence[key]).filter(text => typeof text === 'string' && text.trim());
   return `<section class="result-explanations" aria-label="Estimate assumptions and limitations">
     ${encounterSummary(scenario)}
+    ${evaluation.remainingHp===0 && evaluation.fightDamage===0 && scenario.incomingMode==='boss' ? '<p class="note"><strong>Defeated in every simulated fight.</strong> This build dealt zero damage against the selected boss.</p>' : ''}
     <p class="note"><strong>Modeled battle estimate.</strong> ${exhaustive ? (exhaustive.completed?'The exhaustive comparison covers the loaded catalog, your build constraints and the combat policies represented in this model.':'Exhaustive comparison is incomplete. A stronger build may still be found.'):'This bounded search shows the strongest builds found under these conditions, not a proven global optimum.'} Battle sequencing has not been calibrated against a live fight.</p>
     <details><summary>Assumptions and model limits</summary>
       ${assumptions.length ? bullets(assumptions) : '<p>Scenario settings were not supplied with this result; its assumptions cannot be shown.</p>'}

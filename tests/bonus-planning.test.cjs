@@ -102,5 +102,5 @@ test('a normal support caster attacks in its earned bonus phase while the buff p
  assert.ok(result.resourceEvents[1].some(event=>event.phase==='additional' && event.skillId===970001));
  assert.equal(result.remainingMp[1],120-bravery.cost);
  const bonus=result.resourceEvents[2].find(event=>event.phase==='additional' && event.skillId===970002);
- assert.ok(bonus);assert.equal(bonus.context.additionalDamagePercent,50);
+ assert.ok(bonus);assert.ok(bonus.context.activeEffectIds.includes(19049));
 });

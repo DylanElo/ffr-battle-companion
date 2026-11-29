@@ -54,3 +54,8 @@ test('reports completed source coverage separately from native effect and combin
   const full=renderResultExplanations({evaluation:{jointPassiveCoverage:{eligibleIds:[1,2],triedIds:[1,2],omittedIds:[],complete:true}}});
   assert.doesNotMatch(full,/budget ended before every source/);
 });
+test('a legal zero-damage build that dies in every boss sample explains the outcome', () => {
+  const scenario={incomingMode:'boss'};
+  assert.match(renderResultExplanations({scenario,evaluation:{remainingHp:0,fightDamage:0}}),/Defeated in every simulated fight/);
+  assert.doesNotMatch(renderResultExplanations({scenario,evaluation:{remainingHp:100,fightDamage:0}}),/Defeated in every simulated fight/);
+});

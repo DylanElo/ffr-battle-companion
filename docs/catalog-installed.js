@@ -76,7 +76,8 @@ function validateRows(tables, catalog, indexes) {
   for (const row of tables.visions) validateVision(row, catalog, indexes);
   for (const row of [...tables.skills, ...tables.passives]) {
     check(text(row.name) && text(row.desc) && finite(row.equipCost) && ids(row.effects) &&
-      Array.isArray(row.effectBundles) && row.effectBundles.every(b => isObject(b) && Number.isSafeInteger(b.effectId)) &&
+      Array.isArray(row.effectBundles) && row.effectBundles.every(b => isObject(b) &&
+        (b.effectId === -1 || positive(b.effectId) && indexes.effects.has(b.effectId))) &&
       row.effects.every(id => indexes.effects.has(id)), 'Invalid skill/effect references on ' + row.id + '.');
   }
   for (const row of tables.skills) {

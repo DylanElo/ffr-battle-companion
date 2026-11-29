@@ -57,11 +57,35 @@ test('changed mastery and AP invalidate the full plan with a visible reason', ()
   }
 });
 
-test('all plans claiming an oversubscribed copy are flagged instead of arbitrarily selecting a winner', () => {
+test('oversubscribed plans retain a feasible plan and report the other claimant', () => {
   const f = fixture();
   const result = revalidateWorkspace({plans: {1: plan(10), 2: plan(10)}}, f);
-  assert.deepEqual(result.plans, {});
-  assert.deepEqual(result.issues.map(i => i.characterId), [1, 2]);
+  assert.deepEqual(Object.keys(result.plans), ['1']);
+  assert.deepEqual(result.issues.map(i => i.characterId), [2]);
+});
+
+test('copy keeps existing higher-ID plans and imports every compatible plan', () => {
+  const f=fixture();
+  const source={plans:{1:plan(20),2:plan(20),3:plan(30)}};
+  const result=revalidateWorkspace(source,{...f,reserve:false,protectedPlanIds:['2']});
+  assert.deepEqual(Object.keys(result.plans),['2','3']);
+  assert.deepEqual(result.issues.map(i=>i.characterId),[1]);
+});
+
+test('copy preserves a prior borrowed-gear decision while applying reservations to incoming plans',()=>{
+  const f=fixture();
+  const result=revalidateWorkspace({plans:{1:plan(20),3:plan(30)}},{...f,protectedPlanIds:[1],reserve:true});
+  assert.deepEqual(Object.keys(result.plans),['1','3']);
+  assert.deepEqual(result.issues,[]);
+});
+
+test('legacy ability pins use the saved equipped list when the old plan omits its list', () => {
+  const f=fixture();f.snapshot.characters[0].equippedSkillIds=[-1,5];
+  const source=plan(10);delete source.equippedSkillIds;
+  const result=revalidateWorkspace({plans:{1:source}},f);
+  assert.deepEqual(result.issues,[]);
+  assert.deepEqual(result.plans[1].equippedSkillIds,[-1,5]);
+  assert.deepEqual(result.plans[1].locks.skillIds,[5]);
 });
 
 test('removing an invalid plan reinstates saved gear reservations and rechecks dependents', () => {
@@ -81,7 +105,7 @@ test('changed slot count and unavailable characters are flagged', () => {
 
 test('malformed workspaces and plan fields fail closed without throwing', () => {
   for (const workspace of [null, {plans: []}, {goals: []}]) assert.equal(revalidateWorkspace(workspace, fixture()).issues.length, 1);
-  for (const broken of [null, {}, plan('10'), plan(10, {accessoryIds: 'bad'}), plan(10, {equippedSkillIds: [NaN]}), plan(10, {locks: {}}), plan(10, {equippedSkillIds: []})]) {
+  for (const broken of [null, {}, plan('10'), plan(0), plan(10, {accessoryIds: 'bad'}), plan(10, {equippedSkillIds: [NaN]}), plan(10, {locks: {}}), plan(10, {equippedSkillIds: []})]) {
     const result = revalidateWorkspace({plans: {1: broken}}, fixture());
     assert.deepEqual(result.plans, {});
     assert.equal(result.issues.length, 1);

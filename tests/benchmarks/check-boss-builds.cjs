@@ -134,18 +134,25 @@ async function checkHealer(visionName, sync) {
 async function checkElement(enemyId, expectedElement) {
   const wilhelm = catalog.visions.find(row => row.name === 'Wilhelm');
   const save = makeSave([1001], [wilhelm.id], 8, [10101, 11000, 12000, 12021]);
-  const {result, ...timings} = await runWorker({
+  const request = {
     mode: 'single', characterId: 1001, snapshot: save, enemyId, available: [...core.ownedStock(save)],
-    options: {goals: ['damage'], rounds: 1, incomingMode: 'boss', visionIds: [wilhelm.id],
+    options: {goals: ['damage'], rounds: 1, incomingMode: 'fixed', incomingDamage: 0, visionIds: [wilhelm.id],
       perLoadoutBudget: 250, maxEvaluations: 5000, candidatesPerVision: 4},
-  });
+  };
+  // Isolate each boss's weakness. With incoming attacks enabled these faster bosses
+  // defeat the level-eight fixture before any of its three ordinary attacks can act.
+  const {result, ...timings} = await runWorker(request);
+  const encounter = await runWorker({...request, options:{...request.options, incomingMode:'boss'}});
+  const preempted = encounter.result.results[0]?.evaluation;
   const enemy = catalog.enemies.find(row => row.id === enemyId);
   const top = result.results[0];
   const skill = catalog.skills.find(row => row.id === top?.evaluation.skillId);
   check(skill?.element === expectedElement,
     `${enemy.name} should favour Wilhelm's ${expectedElement} Surge when both Surges are available`);
+  check(preempted?.valid && preempted.fightDamage===0 && preempted.remainingHp===0,
+    `${enemy.name} should defeat level-eight Rain before the first attack and leave a scored zero-damage result`);
   check(timings.firstCheckpointMs !== null, `${enemy.name} should return a legal single-build checkpoint`);
-  return {enemy: enemy.name, skill: skill?.name, element: skill?.element, expectedElement,
+  return {enemy: enemy.name, skill: skill?.name, element: skill?.element, expectedElement, damageWithBossAttacks:preempted?.fightDamage,
     gearEvaluations: result.gearEvaluations ?? null, ...timings};
 }
 

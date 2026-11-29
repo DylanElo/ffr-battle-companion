@@ -16,6 +16,6 @@ test('idle, busy, refusal and no-gain states are explicit and escape data', () =
   assert.match(renderUnlockRecommendations({buildBusy: true}), /id="find-unlocks" disabled/);
   assert.match(renderUnlockRecommendations({state: {busy: true, progress: '<working>'}}), /Cancel unlock search/);
   assert.doesNotMatch(renderUnlockRecommendations({state: {error: '<script>'}}), /<script>/);
-  assert.match(renderUnlockRecommendations({state: {results: [], checked: 0, total: 0}}), /No further ability milestones/);
-  assert.match(renderUnlockRecommendations({state: {results: [], checked: 1, total: 1}}), /does not mean.*useless/);
+  assert.match(renderUnlockRecommendations({state: {results: [], checked: 0, total: 0}}), /No further Sync milestones/);
+  assert.match(renderUnlockRecommendations({state: {results: [], checked: 1, total: 1}}), /no modeled gain for this gear and goal/);
 });

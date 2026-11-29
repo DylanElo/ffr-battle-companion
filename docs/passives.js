@@ -9,13 +9,14 @@
   const resistances=['None','Weakness','Halved','Invalid','Absorb','Reflect'];
   const resistancePriority={None:0,Weakness:25,Halved:50,Invalid:75,Absorb:100};
   const f=Math.fround,EPS=f(2**-23);
-  const instanceStackingTypes=new Set(['DamageMultiplier','DmgMulSkillNumUp','IgnoreAllMagicReduction','ResistMagVariation','ActRepeatProbUp']);
+  const instanceStackingTypes=new Set(['DamageMultiplier','DamageIncOnSkillAttribute','DmgMulSkillNumUp','IgnoreAllMagicReduction','ResistMagVariation','ActRepeatProbUp']);
   const utilityTypes=new Set(['ExperienceUp','ExperienceUpCap','MoneyUp','MoneyUpCap','APUp','APUpCap','ItemDropUp','EncountRatio','Preemtive','StealRate','StealRareRate']);
   const catalogCache=new WeakMap(),effectCache=new WeakMap();
   const evidence={
     parameters:'Native eUnitParameterType / eUnitParameterVariationType; current DT_SkillEffectData ParamList.',
     additiveDamage:'Installed executable common multiplier helper 0x14523e3e0 sums DamageCalculation and target-break effect factors into one bucket, clamped >= 0; eligible DamageMultiplier instances are summed even when their effect IDs match.',
     critical:'Installed executable helper 0x145238c00 adds critical effect factors to the native critical base.',
+    recovery:'Healing Magic getter 0x145112EA0 contributes each matching instance to the single-precision recovery sum at 0x14523460F. The sum has a floor of one.',
     limits:'Unsupported timing, conditions, effect types, random activation and parameter layouts are excluded explicitly. Identical-effect stacking beyond DamageMultiplier instances from explicitly counted sources is not verified.'
   };
   const add=(object,key,value)=>{object[key]=(object[key]||0)+value;};
@@ -44,6 +45,14 @@
     const requireValue=(key,value,comparison='equal')=>term.tests.push({key,value,comparison});
     const reject=reason=>({unsupported:reason});
     const allDefault=(start,allowed=-1)=>p.slice(start).every(n=>Number(n)===allowed);
+    if(type==='DamageIncOnSkillAttribute'){
+      if(p.length!==15 || !Number.isInteger(p[0]) || p[0]<0 || p[1]!==2 || p[2]!==4 || !p.slice(3,7).every(n=>n===0) || !allDefault(7) || clean(effect.applyTiming)!=='None' || clean(effect.proceedTiming)!=='None')return reject('Unverified recovery attribute multiplier layout.');
+      requireValue('skill.parameterType','HitPoint');
+      requireValue('skill.parameterVariationType',['Increase','RatioIncrease'],'oneOf');
+      // The native five-entry whitelist includes None in its zero-valued slots.
+      requireValue('skill.attr',['Magic','None'],'oneOf');
+      return {...term,kind:'recoveryFactor',value:f(f(f(p[0])*f(.01))-f(1-EPS))};
+    }
     if(type==='ParameterVariation' && [1282,1283,1284].includes(Number(effect.id))){
       if(p.length!==15 || !Number.isFinite(Number(p[0])) || Number(p[0])<0 || Number(p[1])!==2 || ![0,2].includes(Number(p[2])) || Number(p[3])!==-1 || Number(p[4])!==0 || !allDefault(5) || clean(effect.applyTiming)!=='ActionBegin' || clean(effect.proceedTiming)!=='ActionBegin' || Number(effect.duration)!==-1)return reject('Unrecognized action-begin MP recovery layout.');
       return {...term,kind:Number(p[2])===0?'mpRecoveryFlat':'mpRecoveryPercent',value:Number(p[0]),eventTiming:'ActionBegin'};
@@ -140,8 +149,8 @@
       term.kind='statusResistance';term.statusId=Number(p[0]);term.value=Number(p[1]);return term;
     }
     if(type==='Deffence'){
-      if(![1,2].includes(p[0]) || !p.slice(2,4).every(n=>Number(n)===0) || !allDefault(4))return reject('Unmodeled defensive condition.');
-      term.kind=p[0]===1?'physicalReductionPercent':'magicReductionPercent';term.value=Number(p[1]);return term;
+      if(![0,1,2].includes(p[0]) || !p.slice(2,4).every(n=>Number(n)===0) || !allDefault(4))return reject('Unmodeled defensive condition.');
+      term.kind=['allReductionPercent','physicalReductionPercent','magicReductionPercent'][p[0]];term.value=Number(p[1]);return term;
     }
     if(type==='Avoidance'){
       if(![1,2].includes(p[1]) || !allDefault(2))return reject('Unrecognized evasion layout.');
@@ -294,11 +303,20 @@
     if(Array.isArray(context.targetStatusIds) && context.targetStatusIds.length===0){context.targetBadStatusCount ??= 0;context.targetHasActiveBadStatus ??= false;}
     const modifiers={statFlat:{},statPercent:{},statScale:{},damagePercent:0,elementDamagePercent:0,elementBreakPercent:0,breakPercent:0,critRatePercent:0,critDamagePercent:0,resistances:{},statusResists:{},imbues:[],physicalReductionPercent:0,magicReductionPercent:0,physicalEvasionPercent:0,magicEvasionPercent:0,damageCapRaised:false,dominantPower:false,dominantDefence:false,coefficientPerLevel:0,coefficientAdd:0,coefficientScalePercent:0,baseBreakScalePercent:0,gambleShot:false,accuracyBonus:0};
     modifiers.incomingPhysicalNullifyChance=0;
+    modifiers.recoveryFactor=1;
     modifiers.bonusPhaseChancePercent=0;
     modifiers.skillHistoryMultiplier=1;modifiers.ignoreAreaReduction=false;
     modifiers.mpRecoveryFlat=0;modifiers.mpRecoveryPercent=0;modifiers.weaknessFactorAdd=0;modifiers.automaticRepeats=[];modifiers.automaticRepeatChanceBonus=0;modifiers.baseBreakAdd=0;
     const result={modifiers,terms:[],applied:[],deferred:[],inactive:[],unsupported:[],coverage:{passives:0,effects:0,applied:0,deferred:0,unsupported:0},damageStackingVerified:true,identicalEffectStackingVerified:false,evidence};
-    const candidates=[],seenEffects=new Set();
+    const candidates=[],duplicates=[],seenEffects=new Set();
+    function collect(effect,record,stackable){
+      let term=effectCache.get(effect);
+      if(!term){term=decode(effect);effectCache.set(effect,term);}
+      if(term.unsupported){result.unsupported.push({...record,reason:term.unsupported});return;}
+      if(!stackable && seenEffects.has(effect.id)){duplicates.push({...term,...record});return;}
+      seenEffects.add(effect.id);
+      candidates.push({...term,...record});
+    }
     // An occurrence list replaces semantic references; it never adds a second copy of the reference list.
     const occurrences=Array.isArray(providedContext.passiveIdOccurrences)?providedContext.passiveIdOccurrences:null;
     for(const id of occurrences || passiveIds || []){
@@ -311,10 +329,15 @@
         if(!effect){result.unsupported.push({...record,reason:'Unknown effect ID.'});continue;}
         record.type=clean(effect.type);
         if(clean(bundle.TargetType)!=='Self' || clean(bundle.targetRelation)!=='Friendlies'){result.deferred.push({...record,reason:`Non-self effect (${bundle.TargetType}, ${bundle.targetRelation}) needs recipient/event simulation.`});continue;}
-        if(record.timing==='SpawnUnit' && clean(effect.proceedTiming)==='BeginTurn' && Number(effect.duration)>0){
-          const round=Number(context.round ?? context.turn ?? 1);
-          if(!Number.isInteger(round) || round<1){result.deferred.push({...record,reason:'Requires an actual fresh-battle round for opening-effect expiry.'});continue;}
-          if(round>Number(effect.duration)){result.inactive.push({...record,reason:'The opening effect has expired.'});continue;}
+        if(record.timing==='SpawnUnit' && Number(effect.duration)>0){
+          const clock=clean(effect.proceedTiming);
+          if(clock==='BeginTurn'){
+            const round=context.round ?? context.turn;
+            if(!Number.isInteger(round) || round<1){result.deferred.push({...record,reason:'Requires an actual fresh-battle round for opening-effect expiry.'});continue;}
+            if(round>Number(effect.duration)){result.inactive.push({...record,reason:'The opening effect has expired.'});continue;}
+          }else if(clock && clock!=='None'){
+            result.deferred.push({...record,reason:`Opening effect duration is counted by ${clock} events.`});continue;
+          }
         }
         const timing=record.timing;
         const events=providedContext.eventTimings || [];
@@ -328,12 +351,7 @@
         if(blocked)continue;
         if(['CostVariation','IgnoreCostChange'].includes(record.type)){result.deferred.push({...record,reason:'Resource cost is evaluated separately for the selected command.'});continue;}
         if(Number(effect.prob??100)!==100 || Number(effect.activationProbability??100)!==100){result.deferred.push({...record,reason:'Random activation requires a stochastic/event model.',probability:effect.prob,activationProbability:effect.activationProbability});continue;}
-        if(seenEffects.has(effect.id) && !(occurrences && instanceStackingTypes.has(record.type))){result.deferred.push({...record,reason:'Duplicate native effect: identical-effect stacking has not been verified.'});continue;}
-        seenEffects.add(effect.id);
-        let term=effectCache.get(effect);
-        if(!term){term=decode(effect);effectCache.set(effect,term);}
-        if(term.unsupported){result.unsupported.push({...record,reason:term.unsupported});continue;}
-        candidates.push({...term,...record});
+        collect(effect,record,occurrences && instanceStackingTypes.has(record.type));
       }
     }
     // The caller supplies only already-applied effects on this subject; action/recipient legality stays in the battle planner.
@@ -342,17 +360,12 @@
       const effect=byEffect.get(Number(id)),record={effectId:Number(id),source:'activeEffect'};
       result.coverage.effects++;
       if(!effect){result.unsupported.push({...record,reason:'Unknown active effect ID.'});continue;}
-      if(seenEffects.has(effect.id) && !instanceStackingTypes.has(clean(effect.type))){result.deferred.push({...record,reason:'Duplicate native effect: identical-effect stacking has not been verified.'});continue;}
-      seenEffects.add(effect.id);
       const gate=condition(effect.condition,context);
       if(gate.state==='unknown'){result.deferred.push({...record,reason:gate.reason});continue;}
       if(gate.state==='no'){result.inactive.push(record);continue;}
       if(['CostVariation','IgnoreCostChange'].includes(clean(effect.type))){result.deferred.push({...record,type:clean(effect.type),reason:'Resource cost is evaluated separately for the selected command.'});continue;}
       if(Number(effect.activationProbability??100)!==100){result.deferred.push({...record,reason:'Random activation requires a stochastic/event model.'});continue;}
-      let term=effectCache.get(effect);
-      if(!term){term=decode(effect);effectCache.set(effect,term);}
-      if(term.unsupported){result.unsupported.push({...record,reason:term.unsupported});continue;}
-      candidates.push({...term,...record});
+      collect(effect,record,instanceStackingTypes.has(clean(effect.type)));
     }
     // Resolve a single unambiguous imbue before evaluating element-specific damage terms.
     const originalElement=clean(context.element ?? context.skill?.element ?? 'None');
@@ -396,6 +409,14 @@
       const gate=filters(term,context);
       if(gate.state==='unknown'){result.deferred.push({...term,reason:gate.reason});continue;}
       if(gate.state==='no'){result.inactive.push(term);continue;}
+      if(term.kind==='recoveryFactor'){
+        const calc=clean(context.skill?.calcType);
+        const rule=Object.values(catalog.skillRules?.recoveryCalc || {}).find(row=>clean(row.calcType)===calc);
+        if(typeof rule?.doCalcSkillEffect!=='boolean'){result.deferred.push({...term,reason:'Requires native recovery calculation rules for this skill.'});continue;}
+        if(!rule.doCalcSkillEffect){result.inactive.push(term);continue;}
+        modifiers.recoveryFactor=f(modifiers.recoveryFactor+term.value);
+        result.applied.push(term);result.terms.push(term);continue;
+      }
       if(term.kind==='honingSense'){
         const ids=catalog.skillRules?.general?.meikyoIds;
         if(!Array.isArray(ids) || !context.skill){result.deferred.push({...term,reason:'Requires the native Honing Sense skill-ID list and current skill.'});continue;}
@@ -536,8 +557,15 @@
       if(term.kind==='damagePerTarget' || term.kind==='damagePerBuff'){
         if(term.kind==='damagePerTarget' && !['Group','All'].includes(clean(context.skill?.target))){result.inactive.push({...term,reason:'Only when attacking all enemies.'});continue;}
         const count=context[term.kind==='damagePerTarget'?'targetCount':'buffCount'];
-        if(!known(count)){result.deferred.push({...term,reason:`Requires ${term.kind==='damagePerTarget'?'targetCount':'buffCount'}.`});continue;}
-        modifiers.damagePercent+=term.value*Number(count);result.applied.push({...term,value:term.value*Number(count)});result.terms.push(term);continue;
+        if(!Number.isSafeInteger(count) || count<0){result.deferred.push({...term,reason:`Requires a nonnegative integer ${term.kind==='damagePerTarget'?'targetCount':'buffCount'}.`});continue;}
+        const applied={...term,value:term.value*count};
+        modifiers.damagePercent+=applied.value;result.applied.push(applied);result.terms.push(applied);continue;
+      }
+      if(term.kind==='allReductionPercent'){
+        for(const kind of ['physicalReductionPercent','magicReductionPercent']){
+          modifiers[kind]+=term.value;result.terms.push({...term,kind});
+        }
+        result.applied.push(term);continue;
       }
       if(term.kind==='statFlat' || term.kind==='statPercent')add(modifiers[term.kind],term.parameter,term.value);
       else if(term.kind==='resistance'){
@@ -549,7 +577,16 @@
       else if(term.kind!=='utility')modifiers[term.kind]+=term.value;
       result.applied.push(term);result.terms.push(term);
     }
+    for(const term of duplicates){
+      const applied=result.applied.some(record=>record.effectId===term.effectId);
+      const inactive=!applied && result.inactive.find(record=>record.effectId===term.effectId);
+      if(inactive)result.inactive.push({...term,reason:inactive.reason});else{
+        const deferred=!applied && result.deferred.find(record=>record.effectId===term.effectId);
+        result.deferred.push({...term,reason:deferred?.reason || 'Duplicate native effect: identical-effect stacking has not been verified.'});
+      }
+    }
     result.coverage.applied=result.applied.length;result.coverage.deferred=result.deferred.length;result.coverage.unsupported=result.unsupported.length;
+    modifiers.recoveryFactor=Math.max(1,modifiers.recoveryFactor);
     result.complete=result.deferred.length===0 && result.unsupported.length===0 && !result.elementAmbiguous;
     // shortcut: preserve epsilon for verified Mundanity getters; extend after tracing other effect families.
     const nativeCorrection=effectId=>result.terms.filter(term=>term.effectId===effectId)
@@ -569,7 +606,7 @@
         const effect=byEffect.get(Number(bundle.effectId));
         if(!effect)continue;
         const term=decode(effect);
-        if(term.unsupported || !['statFlat','statPercent','damagePercent','physicalReductionPercent','magicReductionPercent'].includes(term.kind))continue;
+        if(term.unsupported || !['statFlat','statPercent','damagePercent','allReductionPercent','physicalReductionPercent','magicReductionPercent'].includes(term.kind))continue;
         const record={skillId:skill.id,name:skill.name,mpCost:Number(skill.cost),effectId:effect.id,kind:term.kind,value:term.value,parameter:term.parameter,tests:term.tests,duration:effect.duration,status:effect.status,rootRelation:skill.relation,rootTarget:skill.target,bundleTarget:bundle.TargetType,addTiming:bundle.activeSkillAddTiming,probability:effect.prob,activationProbability:effect.activationProbability};
         if(clean(bundle.conditionData?.Condition || 'None')!=='None' || clean(effect.condition?.Condition || 'None')!=='None'){
           result.unsupported.push({...record,reason:'Conditional support action requires event context.'});continue;
