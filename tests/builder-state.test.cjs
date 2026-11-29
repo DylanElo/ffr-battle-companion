@@ -112,6 +112,8 @@ test('stopped coverage distinguishes completed assignments from policies scored 
   assert.match(html,/1 of 50 gear and Resonance layouts started/);
   assert.match(html,/0 command sequences checked in finished loadouts/);
   assert.match(html,/current loadout reached 452 command sequences/);
+  const immediate=context.exhaustiveCoverageHtml({completed:false,detail:{checked:'1'}});
+  assert.match(immediate,/current loadout reached 1 command sequence\./);
 });
 
 test('an earlier winning sequence is replayed only for its matching physical loadout', () => {

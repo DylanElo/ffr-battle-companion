@@ -1,7 +1,7 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=6';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=1';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=73';
+import {createOptimizerController} from './optimizer-controller.js?v=74';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation} from './build-details.js?v=14';
 import {shareCard, partyImage} from './share-image.js?v=7';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=8';
@@ -347,7 +347,7 @@ function exhaustiveCoverageHtml(scope) {
     exhaustiveCount(scope.loadoutEvaluations)+' ability loadouts finished'];
   if(scope.actionEvaluations!=null)counts.push(exhaustiveCount(scope.actionEvaluations)+' command sequences checked in finished loadouts');
   const current=!scope.completed && scope.detail?.checked!=null
-    ? ' The current loadout reached '+exhaustiveCount(scope.detail.checked)+' command sequences.' : '';
+    ? ' The current loadout reached '+exhaustiveCount(scope.detail.checked)+(String(scope.detail.checked)==='1'?' command sequence.':' command sequences.') : '';
   const missing=exhaustiveMissing(scope);
   const coverageNote=scope.completed && scope.coverageComplete===false ? ' Coverage gaps are listed below.' : '';
   return `<p class="dim small">${scope.completed?'Exhaustive search completed for the loaded catalog.':'Exhaustive search incomplete.'}${coverageNote} ${counts.join(' · ')}.${current}</p>
@@ -379,7 +379,7 @@ function findUnlocks() {
   if (refusal) { ui.unlocks = {error: refusal}; render(); return; }
   const id = unlockRun, charId = ui.charId, g = goalFor(charId);
   ui.unlocks = {busy: true, progress: 'Checking your owned Resonances…'};
-  const worker = unlockWorker = new Worker(new URL('./optimizer-worker.js?v=70', import.meta.url));
+  const worker = unlockWorker = new Worker(new URL('./optimizer-worker.js?v=71', import.meta.url));
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
     if (e.data.type === 'progress') ui.unlocks.progress = e.data.message;
@@ -409,7 +409,7 @@ function deepSearch() {
   const baselineRoute=exhaustive && !beforeReason?draftCommandRoute(ui.deep?.results?.[ui.deep.pick],before):null;
   const limitMs=exhaustive?0:characterSearchMs(), startedAt=Date.now();
   ui.deep = { busy: true, progress: 'Starting…', exhaustive:exhaustive?{completed:false}:null, startedAt, limitMs, before, beforeReason, enemyId, goals, pinned, request: g, pick: 0 };
-  const worker = deepWorker = new Worker(new URL('./optimizer-worker.js?v=70', import.meta.url));
+  const worker = deepWorker = new Worker(new URL('./optimizer-worker.js?v=71', import.meta.url));
   let checkpoint = null, previewAt = 0, previewPending = false;
   const finish = (result,status='ready',note='') => {
     // A stop may reuse an older checkpoint. Progress counters can have advanced since that build.
@@ -671,7 +671,7 @@ function deepResult() {
     ${!scope && !d.busy && Number.isFinite(d.gearEvaluations) && Number.isFinite(d.totalVisions) ? `<p class="dim small">${n(d.gearEvaluations)} of ${n(characterGearBudget)} main gear evaluations used · starting builds checked for ${n(d.visionsSeeded)} of ${n(d.totalVisions)} Resonance choices · alternate gear checked for ${n(d.visionsCompared)} of ${n(d.totalVisions)}.</p>` : ''}
     ${d.searchReasons?.includes('fixed route during gear comparisons') ? '<p class="dim small">Gear swaps were scored using a fixed command sequence. Other gear and command combinations may score higher.</p>' : ''}
     ${d.searchReasons?.includes('ability search bound') ? '<p class="dim small">The ability search compared a shortlist of legal combinations.</p>' : ''}
-    ${!d.busy && !Number.isFinite(d.gearEvaluations) && d.lastProgress && ['limited','stopped'].includes(d.status) ? `<p class="dim small">Last update · ${h(d.lastProgress)}</p>` : ''}
+    ${!scope && !d.busy && !Number.isFinite(d.gearEvaluations) && d.lastProgress && ['limited','stopped'].includes(d.status) ? `<p class="dim small">Last update · ${h(d.lastProgress)}</p>` : ''}
     ${d.status==='stopped'?'<p class="note">Stopped early. This is the best completed build found before you stopped.</p>':''}
     ${renderResultExplanations({evaluation: ev, scenario: d.scenario, enemyName: against, goals: d.goals, pinned: d.pinned, evidence: d.evidence, exhaustive:scope})}
     ${buildComparison(d, r)}

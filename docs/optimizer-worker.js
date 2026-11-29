@@ -49,10 +49,10 @@ function exhaustiveSingle(request,makeModel,start){
       if(Array.isArray(state[key]))coverage[key]=state[key];
     }
   };
-  function progress(state){
+  function progress(state,immediate=false){
     counts(state);
     const now=performance.now();
-    if(now-lastProgress<250)return;
+    if(!immediate && now-lastProgress<250)return;
     lastProgress=now;
     const parts=[coverage.stage || 'Starting exhaustive search'];
     if(coverage.visionId!=null)parts.push(visionNames.get(coverage.visionId) || 'No Resonance');
@@ -62,7 +62,8 @@ function exhaustiveSingle(request,makeModel,start){
       formatCount(coverage.actionEvaluations)+' command sequences checked in finished loadouts');
     if(coverage.detail?.checked!=null){
       const detail=coverage.detail;
-      parts.push(formatCount(detail.checked)+(detail.total==null?'':' of '+formatCount(detail.total))+' command sequences checked in current loadout');
+      const noun=String(detail.total ?? detail.checked)==='1'?'command sequence':'command sequences';
+      parts.push(formatCount(detail.checked)+(detail.total==null?'':' of '+formatCount(detail.total))+' '+noun+' checked in current loadout');
     }
     self.postMessage({id,type:'progress',message:parts.join(' · '),exhaustive:{...coverage}});
   }
@@ -81,6 +82,7 @@ function exhaustiveSingle(request,makeModel,start){
     if(state)counts(state);
     if(!eligibleResult(candidate))return;
     if(best && CompanionSearch.compareCandidates(candidate,best)>=0)return;
+    if(!best && state)progress(state,true);
     best=member(candidate);
     self.postMessage({id,type:'checkpoint',result:payload([best],{...coverage},true)});
   }
