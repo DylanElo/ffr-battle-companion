@@ -199,7 +199,8 @@ test('single worker refines leading gear with a finite evaluation count regardle
       assert.deepEqual([...options.locks.accessoryIds],[30,31]);assert.deepEqual([...options.locks.skillIds],[88]);
       callbacks.evaluate({characterId:1,visionId:100,equipment,jointAbilityBudget:4});
       assert.equal(evaluated.at(-1).refineEvaluation,first.evaluation);
-      assert.equal(evaluated.at(-1).jointAbilityBudget,undefined,'Final refinement restores the full model allowance after a four-trial seed');
+      assert.equal(evaluated.at(-1).jointAbilityBudget,32,'Final refinement gets a larger finite allowance than the four-trial seed');
+      assert.equal(evaluated.at(-1).quickSearch,true);
       now+=1e12;callbacks.candidate(refined);return [refined];
     },finalizeBuilds:(c,s,rows,stock,callbacks)=>{assert.equal(callbacks.options.deadline,undefined);return rows;}}};
   vm.runInNewContext(source,context);
@@ -207,4 +208,52 @@ test('single worker refines leading gear with a finite evaluation count regardle
     characterId:1,enemyId:1,available:[],options:{timeMs:0,partyTimeMs:1,deadline:0,evaluationTimeMs:1,seedEvaluationTimeMs:1,locks:{skillIds:[88]}}}});
   assert.equal(calls.length,2);
   assert.equal(messages.find(m=>m.type==='result').result.results[0].score,12);
+});
+
+test('a weaker finalist completion retains the best legal checkpoint and the other Vision alternative',async()=>{
+  const first={characterId:1,visionId:11,equipment:{weaponId:1,accessoryIds:[]},score:15,
+    key:'first',evaluation:{valid:true,score:15,skillId:20,equippedSkillIds:[]}};
+  const second={...first,key:'second',visionId:12,score:10,evaluation:{...first.evaluation,score:10}};
+  const messages=[];
+  const context={performance,importScripts(){},fetch:async()=>({ok:true,json:async()=>({})}),self:{postMessage:m=>messages.push(m)},
+    CompanionBattle:{createModel:()=>({evaluate:()=>({valid:true}),explainAbilities:()=>[]})},
+    CompanionSearch:{compareCandidates:require('../docs/search.js').compareCandidates,buildCandidates:(c,s,id,callbacks,opts)=>{
+      if(opts.maxEvaluations===1)return [];
+      callbacks.candidate(first);return [first,second];
+    },finalizeBuilds:(_c,_s,[m])=>[{...m,score:5,evaluation:{...m.evaluation,score:5}}]}};
+  vm.runInNewContext(source,context);
+  await context.self.onmessage({data:{id:1,mode:'single',catalog:{enemies:[{id:1}],visions:[{id:11},{id:12}]},
+    snapshot:{characters:[],resonances:[{id:11},{id:12}]},characterId:1,enemyId:1,available:[],options:{}}});
+  const result=messages.find(m=>m.type==='result').result;
+  assert.deepEqual(Array.from(result.results,m=>[m.visionId,m.score]),[[11,15],[12,10]]);
+});
+
+test('single search reports completed gear and per-Vision work and returns a legal result inside the time allowance',async()=>{
+  const Search=require('../docs/search.js'),messages=[],calls=[];
+  const equipment={weaponId:-1,armorId:-1,accessoryIds:[31,31],visionId:10};
+  const visions=[{id:10,name:'One'},{id:11,name:'Two'},{id:12,name:'Three'}];
+  const items=Array.from({length:16},(_,i)=>({id:31+i,type:'Accessory',stats:{PhysicalAttack:i},passiveIds:[]}));
+  const catalog={characters:[{id:1,sex:'Male',weaponType:'Sword',armorTypes:[]}],equipment:items,visions,enemies:[{id:1}]};
+  const snapshot={characters:[{id:1,usable:true,joinStatus:'Join',equipment}],resonances:visions,inventory:items.map(item=>({id:item.id,quantity:2}))};
+  let now=0;
+  const model={evaluate(args){
+    calls.push(args);now+=args.fixedRoute?12:35;
+    args.onSearchProgress?.({stage:'actions',checked:1,total:1});
+    const score=1+args.equipment.accessoryIds.reduce((sum,id)=>sum+Math.max(id-31,0),0);
+    return {valid:true,score,skillId:50,equippedSkillIds:[],turn:{steps:[],leaves:[]}};
+  },explainAbilities:()=>[]};
+  const context={performance:{now:()=>now},importScripts(){},fetch:async()=>({ok:true,json:async()=>({})}),
+    self:{postMessage:m=>messages.push(m)},CompanionBattle:{createModel:()=>model},CompanionSearch:Search};
+  vm.runInNewContext(source,context);
+  await context.self.onmessage({data:{id:1,mode:'single',catalog,snapshot,characterId:1,enemyId:1,
+    available:[...Search.inventory(snapshot)],options:{goals:['damage'],visionIds:visions.map(v=>v.id),maxEvaluations:5000,perLoadoutBudget:250,characterSearchMs:1600}}});
+  const result=messages.find(m=>m.type==='result').result;
+  assert.equal(result.visionsSeeded,3);assert.equal(result.visionsCompared,3);
+  assert.equal(result.totalVisions,3);assert.equal(result.timeLimited,true);
+  assert.ok(result.results[0].score>1);
+  assert.ok(result.results[0].evaluation.searchTruncated);
+  assert.ok(calls.some(a=>a.fixedRoute && Array.isArray(a.equippedSkillIds)));
+  assert.ok(calls.filter(a=>a.refineEvaluation).every(a=>a.quickSearch && a.jointAbilityBudget<=32));
+  assert.ok(messages.some(m=>m.type==='progress' && /gear evaluations completed/.test(m.message)));
+  assert.ok(now<1600);
 });

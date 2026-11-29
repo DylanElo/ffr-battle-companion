@@ -51,6 +51,25 @@ test('the original Spellblade remains valid when its generated clone fails fresh
   assert.ok(result.fightDamage>0,'the original completed damage is retained');
 });
 
+test('a gear replay recalculates repeat sources and MP, and cannot use a removed selector or lose a pinned slot',()=>{
+  const accessoryId=9876,ids=[420010,400710];
+  const f=fixture({skills:ids,passives:[],configure:catalog=>{
+    const item=native.equipment.find(item=>item.type==='Accessory');
+    catalog.equipment=[{...item,id:accessoryId,stats:{},passiveIds:[1414]}];
+  }});
+  const plain=f.fixed(ids),equipment={...f.input.equipment,accessoryIds:[accessoryId]};
+  const replay=f.model.evaluate({...f.input,equipment,equippedSkillIds:ids,fixedRoute:plain});
+  const independent=f.model.evaluate({...f.input,equipment,equippedSkillIds:ids});
+  assert.equal(replay.valid,true);assert.equal(plain.actionCount,2);assert.equal(replay.actionCount,4);
+  assert.equal(replay.remainingMp,180);assert.equal(replay.fightDamage,independent.fightDamage);
+  const returned=f.model.evaluate({...f.input,equippedSkillIds:ids,fixedRoute:replay});
+  assert.equal(returned.fightDamage,plain.fightDamage);assert.equal(returned.remainingMp,190);
+  assert.equal(f.model.evaluate({...f.input,equippedSkillIds:[420010],fixedRoute:plain}).valid,false);
+  assert.equal(f.model.evaluate({...f.input,equippedSkillIds:ids,lockedSkillIds:[1414],fixedRoute:plain}).valid,false);
+  const explanations=f.model.explainAbilities({...f.input,evaluation:plain},{quickSearch:true});
+  assert.equal(explanations.find(row=>row.id===400710).without.valid,false);
+});
+
 test('Spellblade Wielder alone is not mistaken for the native repeat source',()=>{
   const {fixed}=fixture({passives:[1415]});
   const result=fixed([420010,1415]);

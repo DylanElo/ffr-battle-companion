@@ -16,7 +16,7 @@
 
 Search abilities by name or description, filter by type, or show only those you can equip now. Equipped abilities and the AP/slot meter stay visible.
 
-After Build, open its details to compare with your exact pre-Build draft under the same fight conditions. **Restore pre-Build draft** brings back its gear, abilities and pins; **Try selected result** reapplies the recommendation.
+Character **Build** runs for up to 30 seconds by default. **Search time** also offers two minutes or the full evaluation budget. You can see the current Resonance, the number of gear evaluations and the best completed build while it runs. **Stop and keep best** uses that build immediately. Open its details to compare it with your pre-Build draft. **Restore pre-Build draft** brings back its gear, abilities and pins. **Try selected result** reapplies the recommendation.
 
 When loading a newer save, use **Continue plans from another save** to select your previous workspace. Valid plans, pins and goals carry forward after checking current ownership, learned abilities and shared gear. Existing plans and unsaved edits are preserved; rejected plans remain in the original workspace with their conflicts listed.
 

@@ -47,7 +47,7 @@
   }
   function stopped(state) {
     const {options} = state;
-    const reason = state.evaluations>=options.maxEvaluations?'evaluation budget':'';
+    const reason = state.evaluations>=options.maxEvaluations?'evaluation budget':state.expired?.()?'time budget':'';
     if (reason) { state.truncated=true;state.reasons.add(reason);return true; }
     return false;
   }
@@ -63,6 +63,7 @@
       ...(baseline?{jointAbilityBudget:4}:{}),
       ...(state.options.locks?.skillIds?.length?{lockedSkillIds:state.options.locks.skillIds}:{})};
     const evaluation=abilitySeed?callbacks.evaluateGear(args,abilitySeed):callbacks.evaluate(args);
+    callbacks.evaluationDone?.(state.evaluations,visionId);
     if (!evaluation || evaluation.valid===false || !Number.isFinite(Number(evaluation.score))) {
       state.cache.set(cacheKey,null);return null;
     }
@@ -139,6 +140,7 @@
     options=defaults(options);
     if (typeof callbacks.evaluate!=='function') throw new Error('A native-mechanics evaluator is required.');
     const state=stateArg || stateFor(options),available=availableArg || inventory(snapshot);
+    if(callbacks.searchExpired)state.expired=callbacks.searchExpired;
     const native=catalog.characters.find(c=>c.id===Number(characterId));
     const saved=snapshot.characters.find(c=>c.id===Number(characterId));
     if (!native || !saved || !C.joined(saved)) return [];
@@ -176,9 +178,11 @@
     if (positive(locks.visionId) && !owned.has(Number(locks.visionId))) return [];
     const pool=[...(positive(locks.visionId)?[Number(locks.visionId)]:options.visionIds || [-1,...catalog.visions.filter(v=>owned.has(v.id)).map(v=>v.id)])]
       .sort((a,b)=>(b===saved.equipment.visionId)-(a===saved.equipment.visionId));
-    const seeds=new Map(pool.map((id,index)=>{
+    const seeds=new Map();
+    for(const [index,id] of pool.entries()){
+      if(stopped(state))break;
       callbacks.visionProgress?.('Checking starting gear',id,index+1,pool.length,state.evaluations);
-      if(!options.jointOptimization)return [id,evaluateOne(state,callbacks,saved.id,id,{...base,visionId:id},true)];
+      if(!options.jointOptimization){seeds.set(id,evaluateOne(state,callbacks,saved.id,id,{...base,visionId:id},true));continue;}
       const complete={...base,accessoryIds:base.accessoryIds.slice(),visionId:id},remaining=new Map(available);
       for(const usedId of C.equipmentIds(complete))remaining.set(usedId,(remaining.get(usedId)||0)-1);
       const priority=equipmentOrdering(catalog,native,id,options);
@@ -194,17 +198,20 @@
       }
       // Publish scored gear before the expensive walk; never append unscored filler.
       const seed=evaluateOne(state,callbacks,saved.id,id,complete,true) || evaluateOne(state,callbacks,saved.id,id,{...base,visionId:id},true);
-      return [id,seed];
-    }));
+      seeds.set(id,seed);
+    }
     const visions=[...seeds.keys()].sort((a,b)=>(b===saved.equipment.visionId)-(a===saved.equipment.visionId) || (seeds.get(b)?.score ?? -Infinity)-(seeds.get(a)?.score ?? -Infinity));
     const all=new Map([...seeds.values()].filter(Boolean).map(c=>[c.key,c]));
+    let leadingGear=null;
     for (const [visionIndex,visionId] of visions.entries()) {
+      if(stopped(state))break;
       callbacks.visionProgress?.('Comparing gear and abilities',visionId,visionIndex+1,visions.length,state.evaluations);
       // Every owned option gets a share beyond its initial seed. Unused
       // work from a small or invalid pool remains available to the following Visions.
-      const allowance=options.jointOptimization || stateArg && options.partySize>1
+      let allowance=options.jointOptimization || stateArg && options.partySize>1
         ? Math.min(options.perLoadoutBudget,Math.ceil((options.maxEvaluations-state.evaluations)/(visions.length-visionIndex)))
         : options.perLoadoutBudget;
+      if(callbacks.gearBudget)allowance=callbacks.gearBudget(allowance,visions.length-visionIndex,visionIndex,visions.length);
       const local=new Map();
       // Retain the completed seed when the evaluation count is exhausted.
       if(seeds.get(visionId))local.set(keyOf(seeds.get(visionId).equipment),seeds.get(visionId));
@@ -212,24 +219,29 @@
       let best=seeds.get(visionId);
       // Hold the legal ability loadout fixed for cheap comparisons across actual gear.
       // Reopen the joint ability search on the leading gear before it enters the party pool.
-      const abilitySeed=callbacks.evaluateGear && options.jointOptimization && options.partySize>1 &&
-        allowance>2 && Array.isArray(best?.evaluation.equippedSkillIds)?best.evaluation:null;
-      const perLoadoutBudget=allowance-(abilitySeed?1:0);
+      const abilitySeed=callbacks.evaluateGear && options.jointOptimization && Array.isArray(best?.evaluation.equippedSkillIds) &&
+        (options.partySize===1 || allowance>2)?best.evaluation:null;
+      const recheckGear=abilitySeed && options.partySize>1;
+      const perLoadoutBudget=allowance-(recheckGear?1:0);
       const consider=(weaponId,armorId,accessoryIds)=>{
         if ((positive(locks.weaponId) && weaponId!==weaponIds[0]) || (positive(locks.armorId) && armorId!==armorIds[0]) || !holdsLocks(accessoryIds)) return true;
         const equip={weaponId,armorId,accessoryIds,visionId},key=keyOf(equip);
         if (local.has(key)) return true;
-        if (attempts>=perLoadoutBudget || stopped(state)) return false;
+        if (attempts>=perLoadoutBudget || stopped(state) || callbacks.visionExpired?.()) return false;
         if (!fits(equip,available)) return true;
         attempts++;
         let candidate=evaluateOne(state,callbacks,saved.id,visionId,equip,false,abilitySeed);
-        if(!candidate && abilitySeed && !stopped(state))candidate=evaluateOne(state,callbacks,saved.id,visionId,equip);
+        if(!candidate && recheckGear && !stopped(state))candidate=evaluateOne(state,callbacks,saved.id,visionId,equip);
         local.set(key,candidate);
         if (candidate && (!best || compareCandidates(candidate,best)<0)) best=candidate;
         return true;
       };
       // Seed the saved loadout before pruning so a search budget never hides its comparison.
       if(options.jointOptimization && best)consider(best.equipment.weaponId,best.equipment.armorId,best.equipment.accessoryIds);
+      if(abilitySeed && options.partySize===1 && leadingGear){
+        const g=leadingGear.equipment;
+        consider(g.weaponId,g.armorId,g.accessoryIds);
+      }
       consider(base.weaponId,base.armorId,base.accessoryIds);
       consider(emptyGear.weaponId,emptyGear.armorId,emptyGear.accessoryIds);
       const priority=equipmentOrdering(catalog,native,visionId,options),priorityOf=id=>priority(equipment.get(id));
@@ -254,7 +266,7 @@
           locked.set(id,locked.get(id)-1);return -1;
         }).filter(i=>i>=0);
         let rankedIds=order(accessoryCandidates);
-        if(options.partySize>1){
+        if(options.partySize>1 || perLoadoutBudget<100){
           // A party usually has only a few trials per slot. Give both raw stats and
           // distinct passive effects a chance to become the anchor for the second slot.
           const passives=rankedIds.filter(id=>equipment.get(id).passiveIds?.length);
@@ -263,7 +275,7 @@
         const swapLimit=Math.floor(perLoadoutBudget*.85);
         for(const [position,index] of free.entries()){
           const anchor=best.equipment,probes=[];
-          const slotLimit=options.partySize>1?attempts+Math.ceil((swapLimit-attempts)/(free.length-position)):swapLimit;
+          const slotLimit=options.partySize>1 || perLoadoutBudget<100?attempts+Math.ceil((swapLimit-attempts)/(free.length-position)):swapLimit;
           for(const id of rankedIds){
             if(attempts>=slotLimit)break;
             const ids=anchor.accessoryIds.slice();ids[index]=id;
@@ -283,7 +295,7 @@
       jointAccessories.push(-1);
       let interrupted=false;
       const stop=()=>{
-        if(attempts>=perLoadoutBudget || stopped(state)){interrupted=true;return true;}
+        if(attempts>=perLoadoutBudget || stopped(state) || callbacks.visionExpired?.()){interrupted=true;return true;}
         return false;
       };
       traverse:for(const weapon of order(weaponIds,start.weaponId))for(const armor of order(armorIds,start.armorId)){
@@ -293,13 +305,26 @@
         if(interrupted)break traverse;
       }
       if(interrupted){state.truncated=true;state.reasons.add('loadout budget');}
-      if(abilitySeed && attempts){
+      if(abilitySeed && attempts && options.partySize===1){
+        state.truncated=true;state.reasons.add('fixed route during gear comparisons');
+      }
+      callbacks.visionDone?.(interrupted);
+      if(recheckGear && attempts){
         state.truncated=true;state.reasons.add('ability loadout during gear comparisons');
         const joint=evaluateOne(state,callbacks,saved.id,visionId,best.equipment);
         if(joint && compareCandidates(joint,best)<0)local.set(keyOf(joint.equipment),joint);
       }
       const ranked=[...local.values()].filter(Boolean).sort(compareCandidates);
       const keep=new Map(ranked.slice(0,options.candidatesPerVision).map(c=>[c.key,c]));
+      if(abilitySeed && options.partySize===1 && ranked.length){
+        // A changed armor or weapon can alter the best paid abilities. Retain the strongest
+        // build with each saved piece for the joint finalist pass.
+        for(const slot of ['armorId','weaponId']){
+          const original=ranked.find(c=>c.equipment[slot]===base[slot]);
+          if(original)keep.set(original.key,original);
+        }
+        if(!leadingGear || compareCandidates(ranked[0],leadingGear)<0)leadingGear=ranked[0];
+      }
       // Keep stock alternatives: giving a scarce best item to one member can change the best team.
       const contested=new Set(ranked.slice(0,options.candidatesPerVision).flatMap(c=>C.equipmentIds(c.equipment)));
       for(const id of contested) {
@@ -388,6 +413,7 @@
     const unmodeled=(evaluation,item)=>[...(evaluation.passiveAnalysis?.unsupported || []),...(evaluation.passiveAnalysis?.deferred || [])]
       .filter(effect=>(item?.passiveIds || []).includes(effect.passiveId));
     const fillState=state || stateFor(defaults(callbacks.options || {}));
+    if(callbacks.searchExpired)fillState.expired=callbacks.searchExpired;
     const slotsOf=equipment=>[['weapon',0,e=>e.weaponId,(e,id)=>({...e,weaponId:id})],['armor',0,e=>e.armorId,(e,id)=>({...e,armorId:id})],
       ...equipment.accessoryIds.map((_,i)=>['accessory',i,e=>e.accessoryIds[i],(e,id)=>({...e,accessoryIds:e.accessoryIds.map((x,j)=>j===i?id:x)})])];
     const out=members.slice();

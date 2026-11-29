@@ -384,6 +384,7 @@
       const context={skill,element:clean(skill.element),hpPercent:100,mpPercent:scenario.mpPercent,lbPercent:0,
         broken:scenario.broken,extraPhase:false,critical:scenario.critical,analyzed:false,notTargeted:false,statusIds:[],targetStatusIds:[],
         accuracyModeled:isAttack(skill),targetCount:scenario.enemyCount,buffCount:0,currentSkillIds:[skill.id],skillHistory:[],...extra};
+      context.weakness ??= resolvedResistance(skill,context.element)==='Weakness';
       if(isGambleSkill(skill))context.activeEffectIds=unique([...(context.activeEffectIds || []),13201]);
       let result=P.analyze(catalog,ids,context);
       const resistance=resolvedResistance(skill,result.modifiers.element || clean(skill.element)),weakness=resistance==='Weakness';
@@ -533,7 +534,7 @@
       return result;
     }
     // locked: pinned learned ids (see evaluate); always equipped. Empty means the unpinned search, unchanged.
-    function passivePackage(prepared,visionId,skill,equipment,freeIds,turn={reservedIds:[],context:{}},locked=[],shouldStop=()=>false){
+    function passivePackage(prepared,visionId,skill,equipment,freeIds,turn={reservedIds:[],context:{}},locked=[],shouldStop=()=>false,quick=false){
       if(prepared.fixed){
         const masterIds=prepared.equippedIds.filter(id=>indexes.masterSkills.has(id));
         const ids=prepared.equippedIds.filter(id=>indexes.passives.has(id));
@@ -553,7 +554,14 @@
         turn=commandTurn(turn,prepared,equipment,{equippedIds:locked,freeActiveIds:[...prepared.free]},skill.id);
       }
       const effectiveElement=analysis(freeIds,skill,{normalAttackSkillId:NORMAL_ATTACK_IDS[prepared.saved.id],passiveIdOccurrences:freeOccurrences}).modifiers.element;
-      const leafContexts=(turn.scoringLeaves || turn.leaves)?.map(leaf=>({skillId:leaf.skillId,context:leaf.context})) || [{skillId:skill.id,context:turn.context}];
+      const commandHistory=new Set(),paths=[];
+      for(const step of turn.steps || []){
+        if(step.nativeRepeat)continue;
+        commandHistory.add(step.skillId);
+        if(step.kind!=='wrapper')paths.push([...commandHistory]);
+      }
+      const leafContexts=(turn.scoringLeaves || turn.leaves)?.filter(leaf=>!leaf.nativeRepeat).map((leaf,i)=>({skillId:leaf.skillId,
+        context:paths[i] && !turn.scoringLeaves?{...leaf.context,currentSkillIds:paths[i]}:leaf.context})) || [{skillId:skill.id,context:turn.context}];
       const contextCounts=new Map();
       for(const leaf of leafContexts){const key=JSON.stringify(leaf),entry=contextCounts.get(key);if(entry)entry.count++;else contextCounts.set(key,{...leaf,count:1});}
       const gcd=(a,b)=>b?gcd(b,a%b):a;
@@ -563,7 +571,7 @@
         (scoreRepeats?`:repeatMp=${turn.mp}:${leafContexts.length}`:'');
       const baselineKey=freeOccurrences.slice().sort((a,b)=>a-b).join(',');
       const gearKey=options.jointOptimization?JSON.stringify([equipment.weaponId,equipment.armorId,equipment.accessoryIds]):'';
-      const key=`${prepared.saved.id}:${visionId}:${prepared.current}:${skill.id}:${effectiveElement}:${totalBudget}:${totalSlots}:${goalKey}:${turn.reservedIds.join(',')}:${contextKey}:free=${baselineKey}:gear=${gearKey}${locked.length?`:pins=${locked.join(',')}`:''}`;
+      const key=`${quick}:${prepared.saved.id}:${visionId}:${prepared.current}:${skill.id}:${effectiveElement}:${totalBudget}:${totalSlots}:${goalKey}:${turn.reservedIds.join(',')}:${contextKey}:free=${baselineKey}:gear=${gearKey}${locked.length?`:pins=${locked.join(',')}`:''}`;
       if(packageCache.has(key))return packageCache.get(key);
       const reference=options.jointOptimization?equipment:prepared.saved.equipment;
       const baseIds=unique(freeIds),baseAnalysis=analysis(baseIds,skill,{...turn.context,passiveIdOccurrences:freeOccurrences});
@@ -623,7 +631,12 @@
           ['PhysicalDefense','MagicalDefense'].reduce((sum,key)=>sum+Math.max(0,
             (candidateAnalysis.modifiers.dominantDefence?defenseSum(final.stats,candidateAnalysis.modifiers)/2:number(final.stats[key]))-
             (baseAnalysis.modifiers.dominantDefence?defenseSum(baseFinal.stats,baseAnalysis.modifiers)/2:number(baseFinal.stats[key])))*2,0)});
-        return Number.isFinite(value)?value+(requirements.survive?avoided/enemyHp:0):0;
+        if(!Number.isFinite(value))return 0;
+        const hp=number(final.stats.MaxHitPoint),baseHp=number(baseFinal.stats.MaxHitPoint);
+        const hpProgress=requirements.minHp?Math.max(0,Math.min(requirements.minHp,hp)-Math.min(requirements.minHp,baseHp))/requirements.minHp:0;
+        const survivalProgress=requirements.survive?(avoided+Math.max(0,hp-baseHp))/Math.max(1,baseHp):0;
+        const matchedElement=requirements.element && candidateAnalysis.modifiers.element===requirements.element && effectiveElement!==requirements.element;
+        return value+hpProgress+survivalProgress+Number(!!matchedElement);
       }
       const masters=(prepared.learn.masterSkillIds || []).map(id=>indexes.masterSkills.get(id)).filter(m=>m && m.grants && ((m.grants.passiveIds || []).length || (m.grants.activeIds || []).length));
       const source=id=>indexes.passives.get(id) || indexes.masterSkills.get(id);
@@ -631,10 +644,39 @@
       const expandedOccurrences=ids=>S.passiveIdOccurrences(catalog,[],null,ids);
       const freeSkills=ids=>new Set([...prepared.free,...ids.flatMap(id=>indexes.masterSkills.get(id)?.grants?.activeIds || [])]);
       const requiredIds=unique([skill.id,...turn.reservedIds]);
-      const forced=[null,...masters.filter(m=>(m.grants.activeIds || []).some(id=>requiredIds.includes(id)))];
+      const grantors=masters.filter(m=>(m.grants.activeIds || []).some(id=>requiredIds.includes(id)));
+      // The seed tries inexpensive Spirits that supply otherwise unavailable required commands first.
+      if(quick)grantors.sort((a,b)=>requiredIds.filter(id=>!prepared.free.has(id) && b.grants.activeIds.includes(id)).length-
+        requiredIds.filter(id=>!prepared.free.has(id) && a.grants.activeIds.includes(id)).length || a.equipCost-b.equipCost);
+      const forced=[null,...(quick?grantors.slice(0,2):grantors)];
       // Pins already reserved by the turn (or the attack itself) are charged there, not twice.
       const pins=locked.filter(id=>id!==skill.id && !turn.reservedIds.includes(id));
       const pinPackage=pins.filter(id=>source(id)),pinActives=pins.filter(id=>!source(id));
+      let sourceIds=unique([...prepared.learned,...masters.map(m=>m.id)]);
+      if(quick && sourceIds.length>24){
+        // Order a bounded seed using each source's native, condition-checked modifiers. The full
+        // damage/stat evaluator and AP knapsack still compare every shortlisted source below.
+        const leafContext=leafContexts.find(leaf=>leaf.skillId===skill.id)?.context || turn.context;
+        const magic=clean(skill.calcType)==='Magic',primary=magic?(clean(skill.element)==='Light'?'Divine':'Intelligence'):'Attack';
+        const relevant=[primary,magic?'MagicalAttack':'PhysicalAttack'];
+        const ranks=sourceIds.map(id=>{
+          const passiveIds=expanded([id]),m=analysis(passiveIds,skill,{...leafContext,level:baseFinal.level,element:effectiveElement,
+            normalAttackSkillId:NORMAL_ATTACK_IDS[prepared.saved.id],lbCapacity:prepared.limitMax}).modifiers;
+          const statGain=key=>number(m.statPercent[key])+number(m.statFlat[key])*100/Math.max(1,number(baseFinal.stats[key]));
+          let score=relevant.reduce((sum,key)=>sum+statGain(key),0)+m.damagePercent+m.elementDamagePercent+m.coefficientScalePercent+
+            100*m.coefficientAdd/Math.max(1,skill.mag)+m.coefficientPerLevel*baseFinal.level*100+
+            Math.max(0,m.skillHistoryMultiplier-1)*100+m.critRatePercent/2+m.critDamagePercent/4+
+            (m.damageCapRaised?50:0)+(m.dominantPower?30:0)+m.automaticRepeats.reduce((sum,r)=>sum+r.chance,0);
+          if(m.element!==effectiveElement && resolvedResistance(skill,m.element)==='Weakness')score+=50;
+          if(requirements.element && m.element===requirements.element && effectiveElement!==requirements.element)score+=100;
+          if(goals.has('stagger'))score+=m.breakPercent+m.elementBreakPercent+m.baseBreakScalePercent+m.baseBreakAdd;
+          if(goals.has('durability') || requirements.survive || requirements.minHp)score+=statGain('HitPoint')+statGain('Defence')+statGain('Mind')+
+            m.physicalReductionPercent+m.magicReductionPercent+m.physicalEvasionPercent+m.magicEvasionPercent;
+          if(goals.has('healing'))score+=statGain('Divine');
+          return {id,score,cost:number(source(id)?.equipCost)};
+        }).sort((a,b)=>b.score-a.score || a.cost-b.cost);
+        sourceIds=unique([...ranks.slice(0,20).map(row=>row.id),...(prepared.saved.equippedSkillIds || []).filter(id=>source(id))]);
+      }
       let result=null,bestValue=-Infinity,packageTruncated=false;
       const stopPackage=()=>{if(shouldStop()){packageTruncated=true;return true;}return false;};
       for(const fixed of forced){
@@ -647,7 +689,7 @@
         const budget=number(stats0.skillBudget)-equipCostOf(reservedIds)-activeCost-fixedCost,slots=number(stats0.maxSkillSlots,8)-reservedIds.length-activeSlots-fixedIds.length-pinnedActives.length;
         if(budget<0 || slots<0)continue;
         const fixedValue=valueOf(fixedPassives,expandedOccurrences(fixedIds)),entries=[];
-        for(const id of unique([...prepared.learned,...masters.map(m=>m.id)])){
+        for(const id of sourceIds){
           if(stopPackage())break;
           if(fixedIds.includes(id) || fixedPassives.includes(id) || baseIds.includes(id) || turn.reservedIds.includes(id))continue;
           const item=source(id);if(!item)continue;
@@ -657,7 +699,12 @@
         const selected=unique([...fixedIds,...knapsack(entries,budget,slots,stopPackage)]);
         const masterIds=selected.filter(id=>indexes.masterSkills.has(id));
         const covered=new Set(expanded(masterIds));
-        const ids=selected.filter(id=>indexes.passives.has(id) && (!covered.has(id) || pinPackage.includes(id)));
+        const ids=selected.filter(id=>{
+          if(!indexes.passives.has(id))return false;
+          if(!covered.has(id) || pinPackage.includes(id))return true;
+          const without=selected.filter(other=>other!==id);
+          return valueOf(expanded(selected),expandedOccurrences(selected))>valueOf(expanded(without),expandedOccurrences(without));
+        });
         const equippedIds=unique([...masterIds,...ids]);
         const allPassiveIds=expanded(equippedIds);
         const finalFree=freeSkills(masterIds),finalActiveFree=finalFree.has(skill.id);
@@ -1457,7 +1504,7 @@
       return plans;
     }
     // Native recipes preserve independent child choices; mixed search uses a bounded shortlist.
-    function turnsFor(prepared,skill,otherSkill=null){
+    function turnsFor(prepared,skill,otherSkill=null,quick=false){
       const DOUBLE_ACTION=400710;
       const eligible=(action,parents)=>!catalog.skillRules || P.skillEligibility(action,{...prepared.stateContext,
         hierarchySkills:parents,selectorId:parents.at(-1)},catalog.skillRules).eligible;
@@ -1497,7 +1544,8 @@
         for(const id of [DUALCAST,DOUBLE_ACTION])if(pair(id,skill,otherSkill,[]))recipes.push(wrap(id,[attack(skill),attack(otherSkill)]));
       }
       if(has(ARMS_AKIMBO,[])){
-        for(const left of branches(skill,[ARMS_AKIMBO]))for(const right of branches(otherSkill || skill,[ARMS_AKIMBO]))recipes.push(wrap(ARMS_AKIMBO,[left,right]));
+        const lefts=branches(skill,[ARMS_AKIMBO]),rights=otherSkill?branches(otherSkill,[ARMS_AKIMBO]):lefts;
+        for(const left of lefts)for(const right of quick && !otherSkill?[left]:rights)recipes.push(wrap(ARMS_AKIMBO,[left,right]));
       }
       // The selector spends from a maximum of ten; do not queue siblings that require unavailable luck.
       return recipes.filter(recipe=>goodLuckRequired(recipe.leaves)<=10).map(recipe=>{
@@ -1532,11 +1580,10 @@
         return Number(bundles.some(bundle=>clean(bundle.conditionData?.Condition || 'None')!=='None' ||
           /Element|Higher|Buff|Status|AddSkill|OverClock/.test(clean(indexes.effects.get(Number(bundle.effectId))?.type))));
       };
-      pool.sort((a,b)=>Number(seedIds.includes(b))-Number(seedIds.includes(a)) || Number(conditional(b))-Number(conditional(a)) || a-b);
       const seen=new Set();
       const limit=state.limit;
       function* emit(chosen){
-        if(state.visited>=4096 || state.evaluated>=limit){state.truncated=true;return;}
+        if(state.visited>=(state.visitLimit ?? 4096) || state.evaluated>=limit || state.shouldStop?.()){state.truncated=true;return;}
         const physical=unique([...required,...chosen]).sort((a,b)=>a-b),key=physical.join(',');
         if(seen.has(key))return;
         seen.add(key);state.visited++;
@@ -1557,6 +1604,8 @@
       }
       yield* emit(seedIds);
       if(!state.refine)return;
+      const sourcePriority=new Map(pool.map(id=>[id,conditional(id)]));
+      pool.sort((a,b)=>Number(seedIds.includes(b))-Number(seedIds.includes(a)) || sourcePriority.get(b)-sourcePriority.get(a) || a-b);
       yield* emit([]);
       const removals=new Map(),initial=state.incumbentIds || seedIds;
       for(const id of initial){
@@ -1623,35 +1672,43 @@
       }
       yield* walk(0,[]);
     }
-    function evaluate({characterId,visionId,equipment,current=false,equippedSkillIds,lockedSkillIds,refineEvaluation,supportRoles,fixedActionId,jointAbilityBudget=options.jointAbilityBudget}){
+    function evaluate({characterId,visionId,equipment,current=false,equippedSkillIds,lockedSkillIds,refineEvaluation,fixedRoute,quickSearch=false,onSearchProgress,shouldStop=()=>false,supportRoles,fixedActionId,jointAbilityBudget=options.jointAbilityBudget}){
       const actionId=Number(options.actionId || fixedActionId || 0);
       if(requestError)return {valid:false,score:-Infinity,reason:requestError};
       if(Number(visionId)>0 && !indexes.visions.has(Number(visionId)))return {valid:false,score:-Infinity,reason:`Resonance #${visionId} is missing from the active catalog.`};
       if(actionId && !indexes.skills.has(actionId))return {valid:false,score:-Infinity,reason:`Requested action ${actionId} is unknown.`};
-      const prepared=prep(characterId,visionId,current,equippedSkillIds);
+      const prepared=prep(characterId,visionId,current,equippedSkillIds ?? fixedRoute?.equippedSkillIds);
       if(!prepared.saved || !C.joined(prepared.saved))return {valid:false,score:-Infinity};
-      if(actionId && !prepared.active.some(skill=>skill.id===actionId))return {valid:false,score:-Infinity,
+      const reusingStandby=!options.actionId && fixedRoute?.turn?.roleStandby && fixedRoute.skillId===actionId;
+      if(actionId && !reusingStandby && !prepared.active.some(skill=>skill.id===actionId))return {valid:false,score:-Infinity,
         reason:`Requested action ${indexes.skills.get(actionId).name || actionId} is not an available, supported ordinary offensive action in this loadout.`};
       const allowed=new Set([...prepared.learn.learnedActiveIds,...prepared.learn.learnedPassiveIds,...prepared.learn.masterSkillIds,...prepared.free]);
       if(prepared.fixed){
         if(prepared.equippedIds.some(id=>!allowed.has(id)))return {valid:false,score:-Infinity,reason:'The fixed ability loadout contains an unknown or unlearned ability.'};
+        if(unique(lockedSkillIds || []).some(id=>!prepared.equippedIds.includes(id)))return {valid:false,score:-Infinity,reason:'The fixed ability assignment is missing a pinned ability.'};
       }
       // A fixed loadout already supplies its abilities. A search must satisfy every requested pin.
       const requested=prepared.fixed?[]:unique(lockedSkillIds || []);
       if(requested.some(id=>!allowed.has(id)))return {valid:false,score:-Infinity,reason:'A pinned ability is an unknown or unlearned ability with this Resonance.'};
       const locked=options.jointOptimization?requested:requested.filter(id=>!prepared.free.has(id));
+      const quickLimit=quickSearch?Math.min(32,Math.max(1,Math.trunc(number(jointAbilityBudget,4)))):Infinity;
+      let quickTurns=0,quickEvaluations=0;
       const roleFallbackIds=()=>unique([...prepared.healSkills,...prepared.protectSkills].map(s=>s.id)
         .concat(prepared.offensiveSupport.map(a=>a.skillId),prepared.legal.has(401140)?[401140]:[]));
-      if(refineEvaluation){
-        const previous=refineEvaluation,turn=previous.turn,ids=previous.equippedSkillIds;
+      if(refineEvaluation || fixedRoute){
+        const previous=fixedRoute || refineEvaluation,turn=previous.turn,ids=fixedRoute?prepared.equippedIds:previous.equippedSkillIds;
+        const owner=(previous.actionPlan || previous.fallbackActionPlan)?.characterId;
         const validStandby=turn?.roleStandby && roleFallbackIds().includes(previous.skillId) && turn.steps?.length===0 &&
           turn.leaves?.length===1 && turn.leaves[0].kind==='support' && turn.leaves[0].skillId===previous.skillId;
-        if(!options.jointOptimization || prepared.fixed || !(validStandby || prepared.active.some(skill=>skill.id===previous.skillId)) ||
+        const phases=turn?[turn,...(turn.rotationTurns || []),...(turn.openingTurn?[turn.openingTurn]:[])]:[];
+        if((fixedRoute?!prepared.fixed || owner!==undefined && owner!==characterId:!options.jointOptimization || prepared.fixed) || !(validStandby || prepared.active.some(skill=>skill.id===previous.skillId)) ||
           actionId && previous.skillId!==actionId || !Array.isArray(ids) || ids.some(id=>!Number.isInteger(id) || id<=0 || !allowed.has(id)) ||
           !turn || !Array.isArray(turn.leaves) || !turn.leaves.length || !Array.isArray(turn.steps) || !Array.isArray(turn.reservedIds) ||
-          !Number.isFinite(turn.mp) || turn.mp<0 || [...turn.leaves,...turn.steps].some(leaf=>!prepared.legal.has(leaf.skillId)) ||
+          !Number.isFinite(turn.mp) || turn.mp<0 || phases.some(phase=>[...(phase.leaves || []),...(phase.steps || [])].some(leaf=>!prepared.legal.has(leaf.skillId)) ||
+            (phase.wrapperIds || []).some(id=>!prepared.legal.has(id))) ||
+          (turn.reactionSkills || []).some(id=>!prepared.legal.has(id)) ||
           turn.reservedIds.some(id=>!allowed.has(id) && !prepared.legal.has(id)))
-          return {valid:false,score:-Infinity,reason:'The completed action supplied for refinement is unavailable or malformed.'};
+          return {valid:false,score:-Infinity,reason:fixedRoute?'The selected route is unavailable with this ability assignment or Resonance.':'The completed action supplied for refinement is unavailable or malformed.'};
       }
       if(locked.length && !options.jointOptimization){
         const stats0=S.characterStats(catalog,snapshot,characterId,equipment,[]);
@@ -1761,7 +1818,7 @@
             const unscoredRole=!roleGoal && ['healer','protector'].includes(role) && (options.fillAbilitySlots ||
               Array.isArray(supportRoles) && !supportRoles.includes(role) || options.jointOptimization &&
               (role==='healer' && options.minHealers===0 || role==='protector' && options.minProtectors===0));
-            if((prepared.fixed || !options.includeSupportOptions && !roleGoal || unscoredRole) && !alreadyFree)continue;
+            if((prepared.fixed || !options.includeSupportOptions && !roleGoal || options.fillAbilitySlots && !roleGoal || unscoredRole) && !alreadyFree)continue;
             const extra=alreadyFree?0:number(action.equipCost),extraSlots=alreadyFree?0:1;
             if(supportCost+extra>calculated.skillBudget || slotsUsed+extraSlots>calculated.maxSkillSlots)continue;
             if(extraSlots){activeSelected.push(action.id);supportCost+=extra;slotsUsed++;}
@@ -1800,7 +1857,7 @@
         const changingMp=allPassives.some(id=>mpStatePassiveIds.has(id));
         const statePassives=allPassives.some(id=>(indexes.passives.get(id)?.effects || []).some(effectId=>['DmgMulNTNum','DmgMulCmdNum','DmgMulHitCnt','AllParamUp','DmgMulRetaliation','DmgMulByRecoveryVal','BreakDmgByProtect'].includes(clean(indexes.effects.get(effectId)?.type))));
         const actionPlan=accuracyModeled || statePassives || hasIncoming || historyScaled || changingMp || turn.hasNativeRepeats || allPassives.some(id=>openingPassiveIds.has(id)) || turn.focus || turn.stateful || turn.openingTurn || turn.rotationTurns || turn.leaves.some(leaf=>hpCostsFor(leaf.skillId).length || indexes.skills.get(leaf.skillId)?.hasUnit==='Jake' || clean(indexes.skills.get(leaf.skillId)?.attr)==='Mechabo' || (indexes.skills.get(leaf.skillId)?.effects || []).some(id=>[54100,54101].includes(id))) || allPassives.some(id=>[1511,1499,1404].includes(id))?fallbackActionPlan:null;
-        const fight=simulateFight([{id:characterId,agility:baseAgility,setupAgility:turn.focus?stats.Agility:undefined,passiveIds:allPassives,passiveIdOccurrences,damage:damage.damage,brokenDamage:damage.brokenDamage,breakDamage:damage.breakDamage,hits:damage.hits,limit,setupLimit,setupDuration:turn.setupDuration,availableMp,turnMp:turn.mp,actionPlan,fallbackActionPlan,finish:prepared.finish}]);
+        const fight=simulateFight([{id:characterId,agility:baseAgility,setupAgility:turn.focus?stats.Agility:undefined,passiveIds:allPassives,passiveIdOccurrences,damage:damage.damage,brokenDamage:damage.brokenDamage,breakDamage:damage.breakDamage,hits:damage.hits,limit,setupLimit,setupDuration:turn.setupDuration,availableMp,turnMp:turn.mp,actionPlan,fallbackActionPlan,finish:prepared.finish}],quickSearch && !fixedRoute?2:Infinity);
         if(options.jointOptimization && !prepared.fixed){
           const key=recipeKey(skill,turn);
           if(!passiveCoverage.has(key))passiveCoverage.set(key,new Set());
@@ -1848,14 +1905,17 @@
         resultPackages.set(results.at(-1),packageInfo);
       };
       const consider=(skill,turn,seedOverride)=>{
+        if(quickSearch && (quickEvaluations>=quickLimit || quickTurns>=quickLimit*3+4 || shouldStop())){jointTruncated=true;return;}
+        if(quickSearch){quickTurns++;onSearchProgress?.({stage:refineEvaluation?'refinement':'abilities',checked:quickEvaluations,total:quickLimit});}
         const joint=options.jointOptimization && !prepared.fixed;
-        const attemptLimit=Math.max(1,number(jointAbilityBudget,Math.max(128,eligibleSources.length*2)));
+        const attemptLimit=Math.min(quickLimit,Math.max(1,number(jointAbilityBudget,Math.max(128,eligibleSources.length*2))));
         if(joint && jointAttempts>=attemptLimit){jointTruncated=true;return;}
-        const seed=seedOverride || passivePackage(prepared,visionId,skill,equipment,freeIds,turn,locked);
-        if(!joint){scorePackage(skill,turn,seed);return;}
+        const seed=seedOverride || passivePackage(prepared,visionId,skill,equipment,freeIds,turn,locked,shouldStop,quickSearch);
+        if(!joint){scorePackage(skill,turn,seed);quickEvaluations++;return;}
         // The surrogate is only an incumbent; every returned alternative is scored by the complete fight model.
         const state={visited:0,evaluated:0,limit:attemptLimit-jointAttempts,truncated:false,
-          refine:jointPhase || !!actionId || requirements.minHp>0 || requirements.survive || !!requirements.element || !seed,
+          refine:jointPhase || requirements.minHp>0 || requirements.survive || !!requirements.element || !seed || !quickSearch && !!actionId,
+          ...(quickSearch?{visitLimit:128,shouldStop}:{}),
           sourceCursor:jointSourceCursor,scores:new Map()};
         for(const packageInfo of jointAbilityPackages(prepared,skill,turn,equipment,freeIds,locked,seed,state)){
           const before=results.length;scorePackage(skill,turn,packageInfo);jointEvaluations+=results.length-before;
@@ -1867,17 +1927,27 @@
             }
           }
         }
-        jointAttempts+=state.evaluated;jointTruncated ||= state.truncated;
+        jointAttempts+=state.evaluated;quickEvaluations+=state.evaluated;jointTruncated ||= state.truncated;
         jointSourceCursor=state.nextSourceCursor ?? jointSourceCursor;
       };
-      if(refineEvaluation){
+      if(fixedRoute){
+        // Rebuild the reserved slots from the actual physical assignment. A Spirit or different
+        // Resonance can grant a wrapper for free; removing that source must also revoke its actions.
+        const previous=fixedRoute.turn,skill=indexes.skills.get(fixedRoute.skillId);
+        const required=unique([...previous.reservedIds,...(previous.wrapperIds || []),...previous.leaves.map(leaf=>leaf.skillId)]);
+        const reservedIds=required.filter(id=>id!==skill.id && prepared.equippedIds.includes(id));
+        const labelPrefix=previous.nativeCommandName && previous.nativeCommandName+' command: ';
+        const recipeLabel=labelPrefix && previous.recipeLabel.startsWith(labelPrefix)?previous.recipeLabel.slice(labelPrefix.length):previous.recipeLabel;
+        const turn={...previous,recipeLabel,reservedIds,reservedCost:equipCostOf(reservedIds)};
+        scorePackage(skill,turn,passivePackage(prepared,visionId,skill,equipment,freeIds,turn,locked));
+      }else if(refineEvaluation){
         jointPhase=true;
         consider(indexes.skills.get(refineEvaluation.skillId),refineEvaluation.turn,
           {equippedIds:refineEvaluation.equippedSkillIds.filter(id=>indexes.passives.has(id) || indexes.masterSkills.has(id) || indexes.skills.has(id) && id!==refineEvaluation.skillId && !refineEvaluation.turn.reservedIds.includes(id))});
       }else{
       // Rank complete action candidates before the finite ability-combination allowance is spent.
       const active=actionId?prepared.active.filter(skill=>skill.id===actionId):prepared.active;
-      if(options.jointOptimization && !prepared.fixed){
+      if(options.jointOptimization && !prepared.fixed || quickSearch){
         const occurrences=S.passiveIdOccurrences(catalog,prepared.borrowed,equipment);
         const baseStats=S.characterStats(catalog,snapshot,characterId,equipment,[]).stats;
         const availableMp=Math.floor(number(baseStats.MaxMagicPoint ?? baseStats.MagicPoint)*scenario.mpPercent/100);
@@ -1913,8 +1983,20 @@
             repeatScore*(repeatMp>0?Math.min(1,(remaining-originalMp)/repeatMp):1):0;
           return rounds*(originalScore+repeatScore)+partial;
         }
-        const streams=active.map(skill=>{
-          const ranked=turnsFor(prepared,skill).map(turn=>({turn,score:recipePriority(skill,turn)}))
+        let considered=active;
+        if(quickSearch && active.length>8){
+          // Keep high-damage, weakness, stagger and free-action leaders from the full legal list.
+          const base=active.map(skill=>({skill,roll:rollState(freeIds,skill,characterId,equipment,{passiveIdOccurrences:occurrences})})).filter(x=>x.roll.supported);
+          base.sort((a,b)=>goalScore(b.roll)-goalScore(a.roll) || b.skill.mag-a.skill.mag);
+          const bestPhysical=base.find(x=>clean(x.skill.calcType)==='Physic'),bestMagic=base.find(x=>clean(x.skill.calcType)==='Magic');
+          const byBreak=base.slice().sort((a,b)=>b.roll.breakDamage-a.roll.breakDamage)[0];
+          const requiredElement=requirements.element && base.find(x=>x.roll.element===requirements.element && x.roll.damage>0);
+          considered=[...new Set([requiredElement,base[0],bestPhysical,bestMagic,base.find(x=>x.roll.resistance==='Weakness'),byBreak,
+            base.find(x=>prepared.free.has(x.skill.id)),...base].filter(Boolean).map(x=>x.skill))].slice(0,8);
+        }
+        const streams=considered.map((skill,i)=>{
+          if(quickSearch)onSearchProgress?.({stage:'actions',checked:i+1,total:considered.length});
+          const ranked=turnsFor(prepared,skill,null,quickSearch).map(turn=>({turn,score:recipePriority(skill,turn)}))
             .sort((a,b)=>b.score-a.score || a.turn.mp-b.turn.mp || b.turn.actions-a.turn.actions);
           return {skill,turns:ranked.map(row=>row.turn),next:0,priority:ranked[0]?.score ?? -Infinity};
         }).sort((a,b)=>b.priority-a.priority || number(b.skill.mag)-number(a.skill.mag));
@@ -1922,9 +2004,11 @@
         const weakLeader=streams.find(stream=>stream.priority>0 && resolvedResistance(stream.skill,clean(stream.skill.element))==='Weakness');
         const leaders=new Map();
         for(const stream of streams)if(stream.priority>0 && !leaders.has(stream.skill.calcType))leaders.set(stream.skill.calcType,stream);
-        const order=[...new Set([streams[0],weakLeader,...leaders.values(),...streams].filter(Boolean))];
+        const requiredLeader=requirements.element && streams.find(stream=>stream.priority>0 &&
+          (analysis(freeIds,stream.skill,{passiveIdOccurrences:occurrences}).modifiers.element || clean(stream.skill.element))===requirements.element);
+        const order=[...new Set([requiredLeader,streams[0],weakLeader,...leaders.values(),...streams].filter(Boolean))];
         let more=true;
-        while(more){
+        while(more && (!quickSearch || quickEvaluations<quickLimit && quickTurns<quickLimit*3+4 && !shouldStop())){
           more=false;
           for(const stream of order){
             if(stream.next>=stream.turns.length)continue;
@@ -1934,6 +2018,7 @@
       }else{
         for(const skill of active)for(const turn of turnsFor(prepared,skill))consider(skill,turn);
       }
+      if(!quickSearch){
       if(options.jointOptimization && !prepared.fixed){
         jointPhase=true;
         const recipes=[],seenRecipes=new Set();
@@ -2066,14 +2151,21 @@
         }
       }
       }
-      if(!results.length && !actionId && !refineEvaluation){
+      }
+      if(!results.length && !actionId && !refineEvaluation && !fixedRoute){
         // Some fixed or resource-limited loadouts only have an ally command. The empty ordinary step list
         // neither pays for a heal on a healthy ally nor invents a basic attack. Party policies pay on use.
-        for(const id of roleFallbackIds()){
+        const fallbackIds=roleFallbackIds();
+        if(quickSearch && (goals.has('healing') || goals.has('protection'))){
+          const preferred=new Set([...(goals.has('healing')?prepared.healSkills:[]),...(goals.has('protection')?prepared.protectSkills:[])].map(skill=>skill.id));
+          fallbackIds.sort((a,b)=>Number(preferred.has(b))-Number(preferred.has(a)));
+        }
+        for(const id of fallbackIds){
+          if(quickSearch && shouldStop())break;
           const support=indexes.skills.get(id),leaf={kind:'support',skillId:id,actionIndex:0,context:{},paymentSuppressed:true};
           const turn={roleStandby:true,recipeLabel:'Stand by for '+support.name,actions:0,mp:0,reservedIds:[],reservedCost:0,wrapperIds:[],
             leaves:[leaf],steps:[],context:{}};
-          scorePackage(support,turn,passivePackage(prepared,visionId,support,equipment,freeIds,turn,locked));
+          scorePackage(support,turn,passivePackage(prepared,visionId,support,equipment,freeIds,turn,locked,shouldStop,quickSearch));
         }
       }
       if(!results.length)return {valid:false,score:-Infinity,reason:failedRequirements.size?
@@ -2083,7 +2175,21 @@
       const stableIds=result=>JSON.stringify([result.skillId,...result.equippedSkillIds.slice().sort((a,b)=>a-b),result.recipeSteps?.map(step=>step.skillId)]);
       const compareResult=(a,b)=>compareLoadouts(a,b) || stableIds(a).localeCompare(stableIds(b));
       let best=results.sort(compareResult)[0];
-      if(refineEvaluation && jointAbilityBudget===undefined){
+      if(quickSearch && !fixedRoute){
+        const full=[];
+        const seen=new Set();
+        for(const candidate of results){
+          const key=JSON.stringify([candidate.recipeLabel,candidate.equippedSkillIds]);
+          if(seen.has(key))continue;
+          seen.add(key);
+          const exact=evaluate({characterId,visionId,equipment,lockedSkillIds,supportRoles,fixedActionId, fixedRoute:candidate});
+          if(exact.valid)full.push(exact);
+          if(full.length || seen.size>=4 || shouldStop())break;
+        }
+        if(!full.length)return {valid:false,score:-Infinity,reason:'The shortlisted routes did not satisfy the requirements across all modeled fight samples.'};
+        best=full.sort(compareResult)[0];
+      }
+      if(refineEvaluation && !quickSearch && jointAbilityBudget===undefined){
         // Ability changes can make a previously unaffordable action the stronger complete build.
         const fixed=evaluate({characterId,visionId,equipment,equippedSkillIds:best.equippedSkillIds});
         if(fixed.valid && compareResult(fixed,best)<0){
@@ -2092,7 +2198,8 @@
           best=results.sort(compareResult)[0];
         }
       }
-      if(options.jointOptimization && !prepared.fixed){best.jointAbilityEvaluations=jointEvaluations;best.jointSearchTruncated=jointTruncated;
+      if(quickSearch && !fixedRoute){best.searchTruncated=true;best.quickAbilityEvaluations=quickEvaluations;}
+      if(options.jointOptimization && !prepared.fixed){best.jointAbilityEvaluations=jointEvaluations;best.jointSearchTruncated=jointTruncated || !!quickSearch;
         const tried=passiveCoverage.get(recipeKey(indexes.skills.get(best.skillId),best.turn)) || new Set();
         const omitted=eligibleSources.filter(id=>!tried.has(id));
         best.jointPassiveCoverage={eligibleIds:eligibleSources,triedIds:[...tried].sort((a,b)=>a-b),omittedIds:omitted,complete:omitted.length===0};
@@ -2265,20 +2372,25 @@
         initiativeSamples:fight.initiativeSamples,gambleSamples:fight.gambleSamples,combatSamples:fight.combatSamples,extraActions:fight.extraActions,expectedExtraActions:fight.expectedExtraActions,finishUses:fight.finishUses || {},expectedFinishUses:fight.expectedFinishUses || {},finishCount:Object.values(fight.finishUses || {}).reduce((sum,uses)=>sum+uses.length,0),remainingGuards:fight.remainingGuards || {},phaseEvents:fight.phaseEvents,sampleKind:fight.sampleKind,representativeSample:fight.representativeSample,usesAreRepresentative:true,expectedLimitUses:fight.expectedLimitUses,
         baselineDamage:baseline,goals:[...goals],objectiveWeights:'Selected goals combine damage and offensive support gain relative to enemy HP, stagger relative to the stagger bar, LB gain relative to 100, and durability in enemy-HP units. Ally healing compares one cast with saved party HP. Protection compares mitigation per ally.'};
     }
-    function explainAbilities({characterId,visionId,equipment,evaluation}){
+    function explainAbilities({characterId,visionId,equipment,evaluation},{quickSearch=false,onSearchProgress,shouldStop=()=>false}={}){
       const ids=evaluation.equippedSkillIds || [];
-      const fixed=evaluate({characterId,visionId,equipment,equippedSkillIds:ids});
-      return ids.map(id=>{
-        const without=evaluate({characterId,visionId,equipment,equippedSkillIds:ids.filter(other=>other!==id)});
+      const args={characterId,visionId,equipment,...(quickSearch?{fixedRoute:evaluation}:{})};
+      const fixed=quickSearch?evaluation:evaluate({...args,equippedSkillIds:ids});
+      const reasons=[];
+      for(const [index,id] of ids.entries()){
+        if(quickSearch && shouldStop())break;
+        onSearchProgress?.({stage:'abilities',checked:index+1,total:ids.length});
+        const without=evaluate({...args,equippedSkillIds:ids.filter(other=>other!==id)});
         const metrics=without.valid?{valid:true,damage:without.fightDamage,stagger:without.fightBreakDamage,score:without.score}: {valid:false,reason:without.reason};
-        return {id,cost:equipCostOf([id]),without:metrics,
+        reasons.push({id,cost:equipCostOf([id]),without:metrics,
           damageDelta:fixed.valid && without.valid?fixed.fightDamage-without.fightDamage:null,
           staggerDelta:fixed.valid && without.valid?fixed.fightBreakDamage-without.fightBreakDamage:null,
           hpDelta:fixed.valid && without.valid?fixed.remainingHp-without.remainingHp:null,
           healingDelta:fixed.valid && without.valid?fixed.healing-without.healing:null,
           protectionDelta:fixed.valid && without.valid?fixed.protection-without.protection:null,
-          scoreDelta:fixed.valid && without.valid?fixed.score-without.score:null};
-      });
+          scoreDelta:fixed.valid && without.valid?fixed.score-without.score:null});
+      }
+      return reasons;
     }
     return {evaluate,evaluateParty,explainAbilities,scenario,evidence,globalWarnings,prep,requestError};
   }

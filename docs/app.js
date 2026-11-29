@@ -1,7 +1,7 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=6';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=1';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=69';
+import {createOptimizerController} from './optimizer-controller.js?v=70';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation} from './build-details.js?v=14';
 import {shareCard, partyImage} from './share-image.js?v=7';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=8';
@@ -325,9 +325,19 @@ function takenVisions() {
 // Full search: the party engine for one character against one enemy (Resonance, gear, attack,
 // abilities and passives), scored on predicted damage or stagger. Runs in the search worker.
 let deepWorker = null, deepRun = 0, deepStop = null;
+let deepDeadline = null, deepClock = null;
+const characterSearchLimits = [30000, 120000, 0];
+const characterSearchMs = () => characterSearchLimits.includes(ui.characterSearchMs) ? ui.characterSearchMs : characterSearchLimits[0];
+function buildTimeText(search) {
+  const elapsed = Math.floor((Date.now()-search.startedAt)/1000);
+  return search.limitMs ? `${elapsed}s of ${search.limitMs/1000}s` : `${elapsed}s elapsed`;
+}
 let unlockWorker = null, unlockRun = 0;
 function cancelUnlockSearch() { unlockRun++; unlockWorker?.terminate(); unlockWorker = null; ui.unlocks = null; }
-function cancelDeep() { deepRun++; deepStop = null; deepWorker?.terminate(); deepWorker = null; cancelUnlockSearch(); }
+function cancelDeep() {
+  deepRun++; deepStop = null; clearTimeout(deepDeadline); clearTimeout(deepClock);
+  deepDeadline = null; deepClock = null; deepWorker?.terminate(); deepWorker = null; cancelUnlockSearch();
+}
 
 function findUnlocks() {
   if (!draft || ui.deep?.busy) return;
@@ -337,7 +347,7 @@ function findUnlocks() {
   if (refusal) { ui.unlocks = {error: refusal}; render(); return; }
   const id = unlockRun, charId = ui.charId, g = goalFor(charId);
   ui.unlocks = {busy: true, progress: 'Checking your owned Resonances…'};
-  const worker = unlockWorker = new Worker(new URL('./optimizer-worker.js?v=66', import.meta.url));
+  const worker = unlockWorker = new Worker(new URL('./optimizer-worker.js?v=67', import.meta.url));
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
     if (e.data.type === 'progress') ui.unlocks.progress = e.data.message;
@@ -363,13 +373,16 @@ function deepSearch() {
   const beforeReason = C.validPlan(catalog, snapshot, charId, before, plans, ui.reserve)
     || validateAbilities(before.equippedSkillIds || [], learnedFor(before.visionId), index);
   const pinned = !!(pins.locks.visionId || pins.locks.weaponId || pins.locks.armorId || pins.locks.accessoryIds.length || pins.locks.skillIds.length);
-  ui.deep = { busy: true, progress: 'Starting…', before, beforeReason, enemyId, goals, pinned, request: g, pick: 0 };
-  const worker = deepWorker = new Worker(new URL('./optimizer-worker.js?v=66', import.meta.url));
-  let checkpoint = null, previewAt = 0;
-  const finish = (result,status='ready') => {
+  const limitMs=characterSearchMs(), startedAt=Date.now();
+  ui.deep = { busy: true, progress: 'Starting…', startedAt, limitMs, before, beforeReason, enemyId, goals, pinned, request: g, pick: 0 };
+  const worker = deepWorker = new Worker(new URL('./optimizer-worker.js?v=67', import.meta.url));
+  let checkpoint = null, previewAt = 0, previewPending = false;
+  const finish = (result,status='ready',note='') => {
     ui.deep = { results: result.results, current: result.current, before, beforeReason, beforeEvaluation: result.before,
       scenario: result.scenario, evidence: result.modelEvidence, pick: 0, enemyId, goals, pinned, request: g, status,
-      note:result.results.length?'':'No completed build matched this request within the search budget. Try relaxing a requirement or locking fewer pieces.' };
+      lastProgress:ui.deep.progress, gearEvaluations:result.gearEvaluations, totalVisions:result.totalVisions,
+      visionsSeeded:result.visionsSeeded, visionsCompared:result.visionsCompared,
+      note:note || (result.results.length?'':'No completed build matched this request within the search budget. Try relaxing a requirement or locking fewer pieces.') };
     cancelDeep(); if (ui.deep.results.length) applyDeep(0); render();
   };
   const fail = message => {
@@ -380,32 +393,57 @@ function deepSearch() {
       ui.deep.error=message; render();
     } else { ui.deep={error:message}; cancelDeep(); render(); }
   };
-  deepStop = () => {
+  const stop = timed => {
+    if (id !== deepRun) return;
+    const message = timed ? `Search limit of ${limitMs/1000} seconds reached.` : 'Search stopped early.';
     if (checkpoint) {
       const member=checkpoint.results[0];
-      member.evaluation={...member.evaluation,searchTruncated:true,warnings:[...(member.evaluation.warnings || []),'Search stopped early; using the best completed legal build.']};
-      finish(checkpoint,'stopped');
+      member.evaluation={...member.evaluation,searchTruncated:true,warnings:[...(member.evaluation.warnings || []),message]};
+      finish(checkpoint,timed?'limited':'stopped',timed?`${message} Kept the best completed build.`:'');
     }
-    else { ui.deep = {note: 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); render(); }
+    else { ui.deep = {note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); render(); }
   };
+  deepStop = () => stop(false);
+  if (limitMs) deepDeadline = setTimeout(() => stop(true),limitMs);
+  const tick = () => {
+    if (id !== deepRun) return;
+    if (previewPending) { previewPending=false; previewAt=Date.now(); render(); }
+    const clock=document.getElementById('deep-search-time');
+    if(clock)clock.textContent=buildTimeText(ui.deep);
+    deepClock=setTimeout(tick,1000);
+  };
+  deepClock=setTimeout(tick,1000);
   worker.onmessage = e => {
     if (id !== deepRun || e.data.id !== id || ui.charId !== charId) return;
     if (e.data.type === 'checkpoint') {
       checkpoint = e.data.result;
       Object.assign(ui.deep,{results:checkpoint.results,scenario:checkpoint.scenario,evidence:checkpoint.modelEvidence});
-      if (Date.now()-previewAt>=250) { previewAt=Date.now(); render(); }
+      if (!previewAt || Date.now()-previewAt>=1000) { previewAt=Date.now(); previewPending=false; render(); }
+      else previewPending=true;
       return;
     }
-    if (e.data.type === 'progress') ui.deep.progress = e.data.message;
+    if (e.data.type === 'progress') {
+      ui.deep.progress = e.data.message;
+      const progress=document.getElementById('deep-progress');
+      if(progress)progress.textContent=e.data.message;
+      return;
+    }
     else if (e.data.type === 'error') { fail(e.data.message); return; }
-    else { const ev=e.data.result.results?.[0]?.evaluation; finish(e.data.result,ev?.searchTruncated || ev?.jointSearchTruncated?'limited':'ready'); return; }
-    render();
+    else {
+      let result=e.data.result;
+      if (checkpoint && (!result.results?.length || checkpoint.results[0].score>result.results[0].score)) {
+        result={...result,results:checkpoint.results,approximate:true};
+      }
+      const ev=result.results?.[0]?.evaluation,limited=result.timeLimited || result.approximate || ev?.searchTruncated || ev?.jointSearchTruncated;
+      const note=result.timeLimited?`Time-limited search finished. ${result.results.length?'Kept the best completed build.':'No legal build finished.'}`:'';
+      finish(result,limited?'limited':'ready',note); return;
+    }
   };
   worker.onerror = e => { if (id === deepRun && ui.charId === charId) fail(e.message || 'The search couldn’t start.'); };
   worker.postMessage({ id, mode: 'single', catalog, snapshot, characterId: charId, enemyId, baseline: beforeReason ? null : before, taken: [...takenVisions()],
     available: [...C.stock(snapshot, charId, plans, ui.reserve)],
     options: { goals, actionId:g.actionId,requirements:g.requirements,difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType, broken: false, critical: false, minHealers: 0, minProtectors: 0,
-      perLoadoutBudget: 250, candidatesPerVision: 4, maxEvaluations: 5000,
+      perLoadoutBudget: 250, candidatesPerVision: 4, maxEvaluations: 5000, characterSearchMs:limitMs,
       visionIds: pins.visionIds, locks: pins.locks } });
   render();
 }
@@ -549,7 +587,8 @@ function deepPanel(native) {
       ${incomingControls('deep', g, g.enemyId !== 'general', busy)}
     </details>
     ${locked ? `<p class="dim small">Builds around ${h(name('visions', draft.visionId))}.</p>` : ''}
-    <div class="toolbar">${busy ? `<span class="dim small" role="status">${h(d.progress)}${d.results?.length?' · Best build so far below.':''}</span><button type="button" id="deep-cancel" data-key="deep-cancel">${d.results?.length?'Stop and keep best':'Stop'}</button>`
+    <div class="toolbar"><label class="small">Search time <select id="deep-search-limit" ${busy?'disabled':''}>${[[30000,'30 seconds'],[120000,'2 minutes'],[0,'Full search budget']].map(([value,label])=>opt(value,label,characterSearchMs()===value)).join('')}</select></label>
+      ${busy ? `<span class="dim small"><span id="deep-progress" role="status">${h(d.progress)}</span> · <span id="deep-search-time">${h(buildTimeText(d))}</span></span><button type="button" id="deep-cancel" data-key="deep-cancel">${d.results?.length?'Stop and keep best':'Stop'}</button>`
       : `<button type="button" class="primary" id="deep" data-key="deep-cancel">Build</button><button type="button" id="saved-gear">Reset</button>${d.before && d.results?.length ? `<button type="button" id="restore-build" ${d.restored ? 'disabled' : ''}>Restore pre-Build draft</button>${d.restored ? '<button type="button" id="retry-build">Try selected result</button>' : ''}` : ''}`}</div>
     ${d.error ? `<p class="bad small" role="alert">${h(d.error)}</p>` : ''}
     ${d.note ? `<p class="dim small" role="status">${h(d.note)}</p>` : ''}
@@ -561,7 +600,7 @@ function deepResult() {
   const d = ui.deep;
   if (!d?.results) return '';
   const against = d.enemyId === 'general' ? 'any fight' : name('enemies', d.enemyId);
-  if (!d.results.length) return `<div class="deep-result"><p>${d.request?.actionId || Object.values(d.request?.requirements || {}).some(Boolean)?'No build meeting this action and all requirements was found within the search budget. Try relaxing a requirement or locking fewer pieces.':d.pinned ? 'Nothing fits with your pinned pieces.' : `No usable attack was found against ${h(against)}.`}</p></div>`;
+  if (!d.results.length) return `<div class="deep-result"><p>${d.status==='limited' || d.request?.actionId || Object.values(d.request?.requirements || {}).some(Boolean)?'No matching build finished within the search budget. Try a longer search or adjust the requirements.':d.pinned ? 'Nothing fits with your pinned pieces.' : `No usable attack was found against ${h(against)}.`}</p></div>`;
   const r = d.results[d.pick], ev = r.evaluation, limits = ev.limitUses || [], outOfMp = ev.mpExhaustedRounds || [];
   const n = v => Math.round(Number(v) || 0).toLocaleString();
   const facts = [ev.firstStagger ? `Staggers in round ${ev.firstStagger}` : '', limits.length ? `Limit Burst in round ${limits.map(u => u.round).join(', ')}` : '',
@@ -572,6 +611,8 @@ function deepResult() {
     <div class="deep-head">${enemyFace(d.enemyId, 'sm')}<span>vs ${h(against)}</span>
       <span class="deep-num"><b>${h(buildMetric(ev,d.goals))}</b></span></div>
     ${renderRequirementChecks(ev,d.request)}
+    ${!d.busy && Number.isFinite(d.gearEvaluations) && Number.isFinite(d.totalVisions) ? `<p class="dim small">${n(d.gearEvaluations)} gear evaluations · starting builds checked for ${n(d.visionsSeeded)} of ${n(d.totalVisions)} Resonance choices · alternate gear checked for ${n(d.visionsCompared)} of ${n(d.totalVisions)}.</p>` : ''}
+    ${!d.busy && !Number.isFinite(d.gearEvaluations) && d.lastProgress && ['limited','stopped'].includes(d.status) ? `<p class="dim small">Last update · ${h(d.lastProgress)}</p>` : ''}
     ${d.status==='stopped'?'<p class="note">Stopped early. This is the best completed build found before you stopped.</p>':''}
     ${renderResultExplanations({evaluation: ev, scenario: d.scenario, enemyName: against, goals: d.goals, pinned: d.pinned, evidence: d.evidence})}
     ${buildComparison(d, r)}
@@ -1105,6 +1146,7 @@ document.addEventListener('change', e => {
   else if (t.id === 'reserve') { cancelDeep(); ui.deep = null; ui.reserve = t.checked; }
   else if (t.name === 'deep-goal') { cancelDeep(); ui.deep = null; const cur = goalFor(ui.charId).goals; setGoal(ui.charId, { goals: t.checked ? [...cur, t.value] : cur.filter(x => x !== t.value) }); }
   else if (t.id === 'next-enemy') { if (t.value !== 'general') ui.enemyId = +t.value; optimizerController.setAgainst(t.value === 'general' ? 'general' : 'enemy'); }
+  else if (t.id === 'deep-search-limit') { if(!ui.deep?.busy && characterSearchLimits.includes(Number(t.value))) ui.characterSearchMs=Number(t.value); }
   else if (t.id === 'deep-incoming-mode') { setGoal(ui.charId, { incomingMode: t.value }); cancelDeep(); ui.deep = null; }
   else if (t.id === 'deep-incoming-damage') { setGoal(ui.charId, { incomingDamage: t.value }); cancelDeep(); ui.deep = null; }
   else if (t.id === 'deep-incoming-type') { setGoal(ui.charId, { incomingType: t.value }); cancelDeep(); ui.deep = null; }

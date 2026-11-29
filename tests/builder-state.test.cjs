@@ -13,7 +13,7 @@ function fixture() {
     setTimeout: (fn, ms) => {const id = timers.size + 1; timers.set(id, {fn, ms}); return id;},
     clearTimeout: id => timers.delete(id),
     C: {...core, checkLocks: () => '', validPlan: () => '', stock: () => new Map()},
-    document: {addEventListener: (event, handler) => { handlers[event] = handler; }},
+    document: {getElementById: () => null, addEventListener: (event, handler) => { handlers[event] = handler; }},
     catalog: {}, snapshot: {characters: []}, plans: {},
     ui: {charId: 1, deep: null, reserve: false},
     draft: {weaponId: 10, armorId: 20, accessoryIds: [30], visionId: 100, equippedSkillIds: [],
@@ -39,18 +39,63 @@ function fixture() {
   return {context, workers, timers, start, change, click};
 }
 
-test('Build stays cancellable without scheduling an elapsed-time watchdog', () => {
+test('normal Build has a 30-second limit even when the worker stops sending messages', () => {
   const {context, timers, start} = fixture(), before = JSON.stringify(context.draft), worker = start();
-  assert.equal(timers.size,0);
-  assert.equal(worker.message.options.timeMs,undefined);
-  assert.equal(worker.message.options.deadline,undefined);
+  assert.equal(worker.message.options.characterSearchMs,30000);
   assert.equal(worker.message.options.maxEvaluations,5000);
   assert.equal(worker.terminated,undefined);
   assert.equal(context.ui.deep.busy,true);
   assert.equal(JSON.stringify(context.draft), before);
-  worker.onmessage({data: {id: worker.message.id, type: 'result', result: {results: []}}});
-  assert.equal(context.ui.deep.status,'ready');
+  [...timers.values()].find(timer=>timer.ms===30000).fn();
+  assert.equal(JSON.stringify(context.draft), before);
+  assert.match(context.ui.deep.note,/30 seconds/);
+  assert.equal(timers.size,0);
   assert.equal(worker.terminated,true);
+});
+
+test('the time limit keeps a completed legal build and ignores a late result for the terminated run', () => {
+  const {context,timers,start}=fixture();
+  context.applyBuildResult=(before,result)=>({draft:{...before,...result.equipment},dropped:[]});
+  const worker=start(),deadline=[...timers.values()].find(timer=>timer.ms===30000);
+  worker.onmessage({data:{id:worker.message.id,type:'checkpoint',result:{results:[{equipment:{weaponId:90},evaluation:{score:12}}]}}});
+  deadline.fn();
+  assert.equal(worker.terminated,true);
+  assert.equal(context.draft.weaponId,90);
+  assert.equal(context.ui.deep.status,'limited');
+  assert.match(context.ui.deep.note,/30 seconds/);
+  worker.onmessage({data:{id:worker.message.id,type:'result',result:{results:[]}}});
+  assert.equal(context.draft.weaponId,90);
+});
+
+test('progress updates only the live status and the full search budget remains available', () => {
+  const {context,timers,start,change}=fixture(),line={textContent:''};
+  change({id:'deep-search-limit',value:'0'});
+  const worker=start();
+  assert.equal(worker.message.options.characterSearchMs,0);
+  assert.equal(timers.size,1);
+  assert.ok([...timers.values()].every(timer=>timer.ms===1000));
+  context.document.getElementById=id=>id==='deep-progress'?line:null;
+  context.render=()=>assert.fail('a work counter should not rebuild the whole character editor');
+  worker.onmessage({data:{id:worker.message.id,type:'progress',message:'Noctis · 127 gear builds checked'}});
+  assert.match(line.textContent,/127 gear builds/);
+});
+
+test('two-minute search keeps a stronger completed preview when finalization returns a weaker build', () => {
+  const {context,timers,start,change}=fixture();
+  context.applyBuildResult=(before,result)=>({draft:{...before,...result.equipment},dropped:[]});
+  change({id:'deep-search-limit',value:'120000'});
+  const worker=start(),id=worker.message.id;
+  assert.equal(worker.message.options.characterSearchMs,120000);
+  assert.ok([...timers.values()].some(timer=>timer.ms===120000));
+  const build=(weaponId,score)=>({equipment:{weaponId},score,evaluation:{score}});
+  worker.onmessage({data:{id,type:'checkpoint',result:{results:[build(90,140)]}}});
+  worker.onmessage({data:{id,type:'result',result:{results:[build(50,120)],timeLimited:true,
+    gearEvaluations:100,visionsSeeded:20,visionsCompared:17,totalVisions:20}}});
+  assert.equal(context.draft.weaponId,90);
+  assert.equal(context.ui.deep.status,'limited');
+  assert.equal(context.ui.deep.gearEvaluations,100);
+  assert.equal(context.ui.deep.visionsCompared,17);
+  assert.equal(timers.size,0);
 });
 
 test('Build keeps its completed checkpoint as preview until explicitly stopped', () => {
@@ -61,7 +106,7 @@ test('Build keeps its completed checkpoint as preview until explicitly stopped',
   assert.equal(context.ui.deep.busy, true); assert.equal(context.draft.weaponId, 10);
   assert.equal(context.ui.deep.results[0].equipment.weaponId,90);
   assert.equal(worker.terminated,undefined);
-  assert.equal(timers.size, 0);
+  assert.ok([...timers.values()].some(timer=>timer.ms===30000));
 });
 
 test('Stop keeps the completed preview, original restore draft, and ignores a late worker result', () => {

@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=29', 'passives.js?v=30', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=24', 'boss-threat.js?v=1', 'battle.js?v=52', 'search.js?v=40', 'unlock-recommendations.js?v=2');
+importScripts('core.js?v=29', 'passives.js?v=30', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=24', 'boss-threat.js?v=1', 'battle.js?v=53', 'search.js?v=41', 'unlock-recommendations.js?v=2');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id){
@@ -52,8 +52,32 @@ self.onmessage = async event => {
       options.partySize=1;
       options.visionIds=(options.visionIds || [-1,...(catalog.visions || []).map(row=>row.id)])
         .filter(vision=>!taken.has(vision) && (vision===-1 || owned.has(vision)));
+      if(Number(options.locks?.visionId)>0)options.visionIds=options.visionIds.filter(vision=>vision===options.locks.visionId);
       const reasons=new Set();
       let gearEvaluations=0;
+      const limit=Number(options.characterSearchMs)>0?Number(options.characterSearchMs):Infinity;
+      const searchEnd=start+.72*limit,finishEnd=start+.90*limit;
+      const fullBudget=options.characterSearchMs===0;
+      const seeded=new Set(),compared=new Set();
+      let timeLimited=false,lastProgress=-Infinity,stage='',visionLabel='',checked=0,visionEnd=Infinity,probeMs=0,shortened=false;
+      const report=(detail='',force=false)=>{
+        const now=performance.now();
+        if(!force && now-lastProgress<300)return;
+        lastProgress=now;
+        self.postMessage({id,type:'progress',message:[stage,visionLabel,detail,checked.toLocaleString()+' gear evaluations completed'].filter(Boolean).join(' · ')});
+      };
+      const expired=end=>{
+        if(performance.now()<end)return false;
+        timeLimited=true;reasons.add('time budget');return true;
+      };
+      const innerProgress=part=>report(part.stage+' '+part.checked+'/'+part.total);
+      const quick={quickSearch:true,onSearchProgress:innerProgress};
+      const mainExpired=()=>expired(searchEnd),finishExpired=()=>expired(finishEnd);
+      const saved=savedSetup(snapshot,event.data.characterId),locks=options.locks || {};
+      const pinned=options.actionId && locks.visionId>0 && locks.weaponId>0 && locks.armorId>0 &&
+        (locks.accessoryIds || []).length===(saved?.equipment?.accessoryIds || []).length;
+      const prepared=pinned && model.prep?.(event.data.characterId,locks.visionId);
+      const simplePinned=prepared && !prepared.learned.length && !prepared.learn.masterSkillIds.length;
       let checkpointBest=null;
       const checkpoint=candidate=>{
         if(taken.has(candidate.visionId) || candidate.visionId>0 && !owned.has(candidate.visionId) || !Number.isFinite(candidate.score))return;
@@ -64,37 +88,92 @@ self.onmessage = async event => {
         self.postMessage({id,type:'checkpoint',result:{results:[member],before:null,current:null,scenario:model.scenario,modelEvidence:model.evidence}});
       };
       self.postMessage({id,type:'progress',message:'Trying your Resonances, gear and ability combinations…'});
-      const evaluate=args=>model.evaluate(args);
+      const evaluate=args=>model.evaluate({...args,...quick,quickSearch:!simplePinned,jointAbilityBudget:fullBudget?Math.max(12,args.jointAbilityBudget || 0):args.jointAbilityBudget ?? 8,shouldStop:mainExpired});
+      const evaluateGear=(args,seed,stop=mainExpired)=>{
+        const before=performance.now();
+        const result=model.evaluate({...args,...quick,fixedRoute:seed,equippedSkillIds:seed.equippedSkillIds,shouldStop:stop});
+        const elapsed=performance.now()-before;
+        probeMs=probeMs>0 ? .8*probeMs+.2*elapsed : elapsed;
+        return result;
+      };
       const available=new Map(event.data.available);
       const searchStats=stats=>{gearEvaluations+=stats.evaluations;for(const reason of stats.reasons)reasons.add(reason);};
-      let lastProgress=0;
-      const visionProgress=(stage,visionId,position,total,evaluations)=>{
-        const now=performance.now();
-        if(position>1 && position<total && now-lastProgress<400)return;
-        lastProgress=now;
-        const vision=catalog.visions.find(row=>row.id===visionId)?.name || 'No Resonance';
-        self.postMessage({id,type:'progress',message:`${stage} · ${vision} (${position}/${total}) · ${evaluations.toLocaleString()} builds checked`});
+      const visionProgress=(name,visionId,position,total,evaluations)=>{
+        stage=name;checked=evaluations;
+        const vision=(catalog.visions || []).find(row=>row.id===visionId)?.name || 'No Resonance';
+        visionLabel=vision+' ('+position+'/'+total+')';report('',true);
       };
-      const candidates=CompanionSearch.buildCandidates(catalog,snapshot,event.data.characterId,{evaluate,enemy,options,candidate:checkpoint,searchStats,visionProgress},
+      const gearBudget=(allowance,remaining,index,total)=>{
+        const now=performance.now();
+        const priorityCount=Math.max(1,Math.ceil(total/5));
+        const priorityLeft=Math.max(0,priorityCount-index);
+        const weight=index<priorityCount?3:1;
+        const share=Math.max(0,(searchEnd-now)*weight/(remaining+2*priorityLeft));
+        visionEnd=now+share;
+        const budget=probeMs>0?Math.floor(share/probeMs):allowance;
+        shortened=budget<allowance;
+        return Math.min(allowance,Math.max(1,budget));
+      };
+      const evaluationDone=(n,vision)=>{
+        checked=n;
+        (stage==='Checking starting gear'?seeded:compared).add(vision);report();
+      };
+      const candidates=CompanionSearch.buildCandidates(catalog,snapshot,event.data.characterId,{
+        evaluate,evaluateGear,enemy,options,candidate:checkpoint,searchStats,visionProgress,gearBudget,evaluationDone,
+        searchExpired:mainExpired,visionDone:interrupted=>{
+          if(interrupted && shortened){timeLimited=true;reasons.add('gear time per Resonance');}
+        },visionExpired:()=>{
+          if(performance.now()<visionEnd)return false;
+          timeLimited=true;reasons.add('gear time per Resonance');return true;
+        }},
         options,available);
-      const leader=candidates.filter(c=>!taken.has(c.visionId)).sort(CompanionSearch.compareCandidates)[0];
+      const ordered=candidates.filter(c=>!taken.has(c.visionId)).sort(CompanionSearch.compareCandidates);
+      const leader=ordered[0];
+      const finalists=[];
       if(leader){
-        self.postMessage({id,type:'progress',message:'Comparing ability combinations for the leading build…'});
+        finalists.push(leader);
+        const savedArmor=saved?.equipment?.armorId;
+        const savedArmorBuild=ordered.find(c=>c.visionId===leader.visionId && c.equipment.weaponId===leader.equipment.weaponId &&
+          savedArmor>0 && c.equipment.armorId===savedArmor && c.equipment.armorId!==leader.equipment.armorId);
+        if(savedArmorBuild)finalists.push(savedArmorBuild);
+        const other=ordered.find(c=>c.visionId!==leader.visionId);
+        if(other)finalists.push(other);
+        if(fullBudget){
+          for(const c of ordered){
+            if(finalists.length>=6)break;
+            if(!finalists.includes(c) && !finalists.some(f=>f.visionId===c.visionId && f.equipment.armorId===c.equipment.armorId &&
+              f.equipment.weaponId===c.equipment.weaponId))finalists.push(c);
+          }
+        }
+      }
+      for(const [i,source] of finalists.entries()){
+        if(finishExpired())break;
+        stage='Refining finalist abilities';visionLabel=(catalog.visions || []).find(v=>v.id===source.visionId)?.name || 'No Resonance';
+        report((i+1)+'/'+finalists.length,true);
         const refinement={...options,maxEvaluations:1,
-          visionIds:[leader.visionId],locks:{...options.locks,visionId:leader.visionId,weaponId:leader.equipment.weaponId,
-            armorId:leader.equipment.armorId,accessoryIds:leader.equipment.accessoryIds?.filter(id=>id>0) || []}};
-        const refineEvaluate=args=>model.evaluate({...args,jointAbilityBudget:undefined,refineEvaluation:leader.evaluation});
+          visionIds:[source.visionId],locks:{...options.locks,visionId:source.visionId,weaponId:source.equipment.weaponId,
+            armorId:source.equipment.armorId,accessoryIds:source.equipment.accessoryIds?.filter(id=>id>0) || []}};
+        const refineEvaluate=args=>model.evaluate({...args,...quick,quickSearch:!simplePinned,jointAbilityBudget:32,refineEvaluation:source.evaluation,shouldStop:finishExpired});
         candidates.push(...CompanionSearch.buildCandidates(catalog,snapshot,event.data.characterId,
           {evaluate:refineEvaluate,enemy,options:refinement,candidate:checkpoint},refinement,available));
       }
       // shortcut: complete a bounded shortlist; increase candidate budgets for a wider comparison.
       const ranked=candidates.filter(c=>!taken.has(c.visionId)).sort(CompanionSearch.compareCandidates);
       const shortlistSize=Math.max(3,3*(options.candidatesPerVision || 6));
-      self.postMessage({id,type:'progress',message:'Checking finalists and comparing individual pieces…'});
+      stage='Checking finalist equipment';visionLabel='';report('',true);
       if(ranked.length>shortlistSize)reasons.add('finalist shortlist');
       const completed=ranked.slice(0,shortlistSize)
-        .map(c=>CompanionSearch.finalizeBuilds(catalog,snapshot,[c],available,{evaluate,enemy,options})[0])
-        .sort(CompanionSearch.compareCandidates);
+        .map((c,index)=>{
+          if(finishExpired())return c;
+          report((index+1)+'/'+Math.min(ranked.length,shortlistSize));
+          const finished=CompanionSearch.finalizeBuilds(catalog,snapshot,[c],available,{
+            evaluate:args=>evaluateGear(args,c.evaluation,finishExpired),enemy,
+            options:{...options,maxEvaluations:Math.min(options.maxEvaluations ?? 5000,40)},searchExpired:finishExpired})[0] || c;
+          return CompanionSearch.compareCandidates(finished,c)>0?c:finished;
+        });
+      if(checkpointBest && !completed.some(c=>c.visionId===checkpointBest.visionId &&
+        c.evaluation.skillId===checkpointBest.evaluation.skillId && CompanionSearch.compareCandidates(c,checkpointBest)<=0))completed.push(checkpointBest);
+      completed.sort(CompanionSearch.compareCandidates);
       const seen=new Set(),results=[];
       for(const c of completed){
         const key=`${c.visionId}:${c.evaluation.skillId}`;
@@ -107,12 +186,18 @@ self.onmessage = async event => {
         member.evaluation={...member.evaluation,...(reasons.size?{searchTruncated:true}:{}),
           warnings:[...new Set([...(model.globalWarnings || []),...(member.evaluation.warnings || []),
             ...(reasons.size?['The search was bounded. This is the best setup found among the combinations checked.']:[])])]};
-        member.abilityReasons=model.explainAbilities(member);
+        stage='Checking equipped abilities';report();
+        member.abilityReasons=finishExpired()?[]:model.explainAbilities(member,{...quick,shouldStop:finishExpired});
       }
       const baseline=event.data.baseline;
-      const before=baseline?model.evaluate({characterId:event.data.characterId,visionId:baseline.visionId,equipment:baseline,
-        current:true,equippedSkillIds:baseline.equippedSkillIds || []}):null;
-      self.postMessage({id,type:'result',result:{results,before,current:currentOf(model,snapshot,event.data.characterId),scenario:model.scenario,modelEvidence:model.evidence,
+      const fixed=(equipment,skills)=>equipment && !finishExpired()?model.evaluate({...quick,characterId:event.data.characterId,visionId:equipment.visionId,equipment,
+        current:true,equippedSkillIds:skills,shouldStop:finishExpired}):null;
+      stage='Comparing the draft and saved setup';report('',true);
+      const before=fixed(baseline,baseline?.equippedSkillIds || []);
+      const current=fixed(saved?.equipment,saved?.equippedSkillIds);
+      if(timeLimited)for(const c of results)c.evaluation.searchTruncated=true;
+      self.postMessage({id,type:'result',result:{results,before,current:current?.valid?current:null,scenario:model.scenario,modelEvidence:model.evidence,
+        timeLimited,visionsSeeded:seeded.size,visionsCompared:compared.size,totalVisions:options.visionIds.length,
         approximate:reasons.size>0 || results.some(c=>c.evaluation.searchTruncated || c.evaluation.jointSearchTruncated),
         reasons:[...reasons],gearEvaluations,elapsedMs:Math.round(performance.now()-start)}});
       return;
