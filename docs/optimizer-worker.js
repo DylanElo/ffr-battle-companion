@@ -56,7 +56,7 @@ self.onmessage = async event => {
       const reasons=new Set();
       let gearEvaluations=0;
       const limit=Number(options.characterSearchMs)>0?Number(options.characterSearchMs):Infinity;
-      const searchEnd=start+.72*limit,finishEnd=start+.90*limit;
+      const searchEnd=start+.72*limit,finishEnd=start+.90*limit,comparisonEnd=start+.96*limit;
       const fullBudget=options.characterSearchMs===0;
       const seeded=new Set(),compared=new Set();
       let timeLimited=false,lastProgress=-Infinity,stage='',visionLabel='',checked=0,visionEnd=Infinity,probeMs=0,shortened=false;
@@ -190,11 +190,23 @@ self.onmessage = async event => {
         member.abilityReasons=finishExpired()?[]:model.explainAbilities(member,{...quick,shouldStop:finishExpired});
       }
       const baseline=event.data.baseline;
-      const fixed=(equipment,skills)=>equipment && !finishExpired()?model.evaluate({...quick,characterId:event.data.characterId,visionId:equipment.visionId,equipment,
-        current:true,equippedSkillIds:skills,shouldStop:finishExpired}):null;
+      const selected=ids=>(ids || []).filter(id=>id>0);
+      const assignment=(gear,skills)=>gear && JSON.stringify([gear.visionId,gear.weaponId,gear.armorId,gear.accessoryIds || [],selected(skills)]);
+      const same=baseline && saved?.equipment && assignment(baseline,baseline.equippedSkillIds)===assignment(saved.equipment,saved.equippedSkillIds);
+      const fixed=(equipment,skills,end)=>{
+        const shouldStop=()=>expired(end);
+        if(!equipment || shouldStop())return null;
+        const evaluated=model.evaluate({...quick,characterId:event.data.characterId,visionId:equipment.visionId,equipment,
+          current:true,equippedSkillIds:selected(skills),shouldStop});
+        return evaluated?.valid?evaluated:null;
+      };
       stage='Comparing the draft and saved setup';report('',true);
-      const before=fixed(baseline,baseline?.equippedSkillIds || []);
-      const current=fixed(saved?.equipment,saved?.equippedSkillIds);
+      // The recommendation and its explanations stop before this reserved comparison window.
+      // Different saved and draft assignments each get time; identical assignments share the result.
+      const now=performance.now();
+      const draftEnd=!same && saved?.equipment?now+(comparisonEnd-now)/2:comparisonEnd;
+      const before=fixed(baseline,baseline?.equippedSkillIds,draftEnd);
+      const current=same?before:fixed(saved?.equipment,saved?.equippedSkillIds,comparisonEnd);
       if(timeLimited)for(const c of results)c.evaluation.searchTruncated=true;
       self.postMessage({id,type:'result',result:{results,before,current:current?.valid?current:null,scenario:model.scenario,modelEvidence:model.evidence,
         timeLimited,visionsSeeded:seeded.size,visionsCompared:compared.size,totalVisions:options.visionIds.length,

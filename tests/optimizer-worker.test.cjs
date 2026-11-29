@@ -96,6 +96,32 @@ test('single worker compares the pre-Build draft with its exact fixed abilities 
   assert.equal(call.equipment,baseline);
 });
 
+test('saved and draft comparisons share one model call after finalist time ends, including missing Visions',async()=>{
+  for(const known of [true,false]){
+    let now=0;const calls=[],messages=[];
+    const gear={weaponId:7,armorId:17,visionId:13521,accessoryIds:[3,4]};
+    const model={explainAbilities:()=>[],evaluate(args){
+      calls.push(args);assert.equal(args.current,true);assert.equal(args.shouldStop(),false);
+      assert.deepEqual(Array.from(args.equippedSkillIds),[8,9]);now+=26;
+      assert.equal(args.shouldStop(),false);
+      return known?{valid:true,fightDamage:149836}:{valid:false,reason:'Missing Vision'};
+    }};
+    const context={performance:{now:()=>now},importScripts(){},fetch:async()=>({ok:true,json:async()=>({})}),
+      self:{postMessage:m=>messages.push(m)},CompanionBattle:{createModel:()=>model},CompanionSearch:{
+        compareCandidates:require('../docs/search.js').compareCandidates,buildCandidates(){now=910;return [];}}};
+    vm.runInNewContext(source,context);
+    await context.self.onmessage({data:{id:1,mode:'single',characterId:1,enemyId:1,available:[],
+      options:{characterSearchMs:1000},catalog:{enemies:[{id:1}],visions:known?[{id:13521}]:[]},
+      snapshot:{characters:[{id:1,equipment:gear,equippedSkillIds:[8,-1,9,-1]}],resonances:[{id:13521}]},
+      baseline:{...gear,accessoryIds:[3,4],equippedSkillIds:[8,9]}}});
+    const result=messages.find(m=>m.type==='result').result;
+    assert.equal(calls.length,1);
+    assert.equal(result.current,result.before);
+    if(known)assert.equal(result.before.fightDamage,149836);else assert.equal(result.before,null);
+    assert.ok(now<1000);
+  }
+});
+
 test('unlock worker routes an isolated preview without invoking the ordinary build search',async()=>{
   const messages=[],build={visionId:100,weaponId:10},snapshot={characters:[]},catalog={enemies:[{id:1}]};
   const output={results:[{required:95}],checked:1,total:1};

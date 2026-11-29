@@ -1,7 +1,7 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=6';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=1';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=70';
+import {createOptimizerController} from './optimizer-controller.js?v=71';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation} from './build-details.js?v=14';
 import {shareCard, partyImage} from './share-image.js?v=7';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=8';
@@ -347,7 +347,7 @@ function findUnlocks() {
   if (refusal) { ui.unlocks = {error: refusal}; render(); return; }
   const id = unlockRun, charId = ui.charId, g = goalFor(charId);
   ui.unlocks = {busy: true, progress: 'Checking your owned Resonances…'};
-  const worker = unlockWorker = new Worker(new URL('./optimizer-worker.js?v=67', import.meta.url));
+  const worker = unlockWorker = new Worker(new URL('./optimizer-worker.js?v=68', import.meta.url));
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
     if (e.data.type === 'progress') ui.unlocks.progress = e.data.message;
@@ -375,7 +375,7 @@ function deepSearch() {
   const pinned = !!(pins.locks.visionId || pins.locks.weaponId || pins.locks.armorId || pins.locks.accessoryIds.length || pins.locks.skillIds.length);
   const limitMs=characterSearchMs(), startedAt=Date.now();
   ui.deep = { busy: true, progress: 'Starting…', startedAt, limitMs, before, beforeReason, enemyId, goals, pinned, request: g, pick: 0 };
-  const worker = deepWorker = new Worker(new URL('./optimizer-worker.js?v=67', import.meta.url));
+  const worker = deepWorker = new Worker(new URL('./optimizer-worker.js?v=68', import.meta.url));
   let checkpoint = null, previewAt = 0, previewPending = false;
   const finish = (result,status='ready',note='') => {
     ui.deep = { results: result.results, current: result.current, before, beforeReason, beforeEvaluation: result.before,
