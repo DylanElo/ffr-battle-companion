@@ -92,12 +92,13 @@ test('two-minute search keeps a stronger completed preview when finalization ret
   assert.ok([...timers.values()].some(timer=>timer.ms===120000));
   const build=(weaponId,score)=>({equipment:{weaponId},score,evaluation:{score}});
   worker.onmessage({data:{id,type:'checkpoint',result:{results:[build(90,140)]}}});
-  worker.onmessage({data:{id,type:'result',result:{results:[build(50,120)],timeLimited:true,
+  worker.onmessage({data:{id,type:'result',result:{results:[build(50,120)],timeLimited:true,reasons:['ability search bound'],
     gearEvaluations:100,visionsSeeded:20,visionsCompared:17,totalVisions:20}}});
   assert.equal(context.draft.weaponId,90);
   assert.equal(context.ui.deep.status,'limited');
   assert.equal(context.ui.deep.gearEvaluations,100);
   assert.equal(context.ui.deep.visionsCompared,17);
+  assert.deepEqual([...context.ui.deep.searchReasons],['ability search bound']);
   assert.equal(timers.size,0);
 });
 

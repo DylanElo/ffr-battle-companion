@@ -16,7 +16,9 @@
 
 Search abilities by name or description, filter by type, or show only those you can equip now. Equipped abilities and the AP/slot meter stay visible.
 
-Character **Build** uses the full evaluation budget by default, with no time limit. You can see the current Resonance, the number of gear evaluations and the best completed build while it runs. **Stop and keep best** uses that build immediately. To set a time limit, choose 30 seconds or two minutes under **Search time**. Open a result’s details to compare it with your pre-Build draft. **Restore pre-Build draft** brings back its gear, abilities and pins. **Try selected result** reapplies the recommendation.
+Character **Build** defaults to no time limit. The main search uses up to 5,000 gear evaluations across the eligible Resonances. It checks starting gear and tries up to 250 gear changes per Resonance. The result shows how many checks ran and which choices the search shortlisted. Other combinations may score higher.
+
+You can see the current Resonance and best completed build while the search runs. **Stop and keep best** uses that build immediately. To set a time limit, choose 30 seconds or two minutes under **Search time**. Open a result’s details to compare it with your pre-Build draft. **Restore pre-Build draft** brings back its gear, abilities and pins. **Try selected result** reapplies the recommendation.
 
 When loading a newer save, use **Continue plans from another save** to select your previous workspace. Valid plans, pins and goals carry forward after checking current ownership, learned abilities and shared gear. Existing plans and unsaved edits are preserved; rejected plans remain in the original workspace with their conflicts listed.
 

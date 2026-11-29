@@ -96,6 +96,77 @@ test('single worker compares the pre-Build draft with its exact fixed abilities 
   assert.equal(call.equipment,baseline);
 });
 
+for(const full of [true,false])test((full?'Full':'Timed')+' finalist command comparison preserves the equipment, paid abilities and pins',async()=>{
+  const messages=[],sweeps=[],explained=[],gearChecks=[];
+  const candidates=[100,90,80,70].map((score,index)=>({
+    characterId:1,visionId:100,equipment:{visionId:100,weaponId:10+index,armorId:21,accessoryIds:[33,-1]},
+    score,key:'gear'+index,gearReasons:[{itemId:10+index,scoreDelta:index+1}],
+    evaluation:{valid:true,score,skillId:1000+index,equippedSkillIds:[500,600+index],skillCost:40,recipeLabel:'Single command '+index}
+  }));
+  const saved={visionId:100,weaponId:22,armorId:25,accessoryIds:[44]};
+  const savedCopy=JSON.stringify(saved);
+  let modelOptions;
+  const model={scenario:{rounds:5},globalWarnings:[],evidence:{},
+    evaluate:args=>{
+      if(args.current){
+        assert.equal(args.quickSearch,!full,'the saved build uses the same command search depth as the finalists');
+        return {valid:true,score:1};
+      }
+      if(args.fixedRoute){
+        gearChecks.push(args.fixedRoute.recipeLabel);
+        assert.equal(args.equipment.weaponId,-1);
+        assert.deepEqual([...args.equippedSkillIds],[601,500]);
+        return {valid:true,score:120};
+      }
+      sweeps.push(args);
+      assert.equal(modelOptions.goals[0],'damage');
+      assert.equal(args.quickSearch,undefined);
+      assert.equal(args.fixedRoute,undefined);
+      assert.equal(args.fixedActionId,undefined);
+      assert.deepEqual([...args.lockedSkillIds],[500]);
+      const i=args.equipment.weaponId-10,prior=candidates[i];
+      assert.equal(args.characterId,prior.characterId);
+      assert.equal(args.visionId,prior.visionId);
+      assert.deepEqual(args.equipment,prior.equipment);
+      assert.deepEqual([...args.equippedSkillIds],prior.evaluation.equippedSkillIds);
+      if(i===0)return {...prior.evaluation,score:99}; // Never replace a stronger incumbent.
+      if(i===2)return {...prior.evaluation,valid:false,score:250};
+      return {...prior.evaluation,score:135,skillId:1000,recipeLabel:'Mixed commands',equippedSkillIds:[601,500]};
+    },
+    explainAbilities:member=>{explained.push(member.evaluation.recipeLabel);return [member.evaluation.recipeLabel];}
+  };
+  const context={importScripts(){},performance:{now:()=>0},self:{postMessage:message=>messages.push(message)},
+    CompanionBattle:{createModel:(_c,_s,_enemy,options)=>{modelOptions=options;return model;}},
+    CompanionSearch:{compareCandidates:require('../docs/search.js').compareCandidates,
+      buildCandidates:(_c,_s,_id,callbacks,opts)=>{
+        if(opts.maxEvaluations===1)return [];
+        callbacks.candidate(candidates[0]);return candidates;
+      },finalizeBuilds:(_c,_s,members,stock,callbacks)=>{
+        const member=members[0];
+        if(member.evaluation.recipeLabel!=='Mixed commands')return members;
+        assert.deepEqual(Array.from(stock,([id,count])=>[id,count]),[[11,1],[21,1],[33,1]],'comparison cannot spend stock on filling the empty slot');
+        const without=callbacks.evaluate({characterId:member.characterId,visionId:member.visionId,
+          equipment:{...member.equipment,weaponId:-1},equippedSkillIds:member.evaluation.equippedSkillIds});
+        return [{...member,gearReasons:[{itemId:11,scoreDelta:member.score-without.score},{itemId:-1,reason:'reserved-or-used'}]}];
+      }}};
+  vm.runInNewContext(source,context);
+  await context.self.onmessage({data:{id:1,mode:'single',characterId:1,enemyId:1,available:[],
+    catalog:{skillRules:{},enemies:[{id:1}],visions:[{id:100}]},snapshot:{characters:[{id:1,equipment:saved,equippedSkillIds:[99]}],resonances:[{id:100}]},
+    options:{goals:['damage'],characterSearchMs:full?0:15000,maxEvaluations:5000,locks:{skillIds:[500]}}}});
+  const result=messages.find(m=>m.type==='result')?.result;
+  assert.ok(result,JSON.stringify(messages));
+  assert.deepEqual(sweeps.map(args=>args.equipment.weaponId),full?[10,11,12]:[]);
+  assert.deepEqual(messages.filter(m=>m.type==='checkpoint').map(m=>m.result.results[0].score),full?[100,135]:[100]);
+  assert.deepEqual(Array.from(result.results,m=>m.score),full?[135,80,70]:[100,90,80]);
+  assert.deepEqual(Array.from(result.results,m=>m.evaluation.recipeLabel),explained);
+  assert.equal(result.results[0].gearReasons[0].itemId,full?11:10);
+  assert.equal(result.results[0].gearReasons[0].scoreDelta,full?15:1);
+  assert.deepEqual(gearChecks,full?['Mixed commands']:[]);
+  assert.deepEqual([...result.results[0].equipment.accessoryIds],[33,-1]);
+  assert.equal(result.results[0].gearReasons.length,1);
+  assert.equal(JSON.stringify(saved),savedCopy);
+});
+
 test('saved and draft comparisons share one model call after finalist time ends, including missing Visions',async()=>{
   for(const known of [true,false]){
     let now=0;const calls=[],messages=[];

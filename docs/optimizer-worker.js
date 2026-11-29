@@ -173,15 +173,54 @@ self.onmessage = async event => {
         });
       if(checkpointBest && !completed.some(c=>c.visionId===checkpointBest.visionId &&
         c.evaluation.skillId===checkpointBest.evaluation.skillId && CompanionSearch.compareCandidates(c,checkpointBest)<=0))completed.push(checkpointBest);
-      completed.sort(CompanionSearch.compareCandidates);
-      const seen=new Set(),results=[];
-      for(const c of completed){
-        const key=`${c.visionId}:${c.evaluation.skillId}`;
-        if(seen.has(key))continue;
-        seen.add(key);results.push(c);
-        if(results.length===3)break;
+      const leadingAttacks=rows=>{
+        const seen=new Set(),leaders=[];
+        for(const candidate of rows.slice().sort(CompanionSearch.compareCandidates)){
+          const key=`${candidate.visionId}:${candidate.evaluation.skillId}`;
+          if(seen.has(key))continue;
+          seen.add(key);leaders.push(candidate);
+          if(leaders.length===3)break;
+        }
+        return leaders;
+      };
+      let results=leadingAttacks(completed);
+      if(fullBudget && results.length){
+        stage='Comparing command sequences on the finalists';visionLabel='';
+        const buildKey=member=>JSON.stringify([member.characterId,member.visionId,member.equipment.weaponId,member.equipment.armorId,
+          member.equipment.accessoryIds,member.evaluation.equippedSkillIds.slice().sort((a,b)=>a-b)]);
+        const improved=new Map();
+        for(const [index,member] of results.entries()){
+          report((index+1)+'/'+results.length,true);
+          const key=buildKey(member);
+          if(improved.has(key))continue;
+          const evaluation=model.evaluate({characterId:member.characterId,visionId:member.visionId,equipment:member.equipment,
+            equippedSkillIds:member.evaluation.equippedSkillIds,lockedSkillIds:locks.skillIds});
+          if(!evaluation?.valid || !Array.isArray(evaluation.equippedSkillIds) || !Number.isFinite(evaluation.score) || evaluation.score<=member.score)continue;
+          // Deltas on the previous sequence are stale. Rebuild them for the retained finalists below.
+          const candidate={...member,score:evaluation.score,evaluation,gearReasons:undefined};
+          if(buildKey(candidate)!==key)continue;
+          improved.set(key,candidate);checkpoint(candidate);
+        }
+        if(improved.size){
+          results=leadingAttacks(completed.map(member=>{
+            const candidate=improved.get(buildKey(member));
+            return candidate && candidate.score>member.score?candidate:member;
+          }));
+          for(const member of results){
+            if(improved.get(buildKey(member))!==member)continue;
+            // Limit this pass to the fitted items so empty slots stay empty. The finalizer
+            // measures the new sequence with each piece removed, using the same paid abilities.
+            const fitted=new Map();
+            for(const id of [member.equipment.weaponId,member.equipment.armorId,...member.equipment.accessoryIds]){
+              if(id>0)fitted.set(id,(fitted.get(id)||0)+1);
+            }
+            const explained=CompanionSearch.finalizeBuilds(catalog,snapshot,[member],fitted,{
+              evaluate:args=>evaluateGear(args,member.evaluation,finishExpired),enemy,
+              options:{...options,maxEvaluations:Math.min(options.maxEvaluations ?? 5000,40)}})[0];
+            member.gearReasons=explained?.gearReasons?.filter(row=>row.itemId>0);
+          }
+        }
       }
-      results.sort(CompanionSearch.compareCandidates);
       for(const member of results){
         member.evaluation={...member.evaluation,...(reasons.size?{searchTruncated:true}:{}),
           warnings:[...new Set([...(model.globalWarnings || []),...(member.evaluation.warnings || []),
@@ -196,7 +235,7 @@ self.onmessage = async event => {
       const fixed=(equipment,skills,end)=>{
         const shouldStop=()=>expired(end);
         if(!equipment || shouldStop())return null;
-        const evaluated=model.evaluate({...quick,characterId:event.data.characterId,visionId:equipment.visionId,equipment,
+        const evaluated=model.evaluate({...quick,quickSearch:!fullBudget,characterId:event.data.characterId,visionId:equipment.visionId,equipment,
           current:true,equippedSkillIds:selected(skills),shouldStop});
         return evaluated?.valid?evaluated:null;
       };
