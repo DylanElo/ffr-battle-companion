@@ -39,8 +39,10 @@ function fixture() {
   return {context, workers, timers, start, change, click};
 }
 
-test('normal Build has a 30-second limit even when the worker stops sending messages', () => {
-  const {context, timers, start} = fixture(), before = JSON.stringify(context.draft), worker = start();
+test('an explicitly selected 30-second limit also stops a silent worker', () => {
+  const {context, timers, start, change} = fixture(), before = JSON.stringify(context.draft);
+  change({id:'deep-search-limit',value:'30000'});
+  const worker=start();
   assert.equal(worker.message.options.characterSearchMs,30000);
   assert.equal(worker.message.options.maxEvaluations,5000);
   assert.equal(worker.terminated,undefined);
@@ -54,7 +56,8 @@ test('normal Build has a 30-second limit even when the worker stops sending mess
 });
 
 test('the time limit keeps a completed legal build and ignores a late result for the terminated run', () => {
-  const {context,timers,start}=fixture();
+  const {context,timers,start,change}=fixture();
+  change({id:'deep-search-limit',value:'30000'});
   context.applyBuildResult=(before,result)=>({draft:{...before,...result.equipment},dropped:[]});
   const worker=start(),deadline=[...timers.values()].find(timer=>timer.ms===30000);
   worker.onmessage({data:{id:worker.message.id,type:'checkpoint',result:{results:[{equipment:{weaponId:90},evaluation:{score:12}}]}}});
@@ -67,11 +70,11 @@ test('the time limit keeps a completed legal build and ignores a late result for
   assert.equal(context.draft.weaponId,90);
 });
 
-test('progress updates only the live status and the full search budget remains available', () => {
-  const {context,timers,start,change}=fixture(),line={textContent:''};
-  change({id:'deep-search-limit',value:'0'});
+test('Build defaults to the full evaluation budget without a clock deadline and updates progress in place', () => {
+  const {context,timers,start}=fixture(),line={textContent:''};
   const worker=start();
   assert.equal(worker.message.options.characterSearchMs,0);
+  assert.equal(worker.message.options.maxEvaluations,5000);
   assert.equal(timers.size,1);
   assert.ok([...timers.values()].every(timer=>timer.ms===1000));
   context.document.getElementById=id=>id==='deep-progress'?line:null;
@@ -106,7 +109,7 @@ test('Build keeps its completed checkpoint as preview until explicitly stopped',
   assert.equal(context.ui.deep.busy, true); assert.equal(context.draft.weaponId, 10);
   assert.equal(context.ui.deep.results[0].equipment.weaponId,90);
   assert.equal(worker.terminated,undefined);
-  assert.ok([...timers.values()].some(timer=>timer.ms===30000));
+  assert.deepEqual([...timers.values()].map(timer=>timer.ms),[1000]);
 });
 
 test('Stop keeps the completed preview, original restore draft, and ignores a late worker result', () => {

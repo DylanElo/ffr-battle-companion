@@ -326,8 +326,8 @@ function takenVisions() {
 // abilities and passives), scored on predicted damage or stagger. Runs in the search worker.
 let deepWorker = null, deepRun = 0, deepStop = null;
 let deepDeadline = null, deepClock = null;
-const characterSearchLimits = [30000, 120000, 0];
-const characterSearchMs = () => characterSearchLimits.includes(ui.characterSearchMs) ? ui.characterSearchMs : characterSearchLimits[0];
+const characterSearchLimits = new Map([[0,'Full search budget (no time limit)'],[30000,'30 seconds'],[120000,'2 minutes']]);
+const characterSearchMs = () => characterSearchLimits.has(ui.characterSearchMs) ? ui.characterSearchMs : 0;
 function buildTimeText(search) {
   const elapsed = Math.floor((Date.now()-search.startedAt)/1000);
   return search.limitMs ? `${elapsed}s of ${search.limitMs/1000}s` : `${elapsed}s elapsed`;
@@ -587,7 +587,7 @@ function deepPanel(native) {
       ${incomingControls('deep', g, g.enemyId !== 'general', busy)}
     </details>
     ${locked ? `<p class="dim small">Builds around ${h(name('visions', draft.visionId))}.</p>` : ''}
-    <div class="toolbar"><label class="small">Search time <select id="deep-search-limit" ${busy?'disabled':''}>${[[30000,'30 seconds'],[120000,'2 minutes'],[0,'Full search budget']].map(([value,label])=>opt(value,label,characterSearchMs()===value)).join('')}</select></label>
+    <div class="toolbar"><label class="small">Search time <select id="deep-search-limit" ${busy?'disabled':''}>${[...characterSearchLimits].map(([value,label])=>opt(value,label,characterSearchMs()===value)).join('')}</select></label>
       ${busy ? `<span class="dim small"><span id="deep-progress" role="status">${h(d.progress)}</span> · <span id="deep-search-time">${h(buildTimeText(d))}</span></span><button type="button" id="deep-cancel" data-key="deep-cancel">${d.results?.length?'Stop and keep best':'Stop'}</button>`
       : `<button type="button" class="primary" id="deep" data-key="deep-cancel">Build</button><button type="button" id="saved-gear">Reset</button>${d.before && d.results?.length ? `<button type="button" id="restore-build" ${d.restored ? 'disabled' : ''}>Restore pre-Build draft</button>${d.restored ? '<button type="button" id="retry-build">Try selected result</button>' : ''}` : ''}`}</div>
     ${d.error ? `<p class="bad small" role="alert">${h(d.error)}</p>` : ''}
@@ -1146,7 +1146,7 @@ document.addEventListener('change', e => {
   else if (t.id === 'reserve') { cancelDeep(); ui.deep = null; ui.reserve = t.checked; }
   else if (t.name === 'deep-goal') { cancelDeep(); ui.deep = null; const cur = goalFor(ui.charId).goals; setGoal(ui.charId, { goals: t.checked ? [...cur, t.value] : cur.filter(x => x !== t.value) }); }
   else if (t.id === 'next-enemy') { if (t.value !== 'general') ui.enemyId = +t.value; optimizerController.setAgainst(t.value === 'general' ? 'general' : 'enemy'); }
-  else if (t.id === 'deep-search-limit') { if(!ui.deep?.busy && characterSearchLimits.includes(Number(t.value))) ui.characterSearchMs=Number(t.value); }
+  else if (t.id === 'deep-search-limit') { if(!ui.deep?.busy && characterSearchLimits.has(Number(t.value))) ui.characterSearchMs=Number(t.value); }
   else if (t.id === 'deep-incoming-mode') { setGoal(ui.charId, { incomingMode: t.value }); cancelDeep(); ui.deep = null; }
   else if (t.id === 'deep-incoming-damage') { setGoal(ui.charId, { incomingDamage: t.value }); cancelDeep(); ui.deep = null; }
   else if (t.id === 'deep-incoming-type') { setGoal(ui.charId, { incomingType: t.value }); cancelDeep(); ui.deep = null; }
