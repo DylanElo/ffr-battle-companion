@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=30', 'passives.js?v=31', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=2', 'battle.js?v=55', 'search.js?v=42', 'exhaustive-search.js?v=2', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=31', 'passives.js?v=32', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=4', 'battle.js?v=57', 'search.js?v=43', 'exhaustive-search.js?v=2', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress){
@@ -182,6 +182,7 @@ self.onmessage = async event => {
       return;
     }
     options.jointOptimization=true;
+    if(event.data.mode!=='single')delete options.assumedEffects;
     const makeModel=searchSnapshot=>{
       const model=CompanionBattle.createModel(catalog,searchSnapshot,enemy,{...options,includeSupportOptions:true,fillAbilitySlots:event.data.mode==='single'});
       if(model.requestError)throw new Error(model.requestError);
@@ -427,6 +428,55 @@ self.onmessage = async event => {
       const result=model.evaluate({...args,onSearchProgress:part=>activity(args,part)});
       memberChecks++;return result;
     };
+    const paidSources=new Map([...(catalog.skills || []),...(catalog.masterSkills || [])].map(row=>[row.id,row]));
+    const providerAssignments=member=>{
+      const prepared=model.prep(member.characterId,member.visionId);
+      const supplied=new Set((member.evaluation.effectProviders || []).filter(row=>!row.blockedReason).map(row=>row.status));
+      const missing=(prepared.requestedProviders || []).filter(row=>!row.blockedReason && !supplied.has(row.status));
+      if(!missing.length)return [];
+      const sources=[];
+      for(const id of [...prepared.learn.learnedActiveIds,...prepared.learn.masterSkillIds]){
+        const skill=paidSources.get(id);
+        if(!skill)continue;
+        const grants=skill.grants?.activeIds || [id];
+        const statuses=[...new Set(missing.filter(row=>grants.includes(row.skillId)).map(row=>row.status))].sort();
+        if(statuses.length)sources.push({id,statuses,cost:Number(skill.equipCost) || 0});
+      }
+      sources.sort((a,b)=>b.statuses.length-a.statuses.length || a.cost-b.cost || a.id-b.id);
+      const considered=new Set(),distinct=[];
+      for(const source of sources){
+        const key=source.statuses.join(',');
+        if(!considered.has(key)){considered.add(key);distinct.push(source);}
+      }
+      // Try a package covering multiple requests and smaller affordable fallbacks.
+      const covered=new Set(),bundle=[];
+      for(const source of distinct)if(source.statuses.some(status=>!covered.has(status))){
+        bundle.push(source.id);
+        for(const status of source.statuses)covered.add(status);
+      }
+      const trials=distinct.map(source=>[source.id]);
+      if(bundle.length>1)trials.unshift(bundle);
+      return trials.slice(0,6);
+    };
+    const preparedModels=new Map();
+    const requestedLoadout=member=>{
+      const {characterId,visionId,equipment}=member;
+      const assumedEffects=options.effectRequests?.[characterId];
+      if(!Array.isArray(assumedEffects) || !assumedEffects.length)return null;
+      if(!preparedModels.has(characterId)){
+        const previewOptions={...options,partySize:1,assumedEffects};
+        delete previewOptions.effectRequests;
+        preparedModels.set(characterId,CompanionBattle.createModel(catalog,snapshot,enemy,previewOptions));
+      }
+      const args={characterId,visionId,equipment};
+      const preview=preparedModels.get(characterId).evaluate({...args,jointAbilityBudget:12,quickSearch:true,onSearchProgress:part=>activity(args,part)});
+      memberChecks++;
+      if(!preview.valid || !Array.isArray(preview.equippedSkillIds))return null;
+      // Pass the paid abilities and attack ID only. Every leaf and its damage are
+      // rebuilt on the party model with its own actual starting state.
+      const evaluation=evaluateMember({...args,equippedSkillIds:preview.equippedSkillIds,fixedActionId:preview.skillId,quickSearch:true});
+      return {evaluation,preparedScore:preview.score};
+    };
     const scoreParty=(members,context={})=>{
       activity(null,{stage:'Scoring '+members.length+' party members'});
       const result=model.evaluateParty(members,{...context,onSearchProgress:part=>activity(null,part)});
@@ -467,6 +517,8 @@ self.onmessage = async event => {
       checkpoint:completed=>self.postMessage({id,type:'checkpoint',result:{...describeParties(completed,model),approximate:true,scenario:model.scenario,modelEvidence:model.evidence,
         reasons:[...(completed.reasons || []),'This legal party was fully scored before the search finished.']}}),
       evaluate:evaluateMember,
+      requestedLoadout,
+      providerAssignments,
       evaluateGear:(args,seed)=>evaluateMember({...args,equippedSkillIds:seed.equippedSkillIds,fixedRoute:seed}),
       refine:evaluateMember,evaluateParty:scoreParty,
       enemy,options

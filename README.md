@@ -10,6 +10,10 @@
 3. **Keep as plan**, then move on to the next character: gear you have kept is reserved.
 4. **Equip in my save**, then swap the downloaded file into your save folder.
 
+The **Bosses** page includes every unit flagged as a boss in the game’s Enemy and Boss categories. Alternate forms and rematches keep their own stats. Entries that share an English name and level show their base HP and unit ID. Clear **Bosses only** to find unflagged targets such as limbs and adds.
+
+**Battle setup** in the character builder lets you choose buffs on the character and debuffs on the enemy. It shows the current loadout’s automatic opening effects. The individual forecast assumes your selections stay active through the fight. Choose **Find a party for Sakura** (or the character you are building), then run the search in **Team ideas**. The party prioritizes the requested effects, spends the providers’ actions and MP, and reports how often each effect was active before the recipient’s turn. Use **Effects to supply** to include another character’s saved requests.
+
 **Team ideas** compares damage and durability by default. It can spend a character’s turn healing a wounded ally or protecting the party if that improves the forecast. Select **Ally healing**, **Ally protection**, or **Offensive support** to prioritise a role. **Must have** requires an affordable command that can help a teammate. Expand a result to see the caster, skill, targets and costs.
 
 **Game data** shows how many of your owned Resonances the builder recognises. The built-in catalog covers the stock game. To use a Studio installation, run `python tools/export-installed-catalog.py --output ../installed-catalog.json` from this checkout, then choose **Game data → Import installed catalog**. You can specify a Studio engine directory with `--engine`. The catalog and save stay in the browser. Unknown owned IDs are listed so you can see which kits and permanent bonuses the estimate misses.
@@ -57,5 +61,6 @@ Static files in [`docs/`](docs), no build step: `python -m http.server -d docs`.
 - [`docs/damage.js`](docs/damage.js), [`docs/passives.js`](docs/passives.js) and [`docs/stats.js`](docs/stats.js): native-formula damage, supported effect rules and saved-progression stat derivation.
 - [`docs/battle.js`](docs/battle.js) and [`docs/search.js`](docs/search.js): legal loadouts and the shared-inventory party search, in a Web Worker. Every character gets a share of the candidate time budget before teams are ranked. The beam ranks parties on a few reproducible samples (members' own scores after its deadline), and every party shown is re-scored on all of them.
 - [`docs/data/catalog.json`](docs/data/catalog.json): game tables (Resonances, skills, passives, equipment, characters, enemies), generated locally from an installed copy of the game.
+- Run `python tools/export-stock-enemies.py --check` to compare the bundled hostile units and portrait map against the extracted game tables and English localization. Omit `--check` to refresh them.
 - Asset links carry `?v=` cache versions. Bump a file's version in every reference when it changes; `tests/asset-versions.test.cjs` fails on unversioned or mismatched references.
 - The page allows only its own scripts, styles, fonts and data (Content-Security-Policy in `index.html`). The Chivo font is bundled under the [SIL Open Font License](docs/fonts/OFL.txt).

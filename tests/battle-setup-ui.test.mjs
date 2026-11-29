@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {characterBattleSetup,characterEffectResult,partyBattleSetup,effectCoverageDetails} from '../docs/battle-setup-ui.js';
+import core from '../docs/core.js';
+
+const sakura={id:1005,name:'Sakura'};
+const nichol={id:1006,name:'Nichol'};
+const choices=[{status:'AttackUp',side:'ally',name:'Bravery'},{status:'MindDown',side:'enemy',name:'Deshell'}];
+const characters=new Map([sakura,nichol].map(member=>[member.id,member]));
+
+test('saved character goals keep valid unique status keys and support older workspaces',()=>{
+  assert.deepEqual(core.normalizeGoal({assumedEffects:['AttackUp','AttackUp',null,'<bad>','MindDown']}).assumedEffects,['AttackUp','MindDown']);
+  assert.deepEqual(core.normalizeGoal({}).assumedEffects,[]);
+});
+
+test('character setup distinguishes equipment duration from an assumed effect and carries a recipient to Team ideas',()=>{
+  const view=characterBattleSetup({character:sakura,choices,opening:[{name:'Concentrate',duration:3}],selected:['MindDown']});
+  assert.match(view,/Active at the start.*Concentrate \(3 turns\)/);
+  assert.match(view,/data-assume-effect="MindDown"[^>]*checked/);
+  assert.match(view,/data-plan-effects="1005"/);
+  const party=partyBattleSetup({people:[sakura,nichol],characters,plans:{1005:['MindDown']},choices,fixed:[1005]});
+  assert.match(party,/Effects to supply · Sakura/);
+  assert.match(party,/data-optimizer-lock="1005"[^>]*checked/);
+  assert.match(party,/Deshell/);
+});
+
+test('party result names the recipients, actual providers, and late or unavailable requests',()=>{
+  const indexes={characters,skills:new Map([[230090,{name:'Deshell'}]]),passives:new Map()};
+  const view=effectCoverageDetails([
+    {characterId:1005,status:'MindDown',state:'partial',coveredActions:2,totalActions:3,roundCoverage:[0,1,1],providers:[{characterId:1006,skillId:230090,supplied:true},{characterId:1005,skillId:230090,supplied:false}]},
+    {characterId:1005,status:'AttackUp',state:'unavailable',coveredActions:0,totalActions:3,providers:[],reason:'No equipped provider'}
+  ],indexes,choices);
+  assert.match(view,/Sakura · Deshell.*66.7% of forecast rounds.*Supplied by Nichol · Deshell/);
+  assert.match(view,/Round 1 · 0% \/ Round 2 · 100%/);
+  assert.doesNotMatch(view,/Supplied by Sakura/);
+  assert.match(view,/Sakura · Bravery.*Unavailable.*No equipped provider/);
+});
+
+test('character result reports effective assumptions, immunity and additive passive bonuses',()=>{
+  const view=characterEffectResult(['AttackUp','MindDown'],['AttackUp'],choices,[
+    {kind:'damagePerBuff',value:45,passiveName:'Tip-Top Shape'},
+    {kind:'damagePercent',value:0.00001,badStatusInstances:0,passiveName:'Aggravation'}
+  ]);
+  assert.match(view,/Assumed active.*Bravery/);
+  assert.match(view,/Blocked by immunity · Deshell/);
+  assert.match(view,/Tip-Top Shape \+45 \/ Aggravation \+0</);
+});

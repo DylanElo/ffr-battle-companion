@@ -3,8 +3,8 @@
   const C=typeof module!=='undefined'?require('./core.js'):root.Companion;
   const D=typeof module!=='undefined'?require('./damage.js'):root.NativeDamage;
   const S=typeof module!=='undefined'?require('./stats.js'):root.CompanionStats;
-  // Stock DT_BtlUnitAIParameter, keyed by unit ID. Entries preserve source order, repeated IDs and zero weights.
-  const nativeRows={
+  // Older catalogs omit the per-unit AI pools. Keep their original stock weights for existing imports.
+  const legacyRows={
     113: {"aiId":113,"fight":500130,"pools":[[[500130,30],[500030,30],[500030,10]],[[255000,40],[250010,60],[220280,0],[500020,0]]]},
     159: {"aiId":159,"fight":500130,"pools":[[[500050,30],[500140,40],[501260,0]],[[500560,0],[501050,30],[500130,40]]]},
     160: {"aiId":160,"fight":500090,"pools":[[[501790,40],[501040,60]],[[501600,0],[501050,35],[255080,65],[501700,0],[502080,0],[240030,0],[230080,0],[230190,0],[230030,0],[220280,0]]]},
@@ -40,6 +40,7 @@
     4003: {"aiId":4003,"fight":500140,"pools":[[[500140,60],[501050,40]],[[505940,60],[250020,40],[570230,0],[500900,0]]]},
     4015: {"aiId":4015,"fight":501510,"pools":[[[501510,70],[505940,30]],[[502030,0],[501900,0],[255160,0],[255170,0],[250350,0],[570710,0],[505200,0]]]},
     4021: {"aiId":4021,"fight":501830,"pools":[[[501830,50],[501510,30],[501030,20]],[[501040,0],[571330,0],[502030,0],[571310,0],[250330,0],[250400,0],[255270,0],[501670,0],[250350,0],[230120,0],[501630,0],[500790,0],[571310,0]]]},
+    4023: {"aiId":4023,"fight":500150,"pools":[[[500380,50],[500400,30],[500750,20]],[[571510,0],[500740,0],[571520,40],[571530,30],[505200,30],[500670,0],[500730,0],[571540,0],[571550,0],[505120,0],[502000,0],[500150,0]]]},
   };
   const {clean}=C;
   const statusNames=['None','Poison','Blind','Sleep','Silence','Paralyzation','Confusion','Stoned','Charme','Stop','Berserk','Doom','Slow','InstantDeath','Gravide','AttackDown','DeffenceDown','IntelligenceDown','MindDown'];
@@ -48,36 +49,42 @@
   }
   function profile(enemy,skills,indexes={}){
     const allowed=new Set(enemy.skillIds || []);
-    const source=nativeRows[enemy.id];
-    const native=source && source.aiId===enemy.aiId ? source : null;
+    const source=enemy.ai ? {aiId:enemy.ai.id,pools:enemy.ai.pools} : legacyRows[enemy.id];
+    const native=source && source.aiId===enemy.aiId && Array.isArray(source.pools) ? source : null;
     const available=id=>{
       const skill=skills.get(id);
       return allowed.has(id) && C.isOrdinaryAttack(skill) && ['Physic','Magic'].includes(clean(skill.calcType)) &&
         ['Single','Group','All','Random'].includes(clean(skill.target));
     };
-    // Preserve nondamaging selections as idle turns. Native zero-weight entries are often driven by bespoke scripts.
+    // A missing formula or skill row still occupies its positive draw. No random weight is known for a zero-only AI.
     let pools=(native?.pools || []).map(pool=>pool.filter(([id,weight])=>allowed.has(id) && weight>0)).filter(pool=>pool.length);
-    if(!pools.length){
-      if(native && allowed.has(native.fight))pools=[[[native.fight,1]]];
-      else if(!native && allowed.size)pools=[[...allowed].map(id=>[id,1])];
-    }
+    if(!native && allowed.size)pools=[[...allowed].map(id=>[id,1])];
     pools=pools.map(pool=>{
       const total=pool.reduce((sum,[,weight])=>sum+weight,0);
       return pool.map(([id,weight])=>({id,share:weight/total}));
     });
     const shares=new Map();
-    for(const pool of pools)for(const {id,share} of pool)if(available(id))shares.set(id,(shares.get(id)||0)+share/pools.length);
+    for(const pool of pools)for(const {id,share} of pool)shares.set(id,(shares.get(id)||0)+share/pools.length);
     const describe=id=>{
       const s=skills.get(id);
       return {id,name:s.name,damageType:clean(s.dmgType),element:clean(s.element),target:clean(s.target)};
     };
-    const moves=[...shares].map(([id,share])=>({...describe(id),share}));
+    const moves=[...shares].filter(([id])=>available(id)).map(([id,share])=>({...describe(id),share}));
     const scriptedSkills=native?[...allowed].filter(id=>available(id) && !shares.has(id)).map(describe):[];
+    const other=id=>({id,name:skills.get(id)?.name || `Unknown skill #${id}`,missing:!skills.has(id)});
+    const otherWeightedSkills=[...shares].filter(([id])=>!available(id)).map(([id,share])=>({...other(id),share}));
+    const otherListedSkills=native?[...allowed].filter(id=>!available(id) && !shares.has(id)).map(other):[];
     const damageTypes=[...new Set([...moves,...scriptedSkills].map(move=>move.damageType))];
     const alternating=native?.aiId===17 && pools.length===2;
-    const doubleAction=(enemy.passiveIds || []).includes(1003) && indexes.passives?.get(1003)?.effects.includes(54001) &&
-      clean(indexes.effects?.get(54001)?.type)==='AddActionNum' && indexes.effects.get(54001).params[0]===1;
-    const selections=doubleAction?2:1;
+    let selections=1;
+    for(const id of enemy.passiveIds || [])for(const bundle of indexes.passives?.get(id)?.effectBundles || []){
+      const effect=indexes.effects?.get(bundle.effectId);
+      if(clean(bundle.passiveSkillAddTiming)!=='SpawnUnit' || clean(bundle.TargetType)!=='Self' ||
+        clean(bundle.conditionData?.Condition)!=='None' || clean(effect?.type)!=='AddActionNum' ||
+        clean(effect.condition?.Condition)!=='None' || effect.duration!==-1 || effect.prob!==100 || effect.activationProbability!==100)continue;
+      // Each stock unit carries at most one permanent extra-selection grant.
+      if(Number.isInteger(effect.params[0]) && effect.params[0]>0)selections=Math.max(selections,1+effect.params[0]);
+    }
     const statusThreats=[];
     for(const id of allowed){
       const skill=skills.get(id);
@@ -89,11 +96,20 @@
         statusThreats.push({skillId:id,skillName:skill.name,status,baseChance:effect.prob});
       }
     }
-    const sourceLabel=alternating?'Native Turn2 AI alternates its two weighted pools; the forecast starts with the first pool.':
-      native?'Positive native AI weights are used within each pool; the forecast gives the available pools equal time.':
-      'No native weights are available for this entry; the forecast gives its listed moves equal weight.';
-    return {skills:moves,scriptedSkills,damageTypes,selections,statusThreats,skillIds:moves.map(m=>m.id),pools,alternating,excludedSkillIds:[...allowed].filter(id=>!shares.has(id)),
-      summary:moves.length?sourceLabel+' '+(doubleAction?'Double Action grants a second selection each round.':'One boss selection is modeled per round.')+' The forecast uses uniform single targeting and center damage variance. Scripted phases, counters, added enemies and ailment effects on later turns are outside the forecast.':'No supported damaging boss moves are available.'};
+    const sourceLabel=alternating?'Native Turn2 AI alternates its weighted pools, beginning with the first.':
+      native && !pools.length?'The native AI assigns no positive random weight to the listed moves. Their timing depends on the encounter script.':
+      native?'The forecast uses native weights within each pool and gives the positive-weight pools equal time.':
+      'The forecast gives listed moves equal weight because this entry has no matching native AI data.';
+    const summary=[sourceLabel];
+    if(pools.length)summary.push(selections===1?'One selection is modeled per round.':`The unit’s permanent action-count passive grants ${selections} selections each round.`);
+    if(otherWeightedSkills.length)summary.push('Selections without a supported HP calculation include '+otherWeightedSkills.map(move=>move.name).join(', ')+'. Their draws keep their native weight.');
+    if(moves.length)summary.push('The forecast samples uniform single targeting and center damage variance.');
+    else summary.push('The forecast projects no incoming HP damage from this move list.');
+    summary.push('Scripted phases, counters, added enemies and the later effects of ailments are outside the HP forecast.');
+    const damageIds=new Set(moves.map(move=>move.id));
+    return {skills:moves,scriptedSkills,otherWeightedSkills,otherListedSkills,damageTypes,selections,statusThreats,
+      skillIds:[...damageIds],pools,alternating,aiSource:native?(enemy.ai?'unit':'legacy'):'listed',
+      excludedSkillIds:[...allowed].filter(id=>!damageIds.has(id)),summary:summary.join(' ')};
   }
   function choose(profile,round,sample){
     if(!profile.pools.length)return null;

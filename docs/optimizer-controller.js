@@ -1,6 +1,6 @@
-import {renderOptimizer} from './optimizer-ui.js?v=47';
+import {renderOptimizer} from './optimizer-ui.js?v=48';
 
-export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
+export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
   const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',fixedCharacterIds:[],progress:'',partyIndex:0};
   let result=null,busy=false,error='',worker=null,run=0,sourceHash='',checkpoint=null;
   let sourceCatalog;
@@ -13,30 +13,43 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     else error=message+' No legal party completed; try fewer requirements.';
     refresh();
   }
-  function render(view={}){
+  function syncSource(){
     const snapshot=getSnapshot(),hash=snapshot.source?.sha256 || '',catalog=getCatalog();
     if(hash!==sourceHash || catalog!==sourceCatalog){
       if(hash!==sourceHash)state.fixedCharacterIds=[];
       cancel();sourceHash=hash;sourceCatalog=catalog;result=null;error='';
     }
-    return renderOptimizer({catalog,snapshot,state,result:busy?checkpoint:result,busy,error,faces:getFaces(),canEquip:canEquip(),...view});
+  }
+  function invalidate(){cancel();result=null;error='';}
+  function includeCharacter(id){
+    syncSource();
+    if(state.fixedCharacterIds.includes(id))return true;
+    if(state.fixedCharacterIds.length>=4)return false;
+    invalidate();state.fixedCharacterIds=[...state.fixedCharacterIds,id];return true;
+  }
+  function render(view={}){
+    syncSource();
+    return renderOptimizer({catalog:getCatalog(),snapshot:getSnapshot(),state,effectPlans:getEffectPlans(),result:busy?checkpoint:result,busy,error,faces:getFaces(),canEquip:canEquip(),...view});
   }
   // Opened from a boss page: search that encounter, and show it even if it isn't a boss.
   function setEnemy(id){if(Number(id)===state.enemyId)return;cancel();state.enemyId=Number(id);state.enemyQ='';state.bossOnly=!!getCatalog().enemies.find(e=>e.id===Number(id))?.isBoss;result=null;error='';}
   function setAgainst(value){if(value===state.against)return;cancel();state.against=value;result=null;error='';}
   function start(){
+    syncSource();
     const catalog=getCatalog(),snapshot=getSnapshot();
     const selected=document.getElementById('optimizer-enemy');
     if(selected)state.enemyId=Number(selected.value);
     cancel();const id=run,hash=snapshot.source?.sha256;
     busy=true;error='';result=null;state.partyIndex=0;state.progress='Preparing progression, passive packages and legal equipment…';
-    const options={...state,partySize:4,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
+    const plans=getEffectPlans();
+    const effectRequests=Object.fromEntries(state.fixedCharacterIds.filter(id=>plans[id]?.length).map(id=>[id,plans[id]]));
+    const options={...state,effectRequests,partySize:4,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
     const failed=message=>{
       if(id!==run)return;
       if(checkpoint){keepCompleted(message);return;}
       error=message;cancel();refresh();
     };
-    try{worker=new Worker(new URL('./optimizer-worker.js?v=72',import.meta.url));}
+    try{worker=new Worker(new URL('./optimizer-worker.js?v=74',import.meta.url));}
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
       if(event.data.id!==run || getSnapshot().source?.sha256!==hash)return;
@@ -107,5 +120,5 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       result=null;rerender();
     }
   });
-  return {render,cancel,setEnemy,setAgainst,against:()=>state.against};
+  return {render,cancel,invalidate,includeCharacter,setEnemy,setAgainst,against:()=>state.against};
 }

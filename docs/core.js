@@ -317,6 +317,7 @@
     const actionId=Number(raw?.actionId),minHp=Math.trunc(Number(raw?.requirements?.minHp));
     const element=raw?.requirements?.element;
     return {goals:goals.length?goals:['damage'],enemyId:raw?.enemyId!=='general'&&bossIds.includes(Number(raw?.enemyId))?Number(raw.enemyId):'general',
+      assumedEffects:[...new Set((Array.isArray(raw?.assumedEffects)?raw.assumedEffects:[]).filter(key=>typeof key==='string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(key)))],
       debuffOutcome:raw?.debuffOutcome==='landed'?'landed':'guaranteed',
       incomingMode:raw?.incomingMode==='fixed' || (raw?.incomingMode!=='boss' && dmg>0)?'fixed':'boss',
       incomingDamage:Number.isFinite(dmg)?Math.max(0,Math.min(99999999,dmg)):0,incomingType:raw?.incomingType==='Magic'?'Magic':'Physic',

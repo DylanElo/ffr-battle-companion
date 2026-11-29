@@ -13,3 +13,4 @@
 !/tools/
 /tools/*
 !/tools/export-installed-catalog.py
+!/tools/export-stock-enemies.py

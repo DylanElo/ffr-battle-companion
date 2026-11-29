@@ -12,6 +12,65 @@
   const instanceStackingTypes=new Set(['DamageMultiplier','DamageIncOnSkillAttribute','DmgMulSkillNumUp','IgnoreAllMagicReduction','ResistMagVariation','ActRepeatProbUp']);
   const utilityTypes=new Set(['ExperienceUp','ExperienceUpCap','MoneyUp','MoneyUpCap','APUp','APUpCap','ItemDropUp','EncountRatio','Preemtive','StealRate','StealRareRate']);
   const catalogCache=new WeakMap(),effectCache=new WeakMap();
+  // Representative commands and classifications from DT_StatusConditionDetailData.
+  // TacticalAssault is inflicted on the enemy but its native isBadStatus flag is false.
+  const statusCommands={AttackUp:230100,IntelligenceUp:230110,DeffenceUp:230040,MindUp:230060,Haste:230130,
+    MindFocus:407140,SageEye:407080,GrandMagic:407120,HoningSense:402140,
+    OffensiveFormation:405060,ChargeFormation:405070,IronWallFormation:405080,BreathRecoveryFormation:405110,
+    DeffenceDown:230080,MindDown:230090,AttackDown:230190,IntelligenceDown:230200,TacticalAssault:405090};
+  const badStatusNumbers={AttackDown:15,DeffenceDown:16,IntelligenceDown:17,MindDown:18};
+  const battleEffectCache=new WeakMap();
+  function battleEffectIndex(catalog){
+    if(battleEffectCache.has(catalog))return battleEffectCache.get(catalog);
+    const effects=new Map((catalog.effects || []).map(effect=>[effect.id,effect])),bySkill=new Map(),options=new Map(),openings=new Map();
+    function packets(owner,opening){
+      const entries=(owner.effectBundles || []).filter(bundle=>{
+        const effect=effects.get(bundle.effectId);
+        if(!effect || clean(bundle.conditionData?.Condition || 'None')!=='None' || clean(effect.condition?.Condition || 'None')!=='None' ||
+          Number(effect.prob ?? 100)!==100 || Number(effect.activationProbability ?? 100)!==100)return false;
+        if(!(Number(effect.duration)<0 || Number(effect.duration)>0 && clean(effect.proceedTiming)==='BeginTurn'))return false;
+        if(opening)return clean(bundle.passiveSkillAddTiming)==='SpawnUnit' && clean(bundle.TargetType)==='Self' && clean(bundle.targetRelation)==='Friendlies' ||
+          clean(bundle.passiveSkillAddTiming)==='BeginBattle' && ['Random','Group','All','Single'].includes(clean(bundle.TargetType)) && clean(bundle.targetRelation)==='Enemies';
+        return clean(bundle.activeSkillAddTiming)==='AfterDamageCalculation' && ['Self','SkillTarget'].includes(clean(bundle.TargetType));
+      }).map(bundle=>({bundle,effect:effects.get(bundle.effectId)}));
+      const named=entries.filter(({effect})=>Object.hasOwn(statusCommands,clean(effect.status)));
+      return named.map(({bundle,effect})=>{
+        const self=clean(bundle.TargetType)==='Self' || clean(owner.target)==='Self';
+        const status=clean(effect.status),side=self?'ally':(opening?clean(bundle.targetRelation):clean(owner.relation))==='Enemies'?'enemy':'ally';
+        // Only the two verified multi-component packets attach unnamed effects to a status.
+        const companions={MindFocus:['ParameterContinuousVariation'],GrandMagic:['BreakDamageVariation','CostVariation']}[status] || [];
+        const extra=entries.filter(e=>clean(e.effect.status)==='None' && companions.includes(clean(e.effect.type)) &&
+          clean(e.bundle.TargetType)===clean(bundle.TargetType) && e.effect.duration===effect.duration);
+        const badStatus=Object.hasOwn(badStatusNumbers,status);
+        return {status,name:owner.name,self,side,effectId:effect.id,effectIds:[effect.id,...extra.map(e=>e.effect.id)],duration:effect.duration,
+          buffCount:Number(side==='ally'),badStatusCount:Number(badStatus),badStatus,statusId:badStatusNumbers[status],
+          ...(opening?{passiveId:owner.id,random:clean(bundle.TargetType)==='Random'}:{skillId:owner.id})};
+      });
+    }
+    for(const skill of catalog.skills || []){
+      if(!['Friendlies','Enemies'].includes(clean(skill.relation)))continue;
+      const choices=packets(skill,false);if(!choices.length)continue;
+      bySkill.set(skill.id,choices);
+      for(const item of choices)if(statusCommands[item.status]===skill.id)options.set(item.status,item);
+    }
+    for(const passive of catalog.passives || []){
+      const choices=packets(passive,true);if(choices.length)openings.set(passive.id,choices);
+    }
+    const index={effects,bySkill,options,openings};battleEffectCache.set(catalog,index);return index;
+  }
+  function battleEffectOptions(catalog){return [...battleEffectIndex(catalog).options.values()];}
+  function battleEffectSources(catalog,skillId){return battleEffectIndex(catalog).bySkill.get(Number(skillId)) || [];}
+  function openingBattleEffects(catalog,passiveIds,round=1){
+    const {openings,options}=battleEffectIndex(catalog),found=new Map();
+    for(const id of passiveIds || [])for(const source of openings.get(id) || []){
+      if(source.duration>0 && round>source.duration)continue;
+      const prior=found.get(source.status);
+      if(!prior){found.set(source.status,{...source,name:options.get(source.status)?.name || source.name});continue;}
+      const longest=prior.duration<0 || source.duration>0 && prior.duration>=source.duration?prior:source;
+      found.set(source.status,{...longest,name:prior.name,managedEffectIds:[...new Set([...(prior.managedEffectIds || prior.effectIds),...source.effectIds])]});
+    }
+    return [...found.values()];
+  }
   const evidence={
     parameters:'Native eUnitParameterType / eUnitParameterVariationType; current DT_SkillEffectData ParamList.',
     additiveDamage:'Installed executable common multiplier helper 0x14523e3e0 sums DamageCalculation and target-break effect factors into one bucket, clamped >= 0; eligible DamageMultiplier instances are summed even when their effect IDs match.',
@@ -66,6 +125,10 @@
       return {...term,kind:'primaryStatScale',value:Number(p[0]),requiresCompletedNormalCap:Number(p[1])===1};
     }
     if(type==='DamageMultiplier'){
+      if(effect.id===12922 && p[5]===2 && p[11]===1 && clean(effect.status)==='GrandMagic'){
+        requireValue('skill.dmgType','Magic');requireValue('areaAttack',true,'exact');
+        return {...term,kind:'damagePercent',value:Number(p[0])};
+      }
       if(![0,1,2].includes(p[5]) || !attributes[p[3]] || ![-1,0].includes(p[8]) || Number(p[11])!==-1)return reject('Unmodeled damage multiplier filter.');
       if(Number(p[1])>0)requireValue('lbPercent',Number(p[1]),'min');
       if(Number(p[2])>=0)requireValue('commandId',Number(p[2]));
@@ -117,6 +180,10 @@
       return {...term,kind:'fullGaugeBreakPercent',value:Number(p[0])};
     }
     if(type==='BreakDamageVariation'){
+      if(effect.id===15118 && p[7]===2 && p[10]===1){
+        requireValue('skill.dmgType','Magic');requireValue('areaAttack',true,'exact');
+        return {...term,kind:'breakPercent',value:Number(p[0])};
+      }
       if(![-1,0,1].includes(p[1]) || !attributes[p[3]] || ![0,1,2].includes(p[7]) || ![-1,0].includes(p[8]) || Number(p[10])!==-1)return reject('Unmodeled break multiplier filter.');
       if(Number(p[1])===1)requireValue('weakness',true);
       if(Number(p[2])>0)requireValue('targetHasActiveBadStatus',true,'exact');
@@ -324,6 +391,7 @@
       if(!passive){result.unsupported.push({passiveId:id,reason:'Unknown passive ID.'});continue;}
       if(!Array.isArray(passive.effectBundles)){result.unsupported.push({passiveId:id,name:passive.name,reason:'Native passive bundle timing is missing.'});continue;}
       for(const bundle of passive.effectBundles.filter(b=>Number(b.effectId)>0)){
+        if(providedContext.managedOpeningEffectIds?.includes(Number(bundle.effectId)) && clean(bundle.passiveSkillAddTiming)==='SpawnUnit')continue;
         result.coverage.effects++;
         const effect=byEffect.get(Number(bundle.effectId)),record={passiveId:passive.id,passiveName:passive.name,effectId:Number(bundle.effectId),timing:clean(bundle.passiveSkillAddTiming)};
         if(!effect){result.unsupported.push({...record,reason:'Unknown effect ID.'});continue;}
@@ -673,6 +741,7 @@
     result.eligible=result.reasons.length===0 && result.deferred.length===0;
     return result;
   }
-  const api={analyze,decode,supportActions,skillEligibility,condition,elements,parameters,attributes,damageTypes,resistances,evidence};
+  const api={analyze,decode,supportActions,skillEligibility,condition,elements,parameters,attributes,damageTypes,resistances,evidence,
+    battleEffectOptions,battleEffectSources,openingBattleEffects};
   if(typeof module!=='undefined')module.exports=api;else root.CompanionPassives=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

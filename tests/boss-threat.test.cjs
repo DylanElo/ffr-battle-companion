@@ -65,14 +65,65 @@ test('two certain first-round defeats rank by the fraction of the lethal hit sur
   assert.ok(protectedMember.score>bare.score);
 });
 const indexes=Object.fromEntries(['skills','effects','passives'].map(key=>[key,new Map(source[key].map(row=>[row.id,row]))]));
-test('all stock bosses have ordinary threat coverage; only native Double Action grants the second selection',()=>{
+test('all 234 stock boss flags resolve to native pools and permanent extra selections',()=>{
   const profiles=source.enemies.filter(e=>e.isBoss).map(e=>Threat.profile(e,skills,indexes));
-  assert.equal(profiles.length,35);
-  assert.ok(profiles.every(p=>p.skills.length>0));
-  assert.equal(profiles.filter(p=>p.selections===2).length,14);
-  assert.equal(profiles.filter(p=>p.statusThreats.length>0).length,31);
+  assert.equal(profiles.length,234);
+  assert.ok(profiles.every(p=>p.aiSource==='unit' && p.skills.length>0));
+  assert.deepEqual([1,2,3,5].map(n=>profiles.filter(p=>p.selections===n).length),[88,116,28,2]);
+  assert.equal(profiles.filter(p=>p.statusThreats.length>0).length,192);
   assert.equal(Threat.profile({...hydra,passiveIds:[]},skills,indexes).selections,1);
   assert.ok(profiles.some(p=>p.statusThreats.some(t=>t.skillName==='Sandstorm' && t.status==='Blind' && t.baseChance===30)));
   const maybeAttack=forecast(hydra,[],{rounds:1}).result.resourceEvents.filter(e=>e.kind==='incoming');
   assert.deepEqual(maybeAttack.map(e=>e.bossSelection),[1,2]);
+});
+
+test('a weighted support action or missing skill consumes its native draw',()=>{
+  const profile=id=>Threat.profile(source.enemies.find(enemy=>enemy.id===id),skills,indexes);
+  const umbra=profile(400),minituar=profile(39);
+  assert.deepEqual(umbra.skills.map(move=>[move.name,move.share]),[['Hack',.5]]);
+  assert.deepEqual(umbra.otherWeightedSkills.map(move=>[move.name,move.share]),[['Seal of Conviction',.5]]);
+  assert.ok(Array.from({length:12},(_,sample)=>Threat.choose(umbra,1,sample)).some(move=>move===null));
+  assert.deepEqual(minituar.otherWeightedSkills,[{id:500000,name:'Unknown skill #500000',missing:true,share:.5}]);
+  assert.equal(minituar.skills.reduce((sum,move)=>sum+move.share,0),.5);
+  assert.equal(source.enemies.every(enemy=>Threat.profile(enemy,skills).aiSource==='unit'),true);
+});
+
+test('script-only and support-only units never promote their fallback attack into a weighted draw',()=>{
+  const profile=id=>Threat.profile(source.enemies.find(enemy=>enemy.id===id),skills,indexes);
+  for(const id of [2002,2088]){
+    const scripted=profile(id);
+    assert.deepEqual(scripted.skills,[]);assert.deepEqual(scripted.pools,[]);
+    assert.ok(scripted.scriptedSkills.length);assert.equal(Threat.choose(scripted,1,0),null);
+  }
+  const pot=profile(299);
+  assert.deepEqual(pot.skills,[]);assert.deepEqual(pot.otherWeightedSkills.map(move=>[move.name,move.share]),[['Gimme an ether!',1]]);
+  assert.equal(Threat.choose(pot,1,0),null);
+});
+
+test('old catalogs keep their recorded stock pools and custom move-only imports retain their equal-weight estimate',()=>{
+  const {ai,...old}=hydra;
+  assert.equal(Threat.profile(old,skills).aiSource,'legacy');
+  assert.deepEqual(Threat.profile(old,skills).pools,Threat.profile(hydra,skills).pools);
+  const custom=Threat.profile({...old,id:999000,skillIds:[500020,250020]},skills);
+  assert.equal(custom.aiSource,'listed');
+  assert.deepEqual(custom.skills.map(move=>move.share),[.5,.5]);
+});
+
+test('an encounter’s native First Strike schedules its opening hit before a faster breaker',()=>{
+  const aether=source.enemies.find(enemy=>enemy.id===2063);
+  assert.ok(aether.passiveIds.includes(1049));
+  const onlyAttack=aether.ai.pools.flat().find(([id,weight])=>weight>0 && skills.get(id)?.calcType==='Physic')[0];
+  const slow={...aether,level:1,skillIds:[onlyAttack],stats:{...aether.stats,MaxBreakPoint:1,Agility:0,Attack:5}};
+  const attacks=enemy=>forecast(enemy,[],{rounds:2}).result.resourceEvents.filter(event=>event.kind==='incoming');
+  assert.deepEqual(attacks(slow).map(event=>event.round),[1]);
+  assert.deepEqual(attacks({...slow,passiveIds:[]}),[]);
+});
+
+test('Shaula and Vindemiatrix take the native third and fifth selections when they survive unstaggered',()=>{
+  for(const [id,skillId,expected] of [[472,502600,[1,2,3]],[491,255110,[1,2,3,4,5]]]){
+    const unit=source.enemies.find(enemy=>enemy.id===id);
+    const enemy={...unit,level:1,skillIds:[skillId],stats:{...unit.stats,MaxBreakPoint:999999,Attack:1,Intelligence:1,Mind:1,Agility:1200}};
+    const events=forecast(enemy,[],{rounds:1}).result.resourceEvents.filter(event=>event.kind==='incoming');
+    assert.deepEqual(events.map(event=>event.bossSelection),expected);
+  }
 });

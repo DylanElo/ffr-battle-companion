@@ -466,6 +466,12 @@ ul.plain { display: grid; gap: 8px; padding-left: 18px; }
 .deep .against { grid-column: 2; }
 .deep > .toolbar { grid-column: 3; grid-row: 2; align-self: end; margin: 0; }
 .deep > details, .deep > .small { grid-column: 1 / -1; }
+.battle-setup[open] > :not(summary) { margin-top: 10px; }
+.battle-setup fieldset { border: 0; padding: 0; min-width: 0; }
+.battle-setup legend { padding: 0; margin-bottom: 4px; font-weight: 700; }
+.battle-setup > label { display: block; }
+.party-controls > .battle-setup { flex-basis: 100%; }
+.effect-coverage li + li { margin-top: 5px; }
 .deep .chips { flex-wrap: wrap; }
 .deep h3, .loadout-head h3, .build-analysis > h3 { font-size: 18px; }
 .loadout-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }

@@ -443,6 +443,7 @@ test('staging a party cancels unlock work before replacing the draft', () => {
   const {context, workers, click} = fixture();
   let controllerOptions;
   context.createOptimizerController = options => {controllerOptions = options; return {};};
+  context.effectPlans = () => ({});
   context.partyPlans = () => ({1: {weaponId: 99}});
   context.applyPlans = () => {}; context.shareParty = () => {}; context.scrollTo = () => {};
   vm.runInContext(source.slice(source.indexOf('const optimizerController = createOptimizerController('), source.indexOf('// Copies a picture')), context);

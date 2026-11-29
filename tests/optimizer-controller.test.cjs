@@ -72,3 +72,19 @@ test('changing party requirements cancels old work and prevents stale applicatio
   assert.equal(worker.terminated,true);assert.equal(f.timers.size,0);assert.equal(f.controller.render().result,null);
   worker.onmessage({data:{id:worker.message.id,type:'result',result:f.completed}});assert.equal(f.controller.render().result,null);
 });
+
+test('building around a character sends only locked recipients’ effect requests to the party worker',()=>{
+  const plans={1004:['AttackUp','MindDown'],1005:['MindFocus']};
+  const f=fixture({getEffectPlans:()=>plans});
+  assert.equal(f.controller.includeCharacter(1004),true);
+  const w=f.start();
+  assert.deepEqual(JSON.parse(JSON.stringify(w.message.options.effectRequests)),{1004:['AttackUp','MindDown']});
+  assert.equal(w.message.options.assumedEffects,undefined);
+  f.checkpoint(w);
+  f.controller.invalidate();
+  assert.equal(f.controller.render().result,null);
+  assert.equal(w.terminated,true);
+  for(const id of [1005,1006,1007])assert.equal(f.controller.includeCharacter(id),true);
+  assert.equal(f.controller.includeCharacter(1008),false);
+  assert.equal(f.controller.includeCharacter(1004),true);
+});

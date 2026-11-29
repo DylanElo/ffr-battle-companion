@@ -13,17 +13,17 @@ function fixture({enemy=target,options={},passiveIds=[],free=[],learned=[],slots
   const model=Battle.createModel(catalog,snapshot,enemy || Battle.generalEnemy(catalog,snapshot),{goals:['damage'],rounds:4,...options});
   return {model,character,input:{characterId:1001,visionId:-1,equipment}};
 }
-test('seven stock bosses list magical threats outside every positive-weight pool',()=>{
-  const names=[];
+test('25 stock boss variants list magical threats outside every positive-weight pool',()=>{
+  const ids=[];
   for(const boss of stock.enemies.filter(e=>e.isBoss)){
     const p=Boss.profile(boss,bySkill);
-    if(!p.skills.some(move=>move.damageType==='Magic') && p.damageTypes.includes('Magic'))names.push(boss.name);
+    if(!p.skills.some(move=>move.damageType==='Magic') && p.damageTypes.includes('Magic'))ids.push(boss.id);
     for(const move of p.scriptedSkills){
       assert.equal(move.share,undefined);
       assert.equal(p.pools.some(pool=>pool.some(m=>m.id===move.id)),false);
     }
   }
-  assert.deepEqual(names.sort(),['Beast of Ruin','Chaos Dragon','Hidon','Malboro Varietas','Pyroviper','Tartarosaurus','Yakhanati']);
+  assert.deepEqual(ids.sort((a,b)=>a-b),[250,419,592,601,612,654,690,841,852,904,2032,2046,2047,2052,2087,2089,2090,2091,4002,4014,4015,4016,4020,4021,4022]);
 });
 test('Any fight retains both guards and all-type Bulwark with no fabricated incoming hit',()=>{
   const {model,input}=fixture({enemy:null,free:[230040,230060,405080,414710,403030],options:{incomingMode:'boss'}});
@@ -54,7 +54,10 @@ test('intrinsic Light Magic uses computed Mind plus Divine and respects source a
   const hit=(mind,divine,offense)=>Boss.hit(light,{...target,stats:{...target.stats,Mind:mind,Divine:divine}},defender,stock.battleRules,1,offense).parts[0].ordinary;
   assert.ok(hit(90,0)>hit(0,0));assert.equal(hit(90,10),hit(100,0));
   assert.ok(hit(100,0,{modifiers:{},terms:[{kind:'statPercent',parameter:'Divine',value:100}]})>hit(100,0));
-  assert.equal(stock.enemies.filter(e=>e.isBoss).some(e=>e.skillIds.some(id=>bySkill.get(id)?.element==='Light' && bySkill.get(id)?.calcType==='Magic')),false);
+  const bosses=stock.enemies.filter(e=>e.isBoss);
+  assert.equal(bosses.filter(e=>e.skillIds.some(id=>bySkill.get(id)?.element==='Light' && bySkill.get(id)?.calcType==='Magic')).length,40);
+  const guardian=Boss.profile(bosses.find(e=>e.id===406),bySkill);
+  assert.deepEqual(guardian.skills.filter(move=>move.element==='Light').map(move=>[move.name,move.share]),[['Laser',1/3]]);
 });
 test('derived defenses scale their computed parent and enemy Protect uses the realized round',()=>{
   const enemy={...target,stats:{...target.stats,Defence:100,PhysicalDefense:10}};

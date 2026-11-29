@@ -7,7 +7,7 @@ export function incomingControls(prefix, state, namedEnemy, busy) {
     <option value="boss"${fixed ? '' : ' selected'}>${namedEnemy ? 'Use this enemy’s moves' : 'No specific enemy moves'}</option>
     <option value="fixed"${fixed ? ' selected' : ''}>Set a fixed hit</option>
   </select></label>
-  <label class="check"><input type="checkbox" id="${prefix}-debuff-landed"${state.debuffOutcome==='landed'?' checked':''}${disabled}> Assume resistible DEF/Mind debuffs land</label>
+  <label class="check"><input type="checkbox" id="${prefix}-debuff-landed"${state.debuffOutcome==='landed'?' checked':''}${disabled}> Assume resistible debuffs from modeled actions land</label>
   ${fixed ? `<label>Hit damage <input type="number" id="${prefix}-incoming-damage" value="${h(state.incomingDamage ?? 0)}" min="0" max="99999999" step="1"${disabled}></label>
     <label>Hit type <select id="${prefix}-incoming-type"${disabled}><option value="Physic"${state.incomingType === 'Magic' ? '' : ' selected'}>Physical</option><option value="Magic"${state.incomingType === 'Magic' ? ' selected' : ''}>Magic</option></select></label>
     <p class="dim small">One hit per character each round, after defense and before damage reductions. Set damage to 0 to turn hits off.</p>`

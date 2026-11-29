@@ -173,7 +173,8 @@ test('native None status-map lookup applies before broken accuracy bypass',()=>{
 });
 
 test('partial multihit misses retain independent hit outcomes and full repeated-action payments',()=>{
-  const f=fixture(1001,414200,{passiveIds:[1086]}),events=f.result.resourceEvents.filter(e=>e.skillId===414200);
+  // Keep Amelia's Deshell Opener from changing which sample represents this accuracy fixture.
+  const f=fixture(1001,414200,{passiveIds:[1086],statusResistances:{MindDown:100}}),events=f.result.resourceEvents.filter(e=>e.skillId===414200);
   assert.ok(events.some(e=>e.context.attackHitOutcomes.some(Boolean)&&!e.context.attackHitOutcomes.every(Boolean)),'four hit opportunities must not collapse into one action roll');
   assert.ok(events.some(e=>!e.context.attackHitOutcomes.some(Boolean)),'representative native repeat contains a fully missed action');
   assert.equal(events.length,2);assert.equal(events.reduce((sum,e)=>sum+e.mpCost,0),36);
