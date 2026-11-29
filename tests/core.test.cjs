@@ -32,7 +32,7 @@ function fixture() {
     {id:303,name:'Female only ring',type:'Accessory',detailType:'Accessory',sexLimit:'Female',stats:{PhysicalAttack:999}},
   ];
   const gear = {weaponId:101,armorId:201,accessoryIds:[301,302],visionId:13001};
-  const catalog = {equipment,characters:[{id:1001,sex:'Male',weaponType:'Sword',armorTypes:['HeavyArmor']}],visions:[],skills:[]};
+  const catalog = {equipment,characters:[{id:1001,sex:'Male',weaponType:'Sword',armorTypes:['HeavyArmor']}],visions:[{id:13001}],skills:[]};
   const snapshot = {
     inventory:[{id:101,quantity:1},{id:102,quantity:1},{id:201,quantity:2},{id:301,quantity:1},{id:302,quantity:2},{id:303,quantity:1}],
     characters:[
@@ -70,6 +70,7 @@ test('recommend respects item categories, sex restrictions and finite accessory 
   assert.equal(plan.weaponId,101);
   assert.deepEqual(plan.accessoryIds,[301,302]);
   assert.equal(core.validPlan(catalog,snapshot,1001,plan),'');
+  assert.match(core.validPlan({...catalog,visions:[]},snapshot,1001,plan),/missing from the active catalog/);
   assert.match(core.validPlan(catalog,snapshot,1001,{...plan,accessoryIds:[301,301]}),/copy/i);
   assert.match(core.validPlan(catalog,snapshot,1001,{...plan,accessoryIds:[303,302]}),/compatible/i);
 });
@@ -215,6 +216,10 @@ test('normalizeGoal defaults and clamps', () => {
   assert.equal(n({incomingDamage: '12.9'}).incomingDamage, 12);
   assert.equal(n({}).incomingType, 'Physic');
   assert.equal(n({incomingType: 'Magic'}).incomingType, 'Magic');
+  assert.equal(n({enemyId:8,incomingDamage:0}).incomingMode,'boss');
+  assert.equal(n({enemyId:8,incomingDamage:500}).incomingMode,'fixed');
+  assert.equal(n({enemyId:8,incomingDamage:500,incomingMode:'boss'}).incomingMode,'boss');
+  assert.equal(n({enemyId:8,incomingDamage:0,incomingMode:'fixed'}).incomingMode,'fixed');
   assert.equal(n({actionId:'42'}).actionId,42);
   assert.equal(n({actionId:Infinity}).actionId,0);
   assert.deepEqual(n({requirements:{minHp:'6000.9',survive:true,element:'Water'}}).requirements,{minHp:6000,survive:true,element:'Water'});

@@ -1,5 +1,5 @@
 // A party result as a picture to paste into Discord, drawn on a canvas from the site's own font and portraits.
-import { commandPlan } from './build-details.js?v=13';
+import { commandPlan } from './build-details.js?v=14';
 
 const list = value => Array.isArray(value) ? value : [];
 const whole = value => Math.round(Number(value) || 0).toLocaleString('en-US');
@@ -19,12 +19,14 @@ export function shareCard(party, indexes, { heading = 'Best party', title = 'Any
     change: change ? `${change > 0 ? '+' : ''}${change}% vs current setup` : '',
     members: members.map(m => {
       const ev = m.evaluation || {}, e = m.equipment || {}, visionId = Number(m.visionId ?? e.visionId);
+      const defending = Number(support?.characterId) === Number(m.characterId) && ['healer','protector'].includes(support.kind);
       const abilities = list((m.explanationEvaluation || ev).equippedSkillIds)
         .map(id => (indexes.skills?.get(Number(id)) || indexes.passives?.get(Number(id)) || indexes.masterSkills?.get(Number(id)))?.name).filter(Boolean);
       return {
         id: Number(m.characterId), visionId, name: named('characters', m.characterId, `#${m.characterId}`),
         resonance: named('visions', visionId, 'No Resonance'),
-        move: commandPlan(ev, indexes) || indexes.skills?.get(Number(ev.skillId))?.name || 'No attack',
+        ...(indexes.visions?.get(visionId)?.portraitAvailable === false ? {portraitAvailable:false} : {}),
+        move: defending ? named('skills',support.skillId,'Ally support') : commandPlan(ev, indexes) || indexes.skills?.get(Number(ev.skillId))?.name || 'No attack',
         damage: Number(support?.characterId) === Number(m.characterId) ? 'Support' : whole(expected(ev.damage)),
         gear: [e.weaponId, e.armorId, ...list(e.accessoryIds)].map((id, i) => ({ label: GEAR_LABELS[i], name: named('equipment', id, '—') })),
         abilities: abilities.length > MAX_ABILITIES ? [...abilities.slice(0, MAX_ABILITIES - 1), `+${abilities.length - MAX_ABILITIES + 1} more`] : abilities,
@@ -136,7 +138,7 @@ function drawMember(g, m, { x, y, w: COL, h }, split, images) {
 /** Draws the card as a PNG. `faces` maps enemy ids to their portrait file, as in data/faces.json. */
 export async function partyImage(card, { faces = {}, bossId = null, square = false } = {}) {
   await Promise.all([400, 700, 900].map(weight => document.fonts.load(`${weight} 20px Chivo`)));
-  const files = [...card.members.flatMap(m => [`unit${m.id}`, m.visionId > 0 ? `summon${m.visionId}` : null]), bossId ? faces[bossId] : null].filter(Boolean);
+  const files = [...card.members.flatMap(m => [`unit${m.id}`, m.visionId > 0 && m.portraitAvailable !== false ? `summon${m.visionId}` : null]), bossId ? faces[bossId] : null].filter(Boolean);
   const images = new Map((await Promise.all(files.map(async file => [file, await loadImage(file)]))).filter(([, image]) => image));
   const gearRows = Math.max(...card.members.map(m => m.gear.length), 4), abilityRows = Math.max(1, ...card.members.map(m => m.abilities.length));
   const { width: W, height, cells, split } = cardLayout({ members: card.members.length, gearRows, abilityRows, square });

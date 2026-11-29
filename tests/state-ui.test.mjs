@@ -9,6 +9,15 @@ indexes.skills.set(220010,{id:220010,name:'Fire',equipCost:10,mag:30});
 indexes.skills.set(400460,{id:400460,name:'Focus',equipCost:20});
 const phase=(id,label)=>({recipeLabel:label,leaves:[{skillId:id}],steps:[{skillId:id}],mp:8});
 
+test('a nested route shows its actual repeat count and conditional queues remain conditional',()=>{
+ const leaves=[...Array.from({length:4},()=>({skillId:220010})),
+   ...Array.from({length:4},()=>({skillId:220010,nativeRepeat:true,repeatChances:[100]}))];
+ const ev={recipeLabel:'Double Action',turn:{leaves}};
+ assert.match(commandPlan(ev,indexes),/8 × Fire with 4 automatic repeats if funded/);
+ leaves[7].repeatChances=[40];
+ assert.match(commandPlan(ev,indexes),/up to 8 × Fire/);
+});
+
 test('opening and rotating commands remain visible rather than showing only the steady attack',()=>{
  const ev={recipeLabel:'Fire',turn:{openingTurn:phase(408090,'Witching Hour'),rotationTurns:[phase(400460,'Focus'),phase(220010,'Fire')]}};
  assert.equal(commandPlan(ev,indexes),'Open with Witching Hour; then repeat Focus → Fire');
@@ -21,12 +30,15 @@ test('an opening already named by the battle model is not announced twice',()=>{
 
 const catalog={characters:[],visions:[],equipment:[],skills:[],passives:[],masterSkills:[],effects:[],enemies:[]};
 const snapshot={characters:[],resonances:[],party:[],inventory:[]};
-test('controlled incoming-hit settings default to zero and describe their fixed event timing',()=>{
- const html=renderOptimizer({catalog,snapshot});
+test('a selected enemy defaults to its moves and a fixed-hit override describes its timing',()=>{
+ const boss=renderOptimizer({catalog,snapshot,state:{enemyId:206,incomingMode:'boss'}});
+ assert.match(boss,/value="boss" selected>Use this enemy’s moves/);
+ assert.doesNotMatch(boss,/id="optimizer-incoming-damage"/);
+ const html=renderOptimizer({catalog,snapshot,state:{incomingMode:'fixed'}});
  assert.match(html,/id="optimizer-incoming-damage"[^>]*value="0"/);
- assert.match(html,/after acting, each round/);
- assert.match(html,/after defense, before Mirror reduction/);
- assert.match(html,/Set 0 for no incoming hits/);
+ assert.match(html,/One hit per character each round/);
+ assert.match(html,/after defense and before damage reductions/);
+ assert.match(html,/Set damage to 0/);
 });
 
 test('party event settings are clamped and passed to the worker as explicit scenario options',()=>{
@@ -35,11 +47,12 @@ test('party event settings are clamped and passed to the worker as explicit scen
  globalThis.Worker=class{terminate(){}postMessage(value){posted=value;}};
  try{
   createOptimizerController({getCatalog:()=>catalog,getSnapshot:()=>snapshot,rerender:()=>{},stageParty:()=>{}});
+  handlers.change({target:{id:'optimizer-incoming-mode',type:'select-one',value:'fixed'}});
   handlers.change({target:{id:'optimizer-incoming-damage',type:'number',value:'9999999999'}});
   handlers.change({target:{id:'optimizer-incoming-type',type:'select-one',value:'Magic'}});
   const button={hasAttribute:name=>name==='data-solve-party'};
   handlers.click({target:{closest:()=>button}});
-  assert.equal(posted.options.incomingDamage,99999999);assert.equal(posted.options.incomingType,'Magic');
+  assert.equal(posted.options.incomingMode,'fixed');assert.equal(posted.options.incomingDamage,99999999);assert.equal(posted.options.incomingType,'Magic');
   handlers.change({target:{id:'optimizer-incoming-damage',type:'number',value:'-5'}});
   handlers.click({target:{closest:()=>button}});
   assert.equal(posted.options.incomingDamage,0);

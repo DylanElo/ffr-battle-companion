@@ -1,14 +1,17 @@
-import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=5';
-import {createOptimizerController} from './optimizer-controller.js?v=68';
-import {abilityList, alwaysOnList, moveDetails} from './build-details.js?v=13';
-import {shareCard, partyImage} from './share-image.js?v=6';
-import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=7';
-import {equippableAbilities, abilityLoad, canEquip, validateAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult} from './abilities.js?v=5';
-import {describeItem, describeAbility} from './piece-details.js?v=2';
-import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=2';
-import {renderResultExplanations} from './result-explanations.js?v=4';
-import {renderUnlockRecommendations} from './unlock-ui.js?v=4';
-import {buildMetric,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=1';
+import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=6';
+import {mergeInstalledCatalog} from './catalog-installed.js?v=1';
+import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
+import {createOptimizerController} from './optimizer-controller.js?v=69';
+import {abilityList, alwaysOnList, moveDetails, gearExplanation} from './build-details.js?v=14';
+import {shareCard, partyImage} from './share-image.js?v=7';
+import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=8';
+import {equippableAbilities, abilityLoad, canEquip, validateAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult} from './abilities.js?v=6';
+import {describeItem, describeAbility} from './piece-details.js?v=3';
+import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=3';
+import {renderResultExplanations} from './result-explanations.js?v=5';
+import {renderUnlockRecommendations} from './unlock-ui.js?v=5';
+import {buildMetric,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=2';
+import {incomingControls, attackMatch} from './encounter-ui.js?v=1';
 
 const C = globalThis.Companion;
 const $ = s => document.querySelector(s);
@@ -19,15 +22,16 @@ const VIEWS = [['characters', 'Characters'], ['bosses', 'Bosses'], ['resonances'
 const REPORT_URL = 'https://github.com/DylanElo/ffr-battle-companion/issues/new';
 
 let goals = {};
-const bossIds = () => catalog.enemies.filter(e => e.isBoss).map(e => e.id);
+const encounterIds = () => catalog.enemies.map(e => e.id);
 const goalsKey = () => 'ffr-companion-goals:' + snapshot.source.sha256;
 // Goals stay in this browser only; they are never written to the save.
-const goalFor = charId => C.normalizeGoal(goals[charId], bossIds());
+const goalFor = charId => C.normalizeGoal(goals[charId], encounterIds());
 function setGoal(charId, patch) {
   goals[charId] = { ...goalFor(charId), ...patch };
   try { localStorage.setItem(goalsKey(), JSON.stringify(goals)); } catch {}
 }
 let saveFile = null, catalog, index = {}, snapshot = EMPTY, plans = {}, draft = null, view = 'characters', pending = null;
+let builtInCatalog, installedRecord = null, catalogMessage = '', catalogBusy = false;
 // enemyId is the Party page's boss, bossId the one browsed on Bosses; the Characters build target lives in goalFor(charId).
 const ui = { kitId: 0, enemyQ: '', bossOnly: true, enemyId: 0, bossId: 0, perspective: 0, charId: 0,
   reserve: true, kitQ: '', ownedOnly: true, gearQ: '', fightTab: 'resonances', charTab: 'abilities', deep: null, openSlot: null, slotQ: '',
@@ -35,8 +39,7 @@ const ui = { kitId: 0, enemyQ: '', bossOnly: true, enemyId: 0, bossId: 0, perspe
   rf: { tags: [], targets: [], calcs: [], elements: [] }, rfUnlocked: false };
 
 const NOUNS = { characters: 'character', visions: 'Resonance', equipment: 'item', skills: 'ability', passives: 'ability', masterSkills: 'ability', enemies: 'enemy' };
-// An id missing from the bundled game data comes from a newer game version.
-const name = (kind, id) => index[kind]?.get(Number(id))?.name ?? (Number(id) > 0 ? `New ${NOUNS[kind] || 'entry'} #${id}` : 'Empty');
+const name = (kind, id) => index[kind]?.get(Number(id))?.name ?? (Number(id) > 0 ? `Unknown ${NOUNS[kind] || 'entry'} #${id}` : 'Empty');
 const owned = id => snapshot.resonances.find(r => r.id === Number(id));
 const recruited = () => snapshot.characters.filter(C.joined).filter(c => index.characters.has(c.id));
 const hasSave = () => snapshot !== EMPTY;
@@ -60,7 +63,10 @@ function setPicture(shape) {
 const img = (file, size = '') => file ? `<img class="face ${size}" src="img/${file}.webp" alt="" width="128" height="128" decoding="async">` : '';
 const enemyFace = (id, size) => img(faces[id], size);
 const charFace = (id, size) => index.characters?.has(Number(id)) ? img(`unit${id}`, size) : '';
-const visionFace = (id, size) => index.visions?.has(Number(id)) ? img(`summon${id}`, size) : '';
+const visionFace = (id, size) => {
+  const vision = index.visions?.get(Number(id));
+  return vision && vision.portraitAvailable !== false ? img(`summon${id}`, size) : '';
+};
 
 function toast(text) {
   const t = $('#toast'); t.textContent = text; t.hidden = false;
@@ -82,22 +88,19 @@ async function loadSave(file) {
   let parsed;
   try { parsed = await readSave(file); }
   catch (e) { return error(...loadError(e)); }
-  loadSnapshot(parsed);
-  saveFile = file;
+  loadSnapshot(parsed, file);
 }
 
 // Shared with the read-only desktop importer; the public site still reads uploaded files in the browser.
-export function loadSnapshot(parsed) {
+export function loadSnapshot(parsed, file = null) {
   if(parsed.schemaVersion!==1 || !parsed.source?.sha256 || !Array.isArray(parsed.characters) || !Array.isArray(parsed.inventory) || !Array.isArray(parsed.resonances))throw new Error('Unsupported inventory snapshot.');
-  optimizerController.cancel();cancelDeep();ui.deep=null;snapshot=parsed;
+  optimizerController.cancel();cancelDeep();ui.deep=null;snapshot=parsed;saveFile=file;
   const stored = readWorkspace(browserStorage(), snapshot.source.sha256);
   // Restoring a plan must not discard gear sharing chosen before reload; the editor shows reservation conflicts.
-  const restored = revalidateWorkspace(stored,
-    {catalog, snapshot, indexes: index, stats: globalThis.CompanionStats, core: C, reserve: false});
-  plans = restored.plans; goals = restored.goals;
+  restorePlans(stored);
   const choices = workspaceChoices(browserStorage(), snapshot.source.sha256);
   ui.transferOpen = !Object.keys(plans).length && !Object.keys(goals).length && choices.length > 0;
-  ui.transferHash = choices[0]?.hash || ''; ui.transferIssues = restored.issues;
+  ui.transferHash = choices[0]?.hash || '';
   rememberWorkspace(browserStorage(), snapshot.source);
   const people = recruited(), first = snapshot.party.find(id => people.some(c => c.id === id)) ?? people[0]?.id ?? 0;
   ui.charId = ui.perspective = first; ui.ownedOnly = true;
@@ -107,8 +110,17 @@ export function loadSnapshot(parsed) {
   toast(`Loaded ${snapshot.source.fileName}`);
 }
 
+function restorePlans(stored) {
+  const restored = revalidateWorkspace(stored,
+    {catalog, snapshot, indexes: index, stats: globalThis.CompanionStats, core: C, reserve: false});
+  plans = restored.plans; goals = restored.goals; ui.transferIssues = restored.issues;
+  // Installing the matching game data can make a formerly unavailable plan usable again.
+  ui.unavailablePlans = Object.fromEntries(Object.entries(stored.plans).filter(([id]) => !Object.hasOwn(plans, id)));
+}
+
 function storePlans() {
-  try { localStorage.setItem('ffr-companion-plans:' + snapshot.source.sha256, JSON.stringify(plans)); return true; }
+  for (const id of Object.keys(plans)) delete ui.unavailablePlans[id];
+  try { localStorage.setItem('ffr-companion-plans:' + snapshot.source.sha256, JSON.stringify({...ui.unavailablePlans, ...plans})); return true; }
   catch { toast('This browser won’t store plans. Export them to keep them.'); return false; }
 }
 function browserStorage() { try { return localStorage; } catch { return null; } }
@@ -211,7 +223,7 @@ function party() {
   if (!hasSave()) return welcome();
   optimizerController.setEnemy(ui.enemyId);
   const general = optimizerController.against() === 'general', enemy = index.enemies.get(ui.enemyId), suggested = suggestedBoss();
-  const bosses = catalog.enemies.filter(e => e.isBoss).sort((a, b) => a.level - b.level);
+  const bosses = catalog.enemies.filter(e => e.isBoss || e.id === ui.enemyId).sort((a, b) => a.level - b.level);
   return `<div class="stack">
     <section class="window">
       <label class="against"><span class="dim small">Boss · your party is level ${partyLevel()}</span>
@@ -238,7 +250,8 @@ function bosses() {
     </section>
     ${enemy ? `<div class="stack">
       <section class="window">${bossCard(enemy)}
-        ${hasSave() ? `<div class="toolbar"><button type="button" class="primary" data-party-for="${enemy.id}">Build a party for ${h(enemy.name)}</button></div>` : ''}</section>
+        ${hasSave() ? `<div class="toolbar"><button type="button" class="primary" data-party-for="${enemy.id}">Build a party for ${h(enemy.name)}</button>
+          <button type="button" data-character-for="${enemy.id}">Build ${h(name('characters', ui.perspective))} for this fight</button></div>` : ''}</section>
       <section class="window">${fightDetails(enemy)}</section>
     </div>` : '<section class="window"><p class="dim">No enemy selected.</p></section>'}
   </div>`;
@@ -324,7 +337,7 @@ function findUnlocks() {
   if (refusal) { ui.unlocks = {error: refusal}; render(); return; }
   const id = unlockRun, charId = ui.charId, g = goalFor(charId);
   ui.unlocks = {busy: true, progress: 'Checking your owned Resonances…'};
-  const worker = unlockWorker = new Worker(new URL('./optimizer-worker.js?v=65', import.meta.url));
+  const worker = unlockWorker = new Worker(new URL('./optimizer-worker.js?v=66', import.meta.url));
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
     if (e.data.type === 'progress') ui.unlocks.progress = e.data.message;
@@ -336,7 +349,7 @@ function findUnlocks() {
   };
   worker.onerror = e => { if (id === unlockRun) { cancelUnlockSearch(); ui.unlocks = {error: e.message || 'The unlock search couldn’t start.'}; render(); } };
   worker.postMessage({id, mode: 'unlocks', catalog, snapshot, characterId: charId, build: structuredClone(draft), enemyId: g.enemyId,
-    options: {goals: [...g.goals], difficulty: 'save', mpPercent: 100, incomingDamage: g.incomingDamage, incomingType: g.incomingType,
+    options: {goals: [...g.goals], difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType,
       critical: false, broken: false, minHealers: 0, minProtectors: 0, maxEvaluations: 53}});
   render();
 }
@@ -351,7 +364,7 @@ function deepSearch() {
     || validateAbilities(before.equippedSkillIds || [], learnedFor(before.visionId), index);
   const pinned = !!(pins.locks.visionId || pins.locks.weaponId || pins.locks.armorId || pins.locks.accessoryIds.length || pins.locks.skillIds.length);
   ui.deep = { busy: true, progress: 'Starting…', before, beforeReason, enemyId, goals, pinned, request: g, pick: 0 };
-  const worker = deepWorker = new Worker(new URL('./optimizer-worker.js?v=65', import.meta.url));
+  const worker = deepWorker = new Worker(new URL('./optimizer-worker.js?v=66', import.meta.url));
   let checkpoint = null, previewAt = 0;
   const finish = (result,status='ready') => {
     ui.deep = { results: result.results, current: result.current, before, beforeReason, beforeEvaluation: result.before,
@@ -391,7 +404,7 @@ function deepSearch() {
   worker.onerror = e => { if (id === deepRun && ui.charId === charId) fail(e.message || 'The search couldn’t start.'); };
   worker.postMessage({ id, mode: 'single', catalog, snapshot, characterId: charId, enemyId, baseline: beforeReason ? null : before, taken: [...takenVisions()],
     available: [...C.stock(snapshot, charId, plans, ui.reserve)],
-    options: { goals, actionId:g.actionId,requirements:g.requirements,difficulty: 'save', mpPercent: 100, incomingDamage: g.incomingDamage, incomingType: g.incomingType, broken: false, critical: false, minHealers: 0, minProtectors: 0,
+    options: { goals, actionId:g.actionId,requirements:g.requirements,difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType, broken: false, critical: false, minHealers: 0, minProtectors: 0,
       perLoadoutBudget: 250, candidatesPerVision: 4, maxEvaluations: 5000,
       visionIds: pins.visionIds, locks: pins.locks } });
   render();
@@ -477,8 +490,11 @@ function characters() {
     }).join('');
   const v = index.visions.get(Number(draft.visionId));
   const visionView = (r, delta = '') => r ? { id: r.id, name: r.name, statsText: '', delta, text: r.description || '', effects: [] } : { id: -1, name: 'None', statsText: '', delta, text: '', effects: [] };
-  const visionSlot = slotView({ key: 'vision', label: 'Resonance', current: visionView(v), locked: lk.vision, open: ui.openSlot === 'vision',
-    choices: ui.openSlot === 'vision' ? [visionView(null), ...snapshot.resonances.map(r => visionView(index.visions.get(r.id)))] : [],
+  const currentVision = !v && draft.visionId > 0
+    ? {id: draft.visionId, name: name('visions', draft.visionId), text: 'Import matching game data to model this kit.'}
+    : visionView(v);
+  const visionSlot = slotView({ key: 'vision', label: 'Resonance', current: currentVision, locked: lk.vision, open: ui.openSlot === 'vision',
+    choices: ui.openSlot === 'vision' ? [visionView(null), ...snapshot.resonances.map(r => index.visions.get(r.id)).filter(Boolean).map(r => visionView(r))] : [],
     changed: Number(draft.visionId) !== Number(saved.equipment.visionId) });
   const warning = C.validPlan(catalog, snapshot, ui.charId, draft, plans, ui.reserve)
     || validateAbilities(draft.equippedSkillIds || [], learnedFor(draft.visionId), index);
@@ -521,21 +537,19 @@ function knownBuildActions() {
 }
 function deepPanel(native) {
   const g = goalFor(ui.charId), d = ui.deep || {}, busy = !!d.busy, locked = draft.locks.vision && Number(draft.visionId) > 0;
-  const enemies = catalog.enemies.filter(e => e.isBoss).sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
+  const enemies = catalog.enemies.filter(e => e.isBoss || e.id === g.enemyId).sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
   return `<div class="deep">
     <div class="build-intro"><h3>Build ${h(native.name)}</h3><p class="dim small">Fill unlocked slots with your owned gear and abilities.</p></div>
-    <div class="chips" role="group" aria-label="Build for">${[['damage', 'Damage'], ['stagger', 'Stagger'], ['limit', 'Limit Burst'], ['durability', 'Durability']].map(([id, label]) =>
+    <div class="chips" role="group" aria-label="Build for">${[['damage', 'Damage'], ['stagger', 'Stagger'], ['limit', 'Limit Burst'], ['durability', 'Durability'], ['healing', 'Ally healing'], ['protection', 'Ally protection']].map(([id, label]) =>
       `<label class="chip-check"><input type="checkbox" name="deep-goal" value="${id}" ${g.goals.includes(id) ? 'checked' : ''} ${busy ? 'disabled' : ''}><span>${label}</span></label>`).join('')}</div>
     ${renderBuildRequest({goal:g,actions:knownBuildActions(),busy})}
     <label class="against"><span class="dim small">Against</span>
       <select id="deep-enemy" ${busy ? 'disabled' : ''}>${opt('general', 'Any fight (a typical boss at your level)', g.enemyId === 'general')}${enemies.map(e => opt(e.id, `${e.name} (Lv ${e.level})`, e.id === g.enemyId)).join('')}</select></label>
     <details data-keep="deep-advanced"><summary>Expert scenario</summary>
-      <p class="dim small">One fixed hit per character after acting, each round. Damage is after defense, before Mirror reduction. Set 0 for no incoming hits.</p>
-      <label class="small">Hit damage <input type="number" id="deep-incoming-damage" min="0" max="99999999" step="1" value="${h(g.incomingDamage)}" ${busy ? 'disabled' : ''}></label>
-      <label class="small">Hit type <select id="deep-incoming-type" ${busy ? 'disabled' : ''}>${[['Physic','Physical'],['Magic','Magic']].map(([value,label])=>opt(value,label,g.incomingType===value)).join('')}</select></label>
+      ${incomingControls('deep', g, g.enemyId !== 'general', busy)}
     </details>
     ${locked ? `<p class="dim small">Builds around ${h(name('visions', draft.visionId))}.</p>` : ''}
-    <div class="toolbar">${busy ? `<span class="dim small" role="status">${h(d.results?.length?'A completed build is available below.':d.progress)}</span><button type="button" id="deep-cancel" data-key="deep-cancel">${d.results?.length?'Stop and keep best':'Stop'}</button>`
+    <div class="toolbar">${busy ? `<span class="dim small" role="status">${h(d.progress)}${d.results?.length?' · Best build so far below.':''}</span><button type="button" id="deep-cancel" data-key="deep-cancel">${d.results?.length?'Stop and keep best':'Stop'}</button>`
       : `<button type="button" class="primary" id="deep" data-key="deep-cancel">Build</button><button type="button" id="saved-gear">Reset</button>${d.before && d.results?.length ? `<button type="button" id="restore-build" ${d.restored ? 'disabled' : ''}>Restore pre-Build draft</button>${d.restored ? '<button type="button" id="retry-build">Try selected result</button>' : ''}` : ''}`}</div>
     ${d.error ? `<p class="bad small" role="alert">${h(d.error)}</p>` : ''}
     ${d.note ? `<p class="dim small" role="status">${h(d.note)}</p>` : ''}
@@ -562,7 +576,9 @@ function deepResult() {
     ${renderResultExplanations({evaluation: ev, scenario: d.scenario, enemyName: against, goals: d.goals, pinned: d.pinned, evidence: d.evidence})}
     ${buildComparison(d, r)}
     <div class="member-hit">${moveDetails(ev, index)}</div>
+    ${attackMatch(ev, index.enemies.get(d.enemyId))}
     ${facts.length ? `<p class="dim small">${h(facts.join(' · '))}</p>` : ''}
+    ${r.gearReasons?.length ? `<details><summary>What the gear changes against ${h(against)}</summary>${gearExplanation(r,index)}</details>` : ''}
     <h5>Abilities <span class="dim">${n(ev.skillCost)} / ${n(ev.skillBudget)} AP</span></h5>${abilityList(r, index)}
     ${alwaysOn ? `<h5>Always on</h5>${alwaysOn}` : ''}
     <p class="dim small">${d.busy?'Search is still running. Stop to use this completed build, or let the search continue. Your draft has not changed.':d.restored ? 'Your pre-Build draft is restored. The comparison still shows the selected result.' : 'The Resonance and gear below are filled in. Keep them as a plan to equip them.'}</p>
@@ -579,7 +595,7 @@ function buildComparison(d, result) {
   const row = (label, a, b) => `<tr${String(a) !== String(b) ? ' class="changed"' : ''}><th scope="row">${h(label)}</th><td>${h(a)}</td><td>${h(b)}</td></tr>`;
   const slots = [['Resonance', 'visions', before.visionId, after.visionId], ['Weapon', 'equipment', before.weaponId, after.weaponId], ['Armor', 'equipment', before.armorId, after.armorId],
     ...before.accessoryIds.map((id, i) => [`Accessory ${i + 1}`, 'equipment', id, after.accessoryIds?.[i]])];
-  const abilityNames = ids => (ids || []).map(id => describeAbility(id, index)?.name || `#${id}`).join(', ') || 'None';
+  const abilityNames = ids => (ids || []).filter(id => Number(id)>0).map(id => describeAbility(id, index)?.name || `#${id}`).join(', ') || 'None';
   return `<section class="build-comparison" aria-label="Compare with pre-Build draft">
     <h4>Before Build / selected result</h4><p class="dim small">Same goals and fight conditions. Your original abilities are kept fixed in the before estimate.</p>
     <div class="comparison-scroll"><table><thead><tr><th scope="col">Choice</th><th scope="col">Before Build</th><th scope="col">Selected result</th></tr></thead><tbody>
@@ -738,7 +754,7 @@ function about() {
       <li>Your save is read in this browser tab and never uploaded. It only changes when you press Equip, as a new file you download.</li>
       <li><b>Best party</b> tries the parties of four you can field, with your Resonances, gear and abilities, and estimates their damage over a five-round boss fight.</li>
       <li>Numbers come from the game’s own damage formulas and data: ${catalog.visions.length} Resonances, ${catalog.equipment.length} items, ${catalog.enemies.filter(e => e.isBoss).length} bosses. They are estimates; a real fight can differ.</li>
-      <li>The search is fast, not exhaustive: it shows the strongest parties it found.</li>
+      <li>You can stop the search and keep its best completed party while it compares more gear and abilities.</li>
       <li>Boss entries are base data. Some fights change stats or actions, and boss data can spoil later content.</li>
     </ul>
     <details><summary>For the curious</summary>
@@ -794,7 +810,72 @@ async function shareParty(party, { enemyId, against, current, heading = 'Best pa
 }
 const RENDER = { party, bosses, characters, resonances };
 
+function activateCatalog(next, record) {
+  optimizerController.cancel(); cancelDeep(); ui.deep = null;
+  buildActionCache.delete(snapshot);
+  const selected = snapshot.characters.find(c => c.id === ui.charId);
+  const previousBuild = plans[ui.charId] || selected?.equipment;
+  const wasEditing = draft && previousBuild && JSON.stringify(draft) !==
+    JSON.stringify(C.withLocks(withAbilities(previousBuild, selected), previousBuild.accessoryIds.length));
+  catalog = next; installedRecord = record;
+  index = Object.fromEntries(['characters', 'visions', 'equipment', 'skills', 'passives', 'masterSkills', 'effects', 'enemies']
+    .map(key => [key, new Map(catalog[key].map(row => [row.id, row]))]));
+  if (hasSave()) {
+    restorePlans({plans: {...ui.unavailablePlans, ...plans}, goals});
+    if (!wasEditing) setDraft();
+  }
+}
+
+let displayedCatalog, displayedSnapshot;
+function renderCatalogPanel() {
+  if (catalog !== displayedCatalog || snapshot !== displayedSnapshot) {
+    displayedCatalog = catalog; displayedSnapshot = snapshot;
+    const {recognized, total, missing} = catalogCoverage(snapshot.resonances, index.visions);
+    const manager = $('#manage-catalog');
+    manager.disabled = false;
+    manager.textContent = missing.length ? `Game data · ${missing.length} missing` : 'Game data';
+    $('#catalog-source').textContent = installedRecord
+      ? `${installedRecord.name} · ${catalog.visions.length} Resonances in the installed catalog.`
+      : `Built-in catalog · ${catalog.visions.length} Resonances.`;
+    $('#catalog-coverage').hidden = !hasSave();
+    $('#catalog-coverage').textContent = `${recognized} of ${total} owned Resonances available to the builder.`;
+    $('#catalog-missing').hidden = !missing.length;
+    $('#catalog-missing-ids').textContent = missing.map(id => `#${id}`).join(', ');
+    const warnings = installedRecord?.overlay.warnings || [];
+    $('#catalog-warnings').hidden = !warnings.length;
+    $('#catalog-warning-list').replaceChildren(...warnings.map(message => {
+      const li = document.createElement('li'); li.textContent = message; return li;
+    }));
+  }
+  $('#catalog-reset').hidden = !installedRecord;
+  $('#catalog-file').disabled = $('#catalog-reset').disabled = catalogBusy;
+  $('#catalog-message').textContent = catalogMessage;
+  $('#catalog-message').hidden = !catalogMessage;
+}
+
+async function changeCatalog(file) {
+  if (catalogBusy) return;
+  catalogBusy = true; catalogMessage = file ? 'Reading Studio catalog…' : 'Restoring built-in game data…'; renderCatalogPanel();
+  try {
+    const record = file ? {name: file.name, overlay: JSON.parse(await file.text())} : null;
+    const next = record ? mergeInstalledCatalog(builtInCatalog, record.overlay) : builtInCatalog;
+    try {
+      await writeInstalledCatalog(record);
+      catalogMessage = record ? 'Installed catalog ready. This browser will use it next time.' : 'Built-in game data restored.';
+    } catch {
+      catalogMessage = 'Game data updated for this tab. Browser storage is unavailable and this choice may change after reload.';
+    }
+    activateCatalog(next, record);
+    render();
+  } catch (e) {
+    catalogMessage = `Couldn’t import this catalog. ${e instanceof SyntaxError ? 'Choose the JSON file from the Studio exporter.' : e.message}`;
+  } finally {
+    catalogBusy = false; $('#catalog-file').value = ''; renderCatalogPanel();
+  }
+}
+
 function render() {
+  renderCatalogPanel();
   const key = document.activeElement?.dataset?.key, sel = document.activeElement?.selectionStart;
   const pickerScroll = $('#slot-picker')?.scrollTop || 0;
   // Panels marked data-keep stay open across re-renders (e.g. the party search's "More" settings).
@@ -886,6 +967,8 @@ document.addEventListener('click', e => {
     return;
   }
   const t = e.target.closest('button, [data-enemy], [data-char], [data-kit]'); if (!t || !catalog) return;
+  if (t.id === 'manage-catalog') { $('#catalog-dialog').showModal(); return; }
+  if (t.id === 'catalog-reset') { changeCatalog(null); return; }
   if (t.dataset.download) {
     const [bytes, fileName] = pending?.[t.dataset.download] || [];
     if (bytes) { download(bytes, fileName); t.textContent = t.dataset.download === 'backup' ? 'Backup downloaded ✓' : 'New save downloaded ✓'; }
@@ -893,6 +976,15 @@ document.addEventListener('click', e => {
   }
   if (t.dataset.picture) { setPicture(t.dataset.picture); render(); return; }
   if (t.dataset.partyFor) { go(() => { ui.enemyId = +t.dataset.partyFor; optimizerController.setAgainst('enemy'); view = 'party'; scrollTo({ top: 0 }); }); return; }
+  if (t.dataset.characterFor) {
+    go(() => {
+      cancelDeep(); ui.deep = null;
+      if (ui.charId !== ui.perspective) { ui.charId = ui.perspective; setDraft(); }
+      setGoal(ui.charId, {enemyId: +t.dataset.characterFor});
+      view = 'characters'; scrollTo({top: 0});
+    });
+    return;
+  }
   if (t.dataset.view) { if (t.dataset.view !== view) go(() => { view = t.dataset.view; }); return; }
   if (t.dataset.enemy) { if (+t.dataset.enemy !== ui.bossId) go(() => { ui.bossId = +t.dataset.enemy; }, t); return; }
   if (t.dataset.tab) { const [key, value] = t.dataset.tab.split(':'); ui[key] = value; render(); return; }
@@ -999,6 +1091,7 @@ document.addEventListener('input', e => {
 
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'catalog-file') { if (t.files[0]) changeCatalog(t.files[0]); return; }
   if (t.matches('[data-pick], #pick')) { if (t.files[0]) loadSave(t.files[0]); return; }
   if (t.id === 'workspace-source') { ui.transferHash = t.value; return; }
   if (t.id === 'ability-kind' || t.id === 'ability-affordable') {
@@ -1012,6 +1105,7 @@ document.addEventListener('change', e => {
   else if (t.id === 'reserve') { cancelDeep(); ui.deep = null; ui.reserve = t.checked; }
   else if (t.name === 'deep-goal') { cancelDeep(); ui.deep = null; const cur = goalFor(ui.charId).goals; setGoal(ui.charId, { goals: t.checked ? [...cur, t.value] : cur.filter(x => x !== t.value) }); }
   else if (t.id === 'next-enemy') { if (t.value !== 'general') ui.enemyId = +t.value; optimizerController.setAgainst(t.value === 'general' ? 'general' : 'enemy'); }
+  else if (t.id === 'deep-incoming-mode') { setGoal(ui.charId, { incomingMode: t.value }); cancelDeep(); ui.deep = null; }
   else if (t.id === 'deep-incoming-damage') { setGoal(ui.charId, { incomingDamage: t.value }); cancelDeep(); ui.deep = null; }
   else if (t.id === 'deep-incoming-type') { setGoal(ui.charId, { incomingType: t.value }); cancelDeep(); ui.deep = null; }
   else if (t.id === 'deep-action') { setGoal(ui.charId, {actionId:+t.value}); cancelDeep(); ui.deep=null; }
@@ -1026,11 +1120,25 @@ document.addEventListener('change', e => {
 
 const ready = (async () => {
   try {
-    const r = await fetch('data/catalog.json?v=1');
-    if (!r.ok) throw new Error(`Couldn’t load game data (${r.status}). Reload to try again.`);
-    catalog = await r.json();
-    faces = await fetch('data/faces.json?v=1').then(x => x.ok ? x.json() : {}, () => ({}));
-    for (const k of ['characters', 'visions', 'equipment', 'skills', 'passives', 'masterSkills', 'effects', 'enemies']) index[k] = new Map(catalog[k].map(x => [x.id, x]));
+    const data = response => {
+      if (!response.ok) throw new Error(`Couldn’t load game data (${response.status}). Reload to try again.`);
+      return response.json();
+    };
+    const [base, rules, portraits] = await Promise.all([
+      fetch('data/catalog.json?v=1').then(data),
+      fetch('skill-rules.json?v=1').then(data),
+      fetch('data/faces.json?v=1').then(x => x.ok ? x.json() : {}, () => ({}))
+    ]);
+    builtInCatalog = {...base, skillRules: rules}; faces = portraits;
+    let next = builtInCatalog, record = null;
+    try {
+      record = await readInstalledCatalog();
+      if (record) next = mergeInstalledCatalog(builtInCatalog, record.overlay);
+    } catch {
+      catalogMessage = 'The saved catalog could not be loaded. The built-in catalog is active. You can import the file again.';
+      record = null;
+    }
+    activateCatalog(next, record);
     document.body.classList.add('entering');
     render();
     setTimeout(() => document.body.classList.remove('entering'), 900);

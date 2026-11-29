@@ -1,4 +1,5 @@
-import {h} from './build-details.js?v=13';
+import {h} from './build-details.js?v=14';
+import {encounterSummary} from './encounter-ui.js?v=1';
 
 const list = value => Array.isArray(value) ? value : [];
 const numeric = value => typeof value === 'number' && Number.isFinite(value);
@@ -13,7 +14,7 @@ export function renderResultExplanations({evaluation = {}, scenario = {}, enemyN
   evaluation ||= {}; scenario ||= {}; evidence ||= {};
   const assumptions = [], enemy = enemyName || scenario.enemyName;
   if (enemy) assumptions.push(`Target: ${enemy}.`);
-  const labels = {damage: 'damage', stagger: 'stagger', limit: 'Limit Burst', durability: 'durability'};
+  const labels = {damage: 'damage', stagger: 'stagger', limit: 'Limit Burst', durability: 'durability', healing: 'ally healing', protection: 'ally protection'};
   if (list(goals).length) assumptions.push(`Priorities: ${list(goals).map(goal => labels[goal] || goal).join(', ')}. Goal score combines these priorities; higher is better under the same fight conditions.`);
   if (pinned) assumptions.push('Your pinned pieces restrict the search.');
   if (numeric(scenario.rounds)) assumptions.push(`${scenario.rounds} rounds, starting at full HP. Enemy HP depletion and early kills are not simulated.`);
@@ -22,7 +23,7 @@ export function renderResultExplanations({evaluation = {}, scenario = {}, enemyN
   if (typeof scenario.critical === 'boolean') assumptions.push(scenario.critical ? 'Guaranteed critical hits are enabled.' : 'Critical hits use modeled chances; guaranteed critical hits are off.');
   if (typeof scenario.broken === 'boolean') assumptions.push(scenario.broken ? 'The enemy is assumed already staggered.' : 'The enemy starts unstaggered; modeled stagger can occur during the sequence.');
   if (numeric(scenario.enemyCount)) assumptions.push(`Enemy count: ${scenario.enemyCount}.`);
-  if (numeric(scenario.incomingDamage)) assumptions.push(scenario.incomingDamage > 0
+  if (scenario.incomingMode !== 'boss' && numeric(scenario.incomingDamage)) assumptions.push(scenario.incomingDamage > 0
     ? `Incoming hits: one fixed ${scenario.incomingType === 'Magic' ? 'magical' : 'physical'} hit of ${scenario.incomingDamage.toLocaleString()} damage per character after acting each round, after defense and before modeled reductions. This does not predict enemy targeting or actions.`
     : 'No enemy hits are configured. Enemy actions, counters requiring hits and received-damage Limit Burst gains are not assumed.');
   if (typeof scenario.horizon === 'string' && scenario.horizon.trim()) assumptions.push(scenario.horizon);
@@ -38,6 +39,7 @@ export function renderResultExplanations({evaluation = {}, scenario = {}, enemyN
   const passiveTrials=passiveSearch?`${list(passiveSearch.triedIds).length} / ${list(passiveSearch.eligibleIds).length} learned passive and Spirit sources appeared in completed trials for the selected action recipe.${passiveSearch.complete?'':' The budget ended before every source received a trial.'} Source coverage does not prove every combination was searched or every native effect is modeled.`:'';
   const sources = ['formula', 'stats', 'passives', 'search', 'calibration'].map(key => evidence[key]).filter(text => typeof text === 'string' && text.trim());
   return `<section class="result-explanations" aria-label="Estimate assumptions and limitations">
+    ${encounterSummary(scenario)}
     <p class="note"><strong>Estimate, not a live-fight prediction.</strong> Battle sequencing has not been calibrated against a live fight. This bounded search shows the strongest builds found under these conditions, not a proven global optimum.</p>
     <details><summary>Assumptions and model limits</summary>
       ${assumptions.length ? bullets(assumptions) : '<p>Scenario settings were not supplied with this result; its assumptions cannot be shown.</p>'}

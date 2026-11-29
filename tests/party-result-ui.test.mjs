@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {renderOptimizer} from '../docs/optimizer-ui.js';
 
-const catalog={characters:[{id:1,name:'Nichol'},{id:2,name:'Fina'}],skills:[{id:230110,name:'Faith'},{id:500,name:'Blizzard'}]};
+const catalog={characters:[{id:1,name:'Nichol'},{id:2,name:'Fina'}],skills:[{id:230110,name:'Faith'},{id:500,name:'Blizzard'},{id:501,name:'Cure'}]};
 const snapshot={characters:[],resonances:[],party:[],inventory:[]};
 const party=(evaluation={})=>renderOptimizer({catalog,snapshot,canEquip:true,result:{results:[{members:[
   {characterId:1,equipment:{accessoryIds:[]},evaluation:{skillId:230110,recipeLabel:'Faith',damage:0,actionDescription:'Recasts a support action each round instead of attacking.'}},
@@ -18,6 +18,10 @@ test('the ally a support action boosts keeps its own damage',()=>{
 });
 test('the boosted ally names the support it receives',()=>{
   assert.match(card(party(),'Fina'),/<span>Faith from Nichol<\/span>/);
+});
+test('a defensive caster shows the scheduled support move and the attack for its other turns',()=>{
+  const html=party({supportUsed:{kind:'healer',characterId:2,skillId:501,targetIds:[1]}});
+  assert.match(card(html,'Fina'),/<b>Cure<\/b>[\s\S]*Healing[\s\S]*On other turns[\s\S]*Blizzard/);
 });
 test('Equip in my save comes before the member cards',()=>{
   const html=party();

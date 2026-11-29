@@ -5,7 +5,7 @@ const D=require('../docs/damage.js');
 const native=require('../docs/data/catalog.json');
 const rules=require('../docs/skill-rules.json');
 
-function fixture({mp=200,skills=[420010],passives=[1414],breakPoint=1e12,incomingDamage=0,critical=false}={}){
+function fixture({mp=200,skills=[420010],passives=[1414],breakPoint=1e12,incomingDamage=0,critical=false,configure=()=>{},options={}}={}){
   const equipment={weaponId:-1,armorId:-1,accessoryIds:[],visionId:-1};
   const character={...native.characters.find(row=>row.id===1001),levelParamId:1,passiveIds:[],baseSkillEquipCost:500,
     stats:{HitPoint:1000,MagicPoint:mp,Attack:100,Intelligence:100,Divine:30,Defence:30,Mind:30,Agility:50}};
@@ -14,8 +14,9 @@ function fixture({mp=200,skills=[420010],passives=[1414],breakPoint=1e12,incomin
   const snapshot={characters:[{id:1001,joinStatus:'Join',usable:true,experience:0,baseParameters:Array(20).fill(0),activeSkillIds:[],equippedSkillIds:Array(8).fill(-1),equipment}],
     inventory:[],resonances:[],party:[1001],player:{difficulty:'Normal'}};
   const enemy={id:999,level:1,stats:{MaxHitPoint:1e12,MaxBreakPoint:breakPoint,Defence:50,Mind:50,Agility:0},resistances:{},passiveIds:[],skillIds:[]};
-  const model=B.createModel(catalog,snapshot,enemy,{goals:['damage'],jointOptimization:true,jointAbilityBudget:8,rounds:1,includeSupportOptions:false,incomingDamage,critical});
-  const input={characterId:1001,visionId:-1,equipment};
+  configure(catalog,snapshot,enemy);
+  const model=B.createModel(catalog,snapshot,enemy,{goals:['damage'],jointOptimization:true,jointAbilityBudget:8,rounds:1,includeSupportOptions:false,incomingDamage,critical,...options});
+  const input={characterId:1001,visionId:equipment.visionId,equipment};
   const fixed=ids=>{
     const result=model.evaluate({...input,equippedSkillIds:ids});
     assert.equal(result.valid,true,JSON.stringify(result));
@@ -56,6 +57,75 @@ test('Spellblade Wielder alone is not mistaken for the native repeat source',()=
   assert.equal(result.actionCount,1);
   assert.equal(result.remainingMp,195);
   assert.equal(result.turn.leaves.some(leaf=>leaf.nativeRepeat),false);
+});
+
+test('a learned repeat gated by both attribute and Resonance command wins the bounded shortlist and pays each of eight casts',()=>{
+  const passiveId=98101,effectId=98201,visionId=98301,commandId=98401,blade=420010,otherBlade=420040,spell=220010;
+  function configure(catalog,snapshot){
+    const base=catalog.effects.find(effect=>effect.id===54212),params=base.params.slice();
+    params[7]=commandId;
+    catalog.effects=[...catalog.effects,{...base,id:effectId,params}];
+    const donor=catalog.passives.find(passive=>passive.id===1414);
+    catalog.passives=[{...donor,id:passiveId,effects:[effectId],effectBundles:donor.effectBundles.map(bundle=>({...bundle,effectId}))}];
+    catalog.visions=[{id:visionId,name:'Custom Resonance',commandId,awakening:[{requiredPoints:0,grants:[blade,spell].map(id=>({type:'ActiveSkill',id}))}],synchro:[]}];
+    snapshot.resonances=[{id:visionId,awakeningPoints:0,sync:[]}];snapshot.characters[0].equipment.visionId=visionId;
+  }
+  const make=actionId=>fixture({skills:[blade,otherBlade,spell,400650,400710],passives:[passiveId],configure,
+    options:{actionId,jointAbilityBudget:1}});
+  const f=make(blade),best=f.model.evaluate(f.input);
+  assert.equal(best.valid,true);
+  assert.ok(best.equippedSkillIds.includes(passiveId),'the optional learned passive was equipped on the first complete ability package');
+  assert.equal(best.actionCount,8);
+  assert.deepEqual(best.turn.wrapperIds.sort(),[400650,400710]);
+  assert.ok(best.turn.leaves.every(leaf=>leaf.context.queuedCommandId===commandId));
+  assert.equal(best.turn.leaves.filter(leaf=>leaf.nativeRepeat).length,4);
+  assert.equal(best.resourceEvents.filter(event=>event.skillId===blade && event.mpCost===5).length,8);
+  assert.equal(best.remainingMp,120);
+  assert.equal(best.skillCost,150,'only the two wrappers and the repeat passive consume AP');
+  for(const id of [otherBlade,spell]){
+    const mismatch=make(id),result=mismatch.fixed([id,passiveId,400650,400710]);
+    assert.ok(result.turn.leaves.every(leaf=>!leaf.nativeRepeat),'both the selected command source and the attribute must match');
+  }
+});
+
+test('the first budgeted recipe exploits the target weakness with an affordable wrapper at low MP',()=>{
+  for(const [weak,absorbed,expected] of [['Ice','Fire',420040],['Fire','Ice',420010]]){
+    const f=fixture({mp:10,skills:[420010,420040,400650,400710],passives:[],
+      configure:(_catalog,_snapshot,enemy)=>{enemy.resistances={[weak]:'Weakness',[absorbed]:'Absorb'};},
+      options:{jointAbilityBudget:1}});
+    const result=f.model.evaluate(f.input);
+    assert.equal(result.valid,true);
+    assert.equal(result.skillId,expected);
+    assert.deepEqual(result.turn.wrapperIds,[400710]);
+    assert.equal(result.fightDamage,f.fixed([expected,400710]).fightDamage);
+    assert.equal(result.remainingMp,0);
+  }
+});
+
+test('the unpinned action shortlist values learned Spellblade repeats and Magic Barrage power per cast',()=>{
+  const blade=420010,spell=220010;
+  const f=fixture({mp:400,skills:[blade,spell,400650,400710,400360],
+    configure:catalog=>{catalog.skills=catalog.skills.map(row=>row.id===spell?{...row,mag:row.mag*1.4}:row);},
+    options:{jointAbilityBudget:1}});
+  assert.ok(f.fixed([spell]).fightDamage>f.fixed([blade]).fightDamage,'the individual spell is stronger');
+  const physical=f.fixed([blade,1414,400650,400710]),magical=f.fixed([spell,400650,400360]);
+  assert.equal(physical.actionCount,8);assert.equal(magical.actionCount,8);
+  assert.ok(physical.fightDamage>magical.fightDamage,'the complete physical sequence is stronger');
+  const automatic=f.model.evaluate(f.input);
+  assert.equal(automatic.skillId,blade);
+  assert.equal(automatic.fightDamage,physical.fightDamage);
+});
+
+test('an optional zero-AP ability which contributes nothing to this fight leaves its slot free unless pinned',()=>{
+  const fillerId=11;
+  const f=fixture({passives:[1414,fillerId],configure:catalog=>{
+    catalog.passives=[...catalog.passives,{id:fillerId,name:'Field ability',equipCost:0,effects:[],effectBundles:[]}];
+  }});
+  const best=f.model.evaluate(f.input),pinned=f.model.evaluate({...f.input,lockedSkillIds:[fillerId]});
+  assert.equal(best.valid,true);assert.equal(pinned.valid,true);
+  assert.equal(best.score,pinned.score);assert.equal(best.skillCost,pinned.skillCost);
+  assert.ok(best.equippedSkillIds.includes(1414));
+  assert.ok(!best.equippedSkillIds.includes(fillerId));assert.ok(pinned.equippedSkillIds.includes(fillerId));
 });
 
 test('manual Arms A/B selection appends one A/B repeat batch, also once in Additional',()=>{

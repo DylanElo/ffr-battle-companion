@@ -3,18 +3,27 @@ const source=fs.readFileSync(require.resolve('../docs/optimizer-controller.js'),
   .replace(/^import .*\r?\n/,'').replace('export function','function').replaceAll('import.meta.url',"'http://example.test/'")+'\nglobalThis.create=createOptimizerController;';
 function fixture(){
   const handlers={},workers=[],timers=new Map(),snapshot={source:{sha256:'save1'}};
+  let catalog={enemies:[]};
   const context=vm.createContext({URL,renderOptimizer:args=>args,document:{getElementById:()=>null,addEventListener:(name,fn)=>handlers[name]=fn},
     setTimeout:(fn,ms)=>{const id=timers.size+1;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id),
     Worker:class{constructor(){workers.push(this);}postMessage(data){this.message=data;}terminate(){this.terminated=true;}}});
   vm.runInContext(source,context);
-  const controller=context.create({getCatalog:()=>({enemies:[]}),getSnapshot:()=>snapshot,rerender:()=>{},stageParty:()=>{},equipParty:()=>{},shareParty:()=>{}});
+  const controller=context.create({getCatalog:()=>catalog,getSnapshot:()=>snapshot,rerender:()=>{},stageParty:()=>{},equipParty:()=>{},shareParty:()=>{}});
   controller.render();
   const click=attribute=>handlers.click({target:{closest:()=>({hasAttribute:name=>name===attribute})}});
   const start=()=>{click('data-solve-party');return workers.at(-1);};
   const completed={results:[{score:10,members:[1,2,3,4].map(characterId=>({characterId}))}]};
   const checkpoint=worker=>worker.onmessage({data:{id:worker.message.id,type:'checkpoint',result:completed}});
-  return {controller,workers,timers,snapshot,handlers,click,start,completed,checkpoint};
+  return {controller,workers,timers,snapshot,handlers,click,start,completed,checkpoint,replaceCatalog:()=>{catalog={enemies:[]};}};
 }
+test('changing the active catalog clears party estimates even when the same save is loaded',()=>{
+  const f=fixture(),worker=f.start();
+  f.checkpoint(worker);
+  assert.equal(f.controller.render().result.results[0].score,10);
+  f.replaceCatalog();
+  assert.equal(f.controller.render().result,null);
+  assert.equal(worker.terminated,true);
+});
 test('party search has no watchdog and Stop keeps a completed party while ignoring a late result',()=>{
   const f=fixture(),worker=f.start();
   assert.equal(worker.message.options.timeMs,undefined);assert.equal(worker.message.options.partyTimeMs,undefined);

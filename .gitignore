@@ -8,3 +8,8 @@
 !/.github/
 /docs/.local-test/
 /tests/integration.test.cjs
+
+# Distribute the read-only exporter. Keep private exports and local tools out.
+!/tools/
+/tools/*
+!/tools/export-installed-catalog.py

@@ -27,6 +27,14 @@ function fixture(){
 }
 const model=(f,extra={})=>B.createModel(f.catalog,f.snapshot,f.enemy,{...f.options,...extra});
 
+test('an owned Resonance with missing installed data cannot be scored as an empty kit',()=>{
+  const f=fixture(),visionId=87501;
+  f.snapshot.resonances=[{id:visionId,sync:[]}];
+  const result=model(f).evaluate({...f.input,visionId,equipment:{...f.input.equipment,visionId}});
+  assert.equal(result.valid,false);
+  assert.match(result.reason,/87501.*missing from the active catalog/);
+});
+
 test('default action and empty requirements retain the existing automatic result',()=>{
   const f=fixture(),before=JSON.stringify({catalog:f.catalog,snapshot:f.snapshot});
   const implicit=model(f).evaluate(f.input);

@@ -50,6 +50,13 @@ test('the move opens to what its skill does',()=>{
   assert.match(html,/<summary>Attack <small>12 MP<\/small><\/summary><p>Deal physical damage to an enemy\.<\/p>/);
 });
 
+test('standby distinguishes idle turns from the MP paid when Cure is cast',()=>{
+  const html=moveDetails({skillId:5,recipeLabel:'Stand by for Cure',turn:{roleStandby:true,steps:[]},
+    turnMp:0,roleActions:[{skillId:5,mpCost:6}]},indexes);
+  assert.match(html,/Stand by for Cure <small>6 MP when cast/);
+  assert.doesNotMatch(html,/0 MP|repeat|damage/);
+});
+
 test('the before/after states the change against the current setup',()=>{
   assert.match(comparison({damage:100},{damage:138}),/\+38% damage<\/b>[\s\S]*vs your current setup \(100 per round\)/);
 });

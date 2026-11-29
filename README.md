@@ -6,11 +6,13 @@
 ![A party built for Gogmagog](docs/img/readme-party.webp)
 
 1. **Load your save.** It's in `%LOCALAPPDATA%\FFRS\Steam`, inside the numbered folder.
-2. **Pick a character and a goal.** Place and pin the gear and Resonance you want, add abilities, and let Build fill the rest. Each piece shows what it does.
+2. **Pick your encounter.** Open **Bosses**, select the enemy, then choose a character build or **Build a party**. You can also change **Against** in the character builder. Pin any pieces or abilities you want to keep.
 3. **Keep as plan**, then move on to the next character: gear you have kept is reserved.
 4. **Equip in my save**, then swap the downloaded file into your save folder.
 
-Team ideas is a shortlist of parties worth trying, not a proven best.
+**Team ideas** compares damage and durability by default. It can spend a character’s turn healing a wounded ally or protecting the party if that improves the forecast. Select **Ally healing**, **Ally protection**, or **Offensive support** to prioritise a role. **Must have** requires an affordable command that can help a teammate. Expand a result to see the caster, skill, targets and costs.
+
+**Game data** shows how many of your owned Resonances the builder recognises. The built-in catalog covers the stock game. To use a Studio installation, run `python tools/export-installed-catalog.py --output ../installed-catalog.json` from this checkout, then choose **Game data → Import installed catalog**. You can specify a Studio engine directory with `--engine`. The catalog and save stay in the browser. Unknown owned IDs are listed so you can see which kits and permanent bonuses the estimate misses.
 
 Search abilities by name or description, filter by type, or show only those you can equip now. Equipped abilities and the AP/slot meter stay visible.
 
@@ -29,7 +31,7 @@ Fan-made, not affiliated with Square Enix. Something wrong? [Open an issue](http
 <details>
 <summary>How the estimates work</summary>
 
-Best party tries the parties of four you can field, with your Resonances, gear and abilities, and estimates damage over a five-round boss fight. It is a fast search: it shows the strongest parties it found, not a proof of the best one.
+The party search compares legal teams of four over five modeled rounds, using owned gear, unlocked actions, eligible repeats, and available AP and MP. Named encounters use supported enemy moves, targeting, elemental resistance and defenses. The result lists the moves used in the forecast. **Expert scenario** also lets you set a fixed hit. The search works within a finite budget and offers completed builds while it continues.
 
 The damage arithmetic was checked against isolated instruction blocks of the installed game executable: 1,009 attack/defense pairs, 5,000 HP cases, 5,000 stagger cases and all 9,801 level pairs from 1 to 99. Turn order, stagger, Limit Bursts, Finish attacks, HP/MP costs, luck and form states follow verified native rules; random turn order and Gamble outcomes are averaged over reproducible samples. Enemy entries are base data, so a specific fight can differ.
 

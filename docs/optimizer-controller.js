@@ -1,19 +1,23 @@
-import {renderOptimizer} from './optimizer-ui.js?v=45';
+import {renderOptimizer} from './optimizer-ui.js?v=46';
 
 export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),rerender,stageParty,canEquip=()=>false,equipParty,shareParty}){
-  const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:1,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingDamage:0,incomingType:'Physic',fixedCharacterIds:[],progress:'',partyIndex:0};
+  const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',fixedCharacterIds:[],progress:'',partyIndex:0};
   let result=null,busy=false,error='',worker=null,run=0,sourceHash='',checkpoint=null;
+  let sourceCatalog;
   function cancel(){run++;worker?.terminate();worker=null;busy=false;checkpoint=null;}
   function keepCompleted(message){
     const completed=checkpoint;cancel();
-    if(completed){result={...completed,approximate:true,reasons:[...(completed.reasons || []),message+' The best completed party was kept.']};error='';}
+    if(completed){result={...completed,approximate:true,stopMessage:message,reasons:[...(completed.reasons || []),message+' The best completed party was kept.']};error='';}
     else error=message+' No legal party completed; try fewer requirements.';
     rerender();
   }
   function render(view={}){
-    const snapshot=getSnapshot(),hash=snapshot.source?.sha256 || '';
-    if(hash!==sourceHash){cancel();sourceHash=hash;result=null;error='';state.fixedCharacterIds=[];}
-    return renderOptimizer({catalog:getCatalog(),snapshot,state,result:busy?checkpoint:result,busy,error,faces:getFaces(),canEquip:canEquip(),...view});
+    const snapshot=getSnapshot(),hash=snapshot.source?.sha256 || '',catalog=getCatalog();
+    if(hash!==sourceHash || catalog!==sourceCatalog){
+      if(hash!==sourceHash)state.fixedCharacterIds=[];
+      cancel();sourceHash=hash;sourceCatalog=catalog;result=null;error='';
+    }
+    return renderOptimizer({catalog,snapshot,state,result:busy?checkpoint:result,busy,error,faces:getFaces(),canEquip:canEquip(),...view});
   }
   // Opened from a boss page: search that encounter, and show it even if it isn't a boss.
   function setEnemy(id){if(Number(id)===state.enemyId)return;cancel();state.enemyId=Number(id);state.enemyQ='';state.bossOnly=!!getCatalog().enemies.find(e=>e.id===Number(id))?.isBoss;result=null;error='';}
@@ -25,7 +29,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     cancel();const id=run,hash=snapshot.source?.sha256;
     busy=true;error='';result=null;state.partyIndex=0;state.progress='Preparing progression, passive packages and legal equipment…';
     const options={...state,partySize:4,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
-    worker=new Worker(new URL('./optimizer-worker.js?v=65',import.meta.url));
+    worker=new Worker(new URL('./optimizer-worker.js?v=66',import.meta.url));
     worker.onmessage=event=>{
       if(event.data.id!==run || getSnapshot().source?.sha256!==hash)return;
       if(event.data.type==='progress')state.progress=event.data.message;
@@ -60,7 +64,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const input=event.target;
     const fields={'optimizer-enemy':'enemyId','optimizer-against':'against','optimizer-boss-only':'bossOnly',
       'optimizer-healer':'minHealers','optimizer-protector':'minProtectors','optimizer-difficulty':'difficulty',
-      'optimizer-incoming-damage':'incomingDamage','optimizer-incoming-type':'incomingType','optimizer-broken':'broken','optimizer-critical':'critical','optimizer-mp':'mpPercent'};
+      'optimizer-incoming-mode':'incomingMode','optimizer-incoming-damage':'incomingDamage','optimizer-incoming-type':'incomingType','optimizer-broken':'broken','optimizer-critical':'critical','optimizer-mp':'mpPercent'};
     if(fields[input.id]){
       cancel();
       const key=fields[input.id];state[key]=input.type==='checkbox'?(key.startsWith('min')?Number(input.checked):input.checked):

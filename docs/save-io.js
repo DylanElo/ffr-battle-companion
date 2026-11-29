@@ -1,6 +1,6 @@
 // Reading a save into a snapshot, and writing plans back into a copy of it. No DOM: runs in the browser and Node.
 import * as S from './save.js?v=21';
-import { validateAbilities, learnedForBuild } from './abilities.js?v=5';
+import { validateAbilities, learnedForBuild } from './abilities.js?v=6';
 
 export const SAVE_CHANGED = 'Your save changed after you loaded it (the game probably saved again). '
   + 'Load it again so your newer progress isn’t overwritten.';

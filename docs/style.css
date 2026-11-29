@@ -536,6 +536,7 @@ body:has(.slot-picker[open]) { overflow: hidden; }
 .slot-picker .choice p { margin: 6px 0 0; }
 .slot-picker .delta { color: var(--gold); font-style: normal; }
 .slot-picker [hidden] { display: none; }
+#catalog-dialog [hidden] { display: none; }
 .chars .roster { padding: 12px; }
 .chars .roster .pick li { padding: 6px 4px 6px 24px; gap: 6px; font-size: 14px; }
 .chars .roster .pick .face { width: 28px; height: 28px; }

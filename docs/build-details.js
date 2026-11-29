@@ -33,7 +33,13 @@ export function commandPlan(ev, indexes) {
   const repeat = luck ? `generate Good Luck to ${n(Math.max(number(luck.requiredLuck),number(luck.requiredTurnLuck)))} with ${phaseName(luck.generatorTurn,indexes)}; then spend with ${phaseName(luck.spenderTurn,indexes)}` : list(turn.rotationTurns).length ? turn.rotationTurns.map(phase => phaseName(phase, indexes)).join(' → ') : ev.recipeLabel || phaseName(turn, indexes);
   // Opening recipes from the battle model already name their opening action.
   const opening = turn.openingTurn && !repeat.startsWith('Open with ') ? `Open with ${phaseName(turn.openingTurn, indexes)}; then ` : '';
-  return `${opening}${turn.rotationTurns?.length && !luck ? 'repeat ' : ''}${repeat}`;
+  const plan = `${opening}${turn.rotationTurns?.length && !luck ? 'repeat ' : ''}${repeat}`;
+  const leaves = list(turn.leaves), copies = leaves.filter(leaf => leaf.nativeRepeat);
+  if (!copies.length) return plan;
+  const chance = copies.some(leaf => Array.isArray(leaf.repeatChances) && !leaf.repeatChances.some(n => n >= 100));
+  const skillId = leaves[0]?.skillId;
+  const action = leaves.every(leaf => leaf.skillId === skillId) && ability(indexes, skillId)?.name;
+  return `${plan} · ${chance ? 'up to ' : ''}${leaves.length}${action ? ' × ' + action : ' actions'} with ${copies.length} automatic repeat${copies.length === 1 ? '' : 's'} if funded`;
 }
 // Every distinct skill the move uses, once, in the order it is used.
 function moveSkillIds(ev) {
@@ -44,7 +50,10 @@ function moveSkillIds(ev) {
 /** The move a character uses each turn; it opens to what each of its skills does. */
 export function moveDetails(ev, indexes) {
   const skill = lookup(indexes, 'skills', ev.skillId);
-  const label = h(commandPlan(ev, indexes) || skill?.name || 'No attack') + (skill ? ` <small>${whole(ev.turnMp ?? skill.cost)} MP</small>` : '');
+  const standby=!!ev.turn?.roleStandby;
+  const roleCommand=standby && [...list(ev.roleActions),...list(ev.supportActions)].find(a=>a.skillId===ev.skillId);
+  const costLabel=standby?`${whole(roleCommand?.mpCost ?? skill?.cost)} MP when cast`:`${whole(ev.turnMp ?? skill?.cost)} MP`;
+  const label = h(commandPlan(ev, indexes) || skill?.name || 'No attack') + (skill ? ` <small>${costLabel}</small>` : '');
   const skills = moveSkillIds(ev).map(id => lookup(indexes, 'skills', id)).filter(s => s?.desc);
   if (!skills.length) return `<span class="move">${label}</span>`;
   // A one-skill move is already named in the summary; a sequence names each of its skills.
@@ -61,11 +70,16 @@ function gainText(reason) {
   if (reason.without?.valid === false || ['required-for-action', 'required-for-evaluation'].includes(reason.reason)) return 'Needed for the attack.';
   const parts = [['damageDelta', 'damage'], ['staggerDelta', 'stagger']].filter(([key]) => Number.isFinite(reason[key]) && Math.abs(reason[key]) >= .5)
     .map(([key, label]) => `${reason[key] > 0 ? '+' : '−'}${whole(Math.abs(reason[key]))} ${label} per round`);
+  for (const [key,label] of [['hpDelta','HP remaining'],['healingDelta','ally HP per heal'],['protectionDelta','combined ally mitigation points']]) {
+    const value = reason[key];
+    if (Number.isFinite(value) && Math.abs(value) >= .5) parts.push(`${value > 0 ? '+' : '−'}${whole(Math.abs(value))} ${label}`);
+  }
   if (parts.length) return `${parts.join(', ')}.`;
-  if (Number.isFinite(reason.scoreDelta) && reason.scoreDelta > 1e-8) return 'Helps durability or Limit Burst.';
+  if (Number.isFinite(reason.scoreDelta) && reason.scoreDelta > 1e-8) return 'Improves the score for your selected goals.';
   return 'No measurable gain in this fight.';
 }
 function roleOf(id, ev) {
+  if (ev.turn?.roleStandby && Number(ev.skillId) === id) return 'Available when an ally needs support.';
   if (moveSkillIds(ev).includes(id) || list(ev.turn?.wrapperIds).includes(id) || id === Number(ev.multiActionId)) return 'Used every turn.';
   const at = list(ev.supportSkillIds).indexOf(id);
   if (at < 0) return '';

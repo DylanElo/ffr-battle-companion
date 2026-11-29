@@ -1,5 +1,5 @@
 // Carry an explicitly selected workspace into the loaded save, keeping only plans that still fit.
-import { withAbilities, validateAbilities, learnedForBuild } from './abilities.js?v=5';
+import { withAbilities, validateAbilities, learnedForBuild } from './abilities.js?v=6';
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const itemId = value => Number.isSafeInteger(value) && value >= -1;
@@ -91,9 +91,9 @@ export function revalidateWorkspace(workspace, { catalog, snapshot, indexes, sta
     if (!invalid.length) break;
     for (const issue of invalid) { delete plans[issue.characterId]; issues.push(issue); }
   }
-  const bosses = (catalog.enemies || []).filter(e => e.isBoss).map(e => e.id);
+  const encounterIds = (catalog.enemies || []).map(e => e.id);
   for (const [id, goal] of Object.entries(workspace.goals || {})) {
-    if (String(Number(id)) === id && available.has(Number(id))) goals[id] = core.normalizeGoal(goal, bosses);
+    if (String(Number(id)) === id && available.has(Number(id))) goals[id] = core.normalizeGoal(goal, encounterIds);
   }
   return { plans, goals, issues };
 }

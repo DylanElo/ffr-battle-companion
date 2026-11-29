@@ -197,13 +197,18 @@
       return {...term,kind:'automaticRepeatChanceBonus',value:p[0],statusIds:p.slice(2,5)};
     }
     if(type==='RepeatAction'){
-      if(effect.id===54220){
-        if(p.length!==15 || ![1,0,1,1,1,1,25,202,1,1,200].every((value,index)=>p[index]===value) || !allDefault(11))return reject('Unverified conditional automatic-repeat layout.');
-        requireValue('queuedCommandId',202,'exact');requireValue('skill.parameterType','HitPoint');requireValue('skill.parameterVariationType',['Decrease','RatioDecrease'],'oneOf');
-        return {...term,kind:'automaticRepeat',value:1,priority:200,chance:25,requiredQueuedCommandId:202,excludedHierarchySkillIds:[400710,400650,400330]};
-      }
-      if(effect.id!==54212 || p.length!==15 || p[0]!==1 || p[1]!==15 || !p.slice(2,6).every(id=>id===-1) || p[6]!==100 || p[7]!==-1 || p[8]!==1 || p[9]!==-1 || p[10]!==200 || !allDefault(11))return reject('Unverified automatic-repeat layout.');
-      requireValue('skill.attr','MagicSword');return {...term,kind:'automaticRepeat',value:1,priority:p[10]};
+      const unrestricted=p.slice(2,6).every(flag=>flag===-1),restricted=p.slice(2,6).every(flag=>flag===1);
+      if(p.length!==15 || p[0]!==1 || !Number.isInteger(p[1]) || !attributes[p[1]] || !(unrestricted || restricted) ||
+        !Number.isInteger(p[6]) || p[6]<0 || p[6]>100 || !(p[7]===-1 || Number.isInteger(p[7]) && p[7]>0) ||
+        p[8]!==1 || ![-1,1].includes(p[9]) || !Number.isInteger(p[10]) || p[10]<0 || !allDefault(11) ||
+        clean(effect.applyTiming)!=='None' || clean(effect.proceedTiming)!=='None' || Number(effect.duration)!==-1)
+        return reject('Unverified automatic-repeat layout or duration.');
+      if(p[1]>0)requireValue('skill.attr',attributes[p[1]]);
+      if(p[7]>0)requireValue('queuedCommandId',p[7],'exact');
+      if(p[9]===1){requireValue('skill.parameterType','HitPoint');requireValue('skill.parameterVariationType',['Decrease','RatioDecrease'],'oneOf');}
+      return {...term,kind:'automaticRepeat',value:1,priority:p[10],chance:p[6],
+        ...(p[7]>0?{requiredQueuedCommandId:p[7]}:{}),
+        ...(restricted?{excludedHierarchySkillIds:[400710,400650,400330]}:{})};
     }
     if(type==='ResistMagVariation'){
       if(p.length!==15 || p[0]!==1 || !Number.isFinite(p[1]) || p[1]<0 || !allDefault(2))return reject('Unrecognized weakness-factor variation layout.');
@@ -407,11 +412,14 @@
         modifiers.automaticRepeatChanceBonus+=term.value;result.applied.push(term);result.terms.push(term);continue;
       }
       if(term.kind==='automaticRepeat'){
-        if(term.requiredQueuedCommandId!==undefined){
-          const hierarchy=context.hierarchySkills,nonRepeat=catalog.skillRules?.general?.nonRepeatSkillsIds;
+        const nonRepeat=catalog.skillRules?.general?.nonRepeatSkillsIds;
+        if(!Array.isArray(nonRepeat)){result.deferred.push({...term,reason:'Requires the native non-repeatable skill list.'});continue;}
+        const attr=clean(context.skill?.attr),rule=Object.values(catalog.skillRules.attributeDetail || {}).find(row=>clean(row.skillAttrType)===attr);
+        if(rule?.isRepeatEffectApply===false || nonRepeat.includes(Number(context.skill?.id))){result.inactive.push(term);continue;}
+        if(term.excludedHierarchySkillIds){
+          const hierarchy=context.hierarchySkills;
           if(!Array.isArray(hierarchy) || hierarchy.length>256 || !hierarchy.every(id=>Number.isInteger(id) && id>0)){result.deferred.push({...term,reason:'Requires explicit native queued-command wrapper ancestry.'});continue;}
-          if(!Array.isArray(nonRepeat)){result.deferred.push({...term,reason:'Requires the native non-repeatable skill list.'});continue;}
-          if(clean(context.skill?.attr)==='LimitBurst' || hierarchy.some(id=>term.excludedHierarchySkillIds.includes(id)) || nonRepeat.includes(Number(context.skill?.id))){result.inactive.push(term);continue;}
+          if(attr==='LimitBurst' || hierarchy.some(id=>term.excludedHierarchySkillIds.includes(id))){result.inactive.push(term);continue;}
         }
         modifiers.automaticRepeats.push(term);result.applied.push(term);result.terms.push(term);continue;
       }

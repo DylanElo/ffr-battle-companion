@@ -76,7 +76,7 @@ test('pure damage completion excludes unrelated healing and protection but prese
   assert.equal(pinned.skillCost,25);
   assert.ok(pinned.skillCost<=pinned.skillBudget);
   assert.equal(pinned.canHeal,true);
-  assert.equal(pinned.canProtect,true);
+  assert.equal(pinned.canProtect,false,'Guard protects its caster and does not qualify as party protection');
   const partyOptions={...options,fillAbilitySlots:false,minHealers:1,minProtectors:0};
   const roleModel=B.createModel(catalog,snapshot,enemy,partyOptions);
   const needed=roleModel.evaluate(input);

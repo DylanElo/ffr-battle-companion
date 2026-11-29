@@ -161,6 +161,7 @@
       available.set(Number(itemId),available.get(Number(itemId))-1);
     }
     if(Number(plan.visionId)>0 && !(snapshot.resonances || []).some(v=>v.id===Number(plan.visionId))) return 'Resonance is not owned.';
+    if(Number(plan.visionId)>0 && Array.isArray(catalog.visions) && !catalog.visions.some(v=>Number(v.id)===Number(plan.visionId))) return 'This Resonance is missing from the active catalog. Load the installed catalog to build with it.';
     // Conservative plan rule: reserve one resonance per character; simultaneous sharing is not verified.
     if(Number(plan.visionId)>0 && (snapshot.characters || []).some(c=>c.id!==Number(id) && joined(c) && (plans[c.id] || (reserve?c.equipment:null))?.visionId===Number(plan.visionId))) return 'Resonance is reserved on another character. Release their reservation first.';
     return '';
@@ -295,13 +296,14 @@
       return {vision:v,skills,matches,risky,weaknesses};
     }).sort((a,b)=>b.matches.length-a.matches.length || a.vision.name.localeCompare(b.vision.name));
   }
-  const GOAL_IDS=['damage','stagger','limit','durability'];
+  const GOAL_IDS=['damage','stagger','limit','durability','healing','protection'];
   function normalizeGoal(raw,bossIds=[]) {
     const goals=GOAL_IDS.filter(g=>Array.isArray(raw?.goals)&&raw.goals.includes(g));
     const dmg=Math.trunc(Number(raw?.incomingDamage));
     const actionId=Number(raw?.actionId),minHp=Math.trunc(Number(raw?.requirements?.minHp));
     const element=raw?.requirements?.element;
     return {goals:goals.length?goals:['damage'],enemyId:raw?.enemyId!=='general'&&bossIds.includes(Number(raw?.enemyId))?Number(raw.enemyId):'general',
+      incomingMode:raw?.incomingMode==='fixed' || (raw?.incomingMode!=='boss' && dmg>0)?'fixed':'boss',
       incomingDamage:Number.isFinite(dmg)?Math.max(0,Math.min(99999999,dmg)):0,incomingType:raw?.incomingType==='Magic'?'Magic':'Physic',
       actionId:Number.isSafeInteger(actionId)&&actionId>0?actionId:0,
       requirements:{minHp:Number.isFinite(minHp)?Math.max(0,Math.min(99999999,minHp)):0,survive:raw?.requirements?.survive===true,

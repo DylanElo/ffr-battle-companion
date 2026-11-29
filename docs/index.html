@@ -13,12 +13,12 @@
 <meta property="og:url" content="https://dylanelo.github.io/ffr-battle-companion/">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="fonts/chivo-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=34">
+<link rel="stylesheet" href="style.css?v=35">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1' y='1' width='14' height='14' rx='3' fill='%23233a96' stroke='%23e9ecf8' stroke-width='1.5'/%3E%3Cpath d='M8 4l3 4-3 4-3-4z' fill='%23ffd75e'/%3E%3C/svg%3E">
-<script src="core.js?v=28"></script>
-<script src="passives.js?v=29"></script>
+<script src="core.js?v=29"></script>
+<script src="passives.js?v=30"></script>
 <script src="stats.js?v=24"></script>
-<script type="module" src="app.js?v=77"></script>
+<script type="module" src="app.js?v=78"></script>
 </head>
 <body>
 <header class="top">
@@ -27,12 +27,34 @@
     <label class="load"><input type="file" id="pick" accept=".sav"><span>Load your save</span></label>
     <span class="dim" id="save-hint">to plan with what you own</span>
   </div>
+  <button type="button" class="ghost" id="manage-catalog" aria-haspopup="dialog" disabled>Game data</button>
 </header>
 <p id="error" class="error" role="alert" hidden></p>
 <main id="app"><p class="dim loading">Loading game data…</p></main>
 <div id="toast" class="toast window" role="status" aria-live="polite" hidden></div>
 <dialog id="about" class="window" aria-label="How it works">
   <div id="about-body"></div>
+  <form method="dialog"><button class="primary">Close</button></form>
+</dialog>
+<dialog id="catalog-dialog" class="window" aria-labelledby="catalog-title">
+  <h2 id="catalog-title">Game data</h2>
+  <p id="catalog-source"></p>
+  <p id="catalog-coverage" hidden></p>
+  <details id="catalog-missing" hidden><summary>Owned Resonances missing from game data</summary>
+    <p class="dim small">The builder skips these kits and their Sync bonuses. Import a catalog from the installation that created this save to include matching IDs.</p>
+    <p class="dim small" id="catalog-missing-ids"></p>
+  </details>
+  <details id="catalog-warnings" hidden><summary>Studio export notes</summary><ul class="notes" id="catalog-warning-list"></ul></details>
+  <p>Playing with Studio mods? Choose the catalog exported from your installation. The file stays in this browser.</p>
+  <div class="toolbar">
+    <label class="load"><input type="file" id="catalog-file" accept=".json,application/json"><span>Import installed catalog</span></label>
+    <button type="button" class="ghost" id="catalog-reset" hidden>Use built-in game data</button>
+  </div>
+  <p class="note" id="catalog-message" role="status" hidden></p>
+  <details><summary>How to export from Studio</summary>
+    <p class="dim small">Run this from the Battle Companion repository on the PC with Vision Studio installed, then choose the resulting JSON file here.</p>
+    <code>python tools/export-installed-catalog.py --output ../installed-catalog.json</code>
+  </details>
   <form method="dialog"><button class="primary">Close</button></form>
 </dialog>
 <footer class="foot">

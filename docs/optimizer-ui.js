@@ -1,5 +1,6 @@
 // The party builder on the Party page: a short result, and what each piece does one tap away.
-import {gearExplanation, abilityList, alwaysOnList, moveDetails} from './build-details.js?v=13';
+import {gearExplanation, abilityList, alwaysOnList, moveDetails} from './build-details.js?v=14';
+import {incomingControls, encounterSummary, attackMatch} from './encounter-ui.js?v=1';
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const list = value => Array.isArray(value) ? value : [];
 const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
@@ -13,11 +14,13 @@ const tabName = index => index === 0 ? 'Top result' : `Option ${index + 1}`;
 const expected = damage => typeof damage === 'object' && damage !== null ? damage.expected ?? damage.mean : damage;
 
 // `support` is the party's chosen support action: its caster gives up an attack, its targets hit harder.
-function memberCard(member, indexes, support) {
+function memberCard(member, indexes, support, enemy) {
   const evaluation = member.evaluation || {}, equipment = member.equipment || {};
   const character = indexes.characters.get(Number(member.characterId));
   const vision = indexes.visions.get(Number(member.visionId ?? equipment.visionId));
   const casting = Number(support?.characterId) === Number(member.characterId);
+  const defensiveRole = casting && ['healer','protector'].includes(support.kind);
+  const roleMove = defensiveRole ? indexes.skills.get(Number(support.skillId))?.name || `Skill #${support.skillId}` : '';
   const boosted = !casting && list(support?.targetIds).map(Number).includes(Number(member.characterId));
   const tags = [...(evaluation.canHeal ? ['Heals'] : []), ...(evaluation.canProtect ? ['Protects'] : []),
     ...(boosted ? [`${indexes.skills.get(Number(support.skillId))?.name || 'Support'} from ${indexes.characters.get(Number(support.characterId))?.name || 'an ally'}`] : [])];
@@ -29,10 +32,12 @@ function memberCard(member, indexes, support) {
   return `<article class="member">
     <div class="member-who">${character ? face(`unit${character.id}`, 'md') : ''}<div>
       <h4>${h(character?.name || `#${member.characterId}`)}</h4>
-      <span class="member-vision${vision ? '' : ' none'}">${vision ? face(`summon${vision.id}`, 'sm') : ''}${h(vision?.name || 'No Resonance')}</span>
+      <span class="member-vision${vision ? '' : ' none'}">${vision && vision.portraitAvailable !== false ? face(`summon${vision.id}`, 'sm') : ''}${h(vision?.name || 'No Resonance')}</span>
     </div></div>
-    <div class="member-hit">${moveDetails(evaluation, indexes)}
-      ${casting ? '<b class="support">Support</b>' : `<b title="${finite(low) && finite(high) ? `${num(low)}–${num(high)}` : ''}">${num(expected(evaluation.damage))}</b>`}</div>
+    <div class="member-hit">${defensiveRole ? `<b>${h(roleMove)}</b>` : moveDetails(evaluation, indexes)}
+      ${casting ? `<b class="support">${({healer:'Healing',protector:'Protection'})[support.kind] || 'Support'}</b>` : `<b title="${finite(low) && finite(high) ? `${num(low)}–${num(high)}` : ''}">${num(expected(evaluation.damage))}</b>`}</div>
+    ${defensiveRole ? `<p class="small">${support.kind==='healer'?'Heal a wounded ally.':'Refresh protection when it expires.'} On other turns</p>${moveDetails(evaluation, indexes)}` : ''}
+    ${attackMatch(evaluation,enemy)}
     ${limits.length ? `<p class="small member-lb">Limit Burst in round ${limits.map(u => num(u.round)).join(', ')}</p>` : ''}
     ${tags.length || outOfMp.length ? `<div class="tags">${tags.map(t => `<span>${h(t)}</span>`).join('')}${outOfMp.length ? `<span class="warn">Out of MP from round ${num(Math.min(...outOfMp))}</span>` : ''}</div>` : ''}
     ${gearExplanation(member, indexes)}
@@ -62,22 +67,33 @@ const PICTURE_SHAPES = [['wide', 'Wide'], ['square', 'Square']];
 const shapeToggle = picture => `<span class="shape" role="group" aria-label="Picture shape">${PICTURE_SHAPES.map(([shape, label]) =>
   `<button type="button" class="chip" data-picture="${shape}" aria-pressed="${picture === shape}">${label}</button>`).join('')}</span>`;
 
-function partyView(party, index, indexes, { canEquip, current, picture }) {
+function partyView(party, index, indexes, { canEquip, current, picture, busy, enemy }) {
   const members = list(party.members ?? party.party), evaluated = party.evaluation || party;
   const summed = members.reduce((total, m) => total + (Number(expected(m.evaluation?.damage)) || 0), 0);
   const total = finite(evaluated.damage) ? evaluated.damage : summed;
   const facts = [evaluated.firstStagger ? `Staggers in round ${evaluated.firstStagger}` : '',
     Number(evaluated.breakDamage) > 0 ? `${num(evaluated.breakDamage)} stagger per round` : ''].filter(Boolean);
+  const roles = Object.values(evaluated.roleOptions || {}).filter(Boolean).map(action => {
+    const caster = indexes.characters.get(action.characterId)?.name || `#${action.characterId}`;
+    const skill = indexes.skills.get(action.skillId)?.name || `#${action.skillId}`;
+    const targets = list(action.targetIds).map(id => indexes.characters.get(id)?.name || `#${id}`);
+    const value = action.role === 'healer' ? `up to ${num(action.value)} HP across the listed allies`
+      : action.percent ? `${num(action.percent)}% mitigation against matching hits` : 'cover';
+    return `<li>${h(caster)} can use <b>${h(skill)}</b> for ${h(targets.join(', '))} (${h(value)}, ${num(action.mpCost)} MP).</li>`;
+  });
   return `<div class="party-head">
       <div class="party">${members.map(m => face(`unit${m.characterId}`, 'md')).join('')}</div>
       <div class="party-total"><strong>${num(total)}</strong><span>damage per round</span></div>
     </div>
     ${current ? comparison({ damage: current.damage, firstStagger: current.firstStagger }, { damage: total, firstStagger: evaluated.firstStagger }) : ''}
     ${facts.length ? `<p class="dim small">${h(facts.join(' · '))}</p>` : ''}
-    <div class="toolbar">${canEquip ? `<button type="button" class="primary" data-equip-party-index="${index}">Equip in my save</button>
+    ${evaluated.supportSearchTruncated ? '<p class="dim small">Initial party on saved gear. This score uses one selected action per member. Other support plans have yet to be compared.</p>' : ''}
+    ${evaluated.supportDescription ? `<p>${h(evaluated.supportDescription)}</p>` : ''}
+    ${roles.length ? `<details><summary>Available party roles</summary><ul>${roles.join('')}</ul><p class="dim small">Each use takes the caster’s action. Healing capacity assumes the allies need the HP.</p></details>` : ''}
+    ${busy ? '' : `<div class="toolbar">${canEquip ? `<button type="button" class="primary" data-equip-party-index="${index}">Equip in my save</button>
       <button type="button" data-apply-party-index="${index}">Edit gear</button>` : `<button type="button" class="primary" data-apply-party-index="${index}">Use this party</button>`}
-      <button type="button" class="ghost" data-share-party-index="${index}" title="A picture of this party to paste into Discord">Copy image</button>${shapeToggle(picture)}</div>
-    <div class="members">${members.map(m => memberCard(m, indexes, evaluated.supportUsed)).join('')}</div>`;
+      <button type="button" class="ghost" data-share-party-index="${index}" title="A picture of this party to paste into Discord">Copy image</button>${shapeToggle(picture)}</div>`}
+    <div class="members">${members.map(m => memberCard(m, indexes, evaluated.supportUsed, enemy)).join('')}</div>`;
 }
 
 export function renderOptimizer({ catalog, snapshot, state = {}, result = null, busy = false, error = '', canEquip = false, fixedAgainst = false, picture = 'wide' }) {
@@ -89,7 +105,7 @@ export function renderOptimizer({ catalog, snapshot, state = {}, result = null, 
   const toggle = (id, on, label) => `<label class="chip-check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} ${off}><span>${label}</span></label>`;
   const settings = `<div class="party-controls">
       ${fixedAgainst ? '' : `<label class="against"><span class="dim small">Against</span><select id="optimizer-against" ${off}>${[['enemy', 'This enemy'], ['general', 'Any fight']].map(([id, label]) => option(id, label, (state.against || 'enemy') === id)).join('')}</select></label>`}
-      <span class="dim small">Build for</span><div class="chips" role="group" aria-label="Build for">${[['damage', 'Damage'], ['stagger', 'Stagger'], ['limit', 'Limit Burst'], ['durability', 'Durability']].map(([id, label]) => `<label class="chip-check"><input type="checkbox" data-party-goal="${id}" ${list(state.goals).includes(id) ? 'checked' : ''} ${off}><span>${label}</span></label>`).join('')}</div>
+      <span class="dim small">Build for</span><div class="chips" role="group" aria-label="Build for">${[['damage', 'Damage'], ['stagger', 'Stagger'], ['limit', 'Limit Burst'], ['durability', 'Durability'], ['healing', 'Ally healing'], ['protection', 'Ally protection'], ['support', 'Offensive support']].map(([id, label]) => `<label class="chip-check"><input type="checkbox" data-party-goal="${id}" ${list(state.goals).includes(id) ? 'checked' : ''} ${off}><span>${label}</span></label>`).join('')}</div>
       <span class="dim small">Must have</span>${toggle('optimizer-healer', state.minHealers, 'Healer')}${toggle('optimizer-protector', state.minProtectors, 'Protection')}
       <details class="more" data-keep="party-more"><summary>More</summary><div>
         <p class="dim small">Always in the party</p>
@@ -97,9 +113,7 @@ export function renderOptimizer({ catalog, snapshot, state = {}, result = null, 
         <details data-keep="party-expert"><summary>Expert scenario</summary><div class="expert">
           <label>Difficulty <select id="optimizer-difficulty" ${off}>${[['save', 'From save'], ['Easy', 'Easy'], ['Normal', 'Normal'], ['Expert', 'Expert']].map(([id, label]) => option(id, label, (state.difficulty || 'save') === id)).join('')}</select></label>
           <label>MP available <input type="number" id="optimizer-mp" min="0" max="100" step="1" value="${h(state.mpPercent ?? 100)}" ${off}>%</label>
-          <label>Incoming hit damage <input type="number" id="optimizer-incoming-damage" min="0" max="99999999" step="1" value="${h(state.incomingDamage ?? 0)}" ${off}></label>
-          <label>Incoming hit type <select id="optimizer-incoming-type" ${off}>${[['Physic', 'Physical'], ['Magic', 'Magic']].map(([value, label]) => option(value, label, (state.incomingType || 'Physic') === value)).join('')}</select></label>
-          <p class="dim small">One fixed hit per character after acting, each round. Damage is after defense, before Mirror reduction. Set 0 for no incoming hits.</p>
+          ${incomingControls('optimizer', state, state.against !== 'general' && Number(state.enemyId) > 0, busy)}
           <label class="check"><input type="checkbox" id="optimizer-broken" ${state.broken ? 'checked' : ''} ${off}> Enemy already broken</label>
           <label class="check"><input type="checkbox" id="optimizer-critical" ${state.critical ? 'checked' : ''} ${off}> Assume critical hits</label>
         </div></details>
@@ -107,10 +121,13 @@ export function renderOptimizer({ catalog, snapshot, state = {}, result = null, 
       ${busy ? `<button type="button" data-cancel-party data-key="party-build-action">${results.length?'Stop and keep best':'Stop'}</button>` : `<button type="button" class="primary" data-solve-party data-key="party-build-action" ${people.length < 4 ? 'disabled' : ''}>${result ? 'Search again' : 'Find the best party'}</button>`}
     </div>`;
   let body;
-  if (busy) body = `<p class="dim" role="status">${h(state.progress || 'Searching your characters, Resonances, gear and abilities…')}</p>`;
-  else if (results.length) body = `${results.length > 1 ? `<div class="tabs" role="tablist">${results.map((_, i) => `<button type="button" role="tab" aria-selected="${i === pick}" data-party-tab="${i}">${tabName(i)}</button>`).join('')}</div>` : ''}
-    ${partyView(results[pick], pick, indexes, { canEquip, current: result.current, picture })}`;
-  else if (result) body = '<p>No party fits those requirements. Try turning off Healer or Protection, or lock fewer characters.</p>';
+  if (results.length) body = `${busy ? `<p role="status">Best party so far. ${h(state.progress)}</p>` : result.stopMessage ? `<p class="dim small">${h(result.stopMessage)} Showing the best completed party.</p>` : result.approximate ? '<p class="dim small">Best party found within the search budget.</p>' : ''}
+    ${!busy && results.length > 1 ? `<div class="tabs" role="tablist">${results.map((_, i) => `<button type="button" role="tab" aria-selected="${i === pick}" data-party-tab="${i}">${tabName(i)}</button>`).join('')}</div>` : ''}
+    ${encounterSummary(result.scenario)}
+    ${partyView(results[pick], pick, indexes, { canEquip, current: result.current, picture, busy,
+      enemy:state.against!=='general' && catalog.enemies?.find(e=>e.id===state.enemyId) })}`;
+  else if (busy) body = `<p class="dim" role="status">${h(state.progress || 'Searching your characters, Resonances, gear and abilities…')}</p>`;
+  else if (result) body = '<p>No legal party meeting those requirements was found within the search budget. Try changing a role requirement or unlocking a character.</p>';
   else body = `<p class="dim">${people.length < 4 ? 'You need four recruited characters to build a party.' : 'Finds the strongest party of four you can field, with their gear and Resonances.'}</p>`;
   return `<div class="party-panel" aria-busy="${busy}">${settings}${error ? `<p class="bad small" role="alert">${h(error)}</p>` : ''}${body}</div>`;
 }

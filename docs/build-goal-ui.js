@@ -1,8 +1,8 @@
-import {h} from './build-details.js?v=13';
+import {h} from './build-details.js?v=14';
 
 const number=value=>Number.isFinite(Number(value))?Number(value):0;
 const amount=value=>Math.round(number(value)).toLocaleString();
-const labels={damage:'Damage',stagger:'Stagger',limit:'Limit Burst',durability:'Durability'};
+const labels={damage:'Damage',stagger:'Stagger',limit:'Limit Burst',durability:'Durability',healing:'Ally healing',protection:'Ally protection'};
 
 export function buildMetric(evaluation={},goals=['damage']) {
   return goals.map(goal=>{
@@ -10,6 +10,8 @@ export function buildMetric(evaluation={},goals=['damage']) {
     if(goal==='stagger')return `${amount(evaluation.fightBreakDamage ?? evaluation.breakDamage)} stagger / round`;
     if(goal==='limit')return `${number(evaluation.gaugePerRound).toLocaleString(undefined,{maximumFractionDigits:1})} LB gauge / round`;
     if(goal==='durability')return `${amount(evaluation.durability)} durability · ${amount(evaluation.remainingHp)} HP remaining`;
+    if(goal==='healing')return `${amount(evaluation.healing)} ally HP per heal`;
+    if(goal==='protection')return `${amount(evaluation.protection)}% combined ally mitigation`;
     return '';
   }).filter(Boolean).join(' · ');
 }
@@ -28,7 +30,7 @@ export function renderBuildRequest({goal,actions=[],busy=false}) {
         ${[['','Any element'],['None','Non-elemental'],...['Fire','Ice','Thunder','Water','Wind','Earth','Light','Dark'].map(e=>[e,e])].map(([value,label])=>`<option value="${value}"${(req.element || '')===value?' selected':''}>${label}</option>`).join('')}</select></label>
       <label class="check"><input type="checkbox" id="deep-survive"${req.survive?' checked':''}${disabled}> Survive the configured incoming hits</label>
     </div>
-    ${req.survive && !(goal.incomingDamage>0)?'<p class="note small">Set Hit damage above 0 under Expert scenario to test survival.</p>':''}
+    ${req.survive && !(goal.incomingDamage>0) && !(goal.incomingMode==='boss' && Number(goal.enemyId)>0)?'<p class="note small">Set Hit damage above 0 under Expert scenario or choose a boss with damaging moves to test survival.</p>':''}
   </details>`;
 }
 

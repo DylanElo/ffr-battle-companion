@@ -55,19 +55,30 @@
     while(lo<hi){const mid=(lo+hi)>>>1;if(gambleSuccess(goodLuck,mid,accuracyBonus))lo=mid+1;else hi=mid;}
     return lo/32768;
   }
-  function skillHitSuccess(accuracy,rng,{accuracyBonus=0,evasion=0,maxEvasion=75,statusResistance=0}={}) {
-    finite('accuracy',accuracy);finite('hit RNG',rng,0,32767);finite('accuracy bonus',accuracyBonus);
+  function hitThreshold(accuracy,{accuracyBonus=0,evasion=0,maxEvasion=75,statusResistance=0}={}) {
+    finite('accuracy',accuracy);finite('accuracy bonus',accuracyBonus);
     finite('evasion',evasion);finite('maximum evasion',maxEvasion,0);finite('status resistance',statusResistance);
-    if(!Number.isInteger(rng))throw new RangeError('Hit RNG must be a native integer.');
     const chance=Math.max(0,Math.min(100,accuracy+accuracyBonus-Math.min(maxEvasion,evasion)));
-    const threshold=Math.trunc(f(f(chance)*f(f(f(100-statusResistance)*f(.01))+EPS)));
-    const roll=1+Math.min(99,Math.trunc(f(f(rng)*f(100/32767))));
-    return roll<=threshold;
+    return Math.trunc(f(f(chance)*f(f(f(100-statusResistance)*f(.01))+EPS)));
   }
-  function skillHitProbability(accuracy,options={}) {
-    let lo=0,hi=32768;
-    while(lo<hi){const mid=(lo+hi)>>>1;if(skillHitSuccess(accuracy,mid,options))lo=mid+1;else hi=mid;}
-    return lo/32768;
+  const nativeHitRoll=rng=>1+Math.min(99,Math.trunc(f(f(rng)*f(100/32767))));
+  function skillHitSuccess(accuracy,rng,options) {
+    finite('hit RNG',rng,0,32767);
+    if(!Number.isInteger(rng))throw new RangeError('Hit RNG must be a native integer.');
+    return nativeHitRoll(rng)<=hitThreshold(accuracy,options);
+  }
+  // The native draw has only 101 distinct cumulative probabilities for a validated threshold.
+  const hitProbabilities=new Map();
+  function skillHitProbability(accuracy,options) {
+    const threshold=hitThreshold(accuracy,options);
+    if(threshold>=100)return 1;
+    if(!(threshold>0))return 0;
+    if(!hitProbabilities.has(threshold)){
+      let lo=0,hi=32768;
+      while(lo<hi){const mid=(lo+hi)>>>1;if(nativeHitRoll(mid)<=threshold)lo=mid+1;else hi=mid;}
+      hitProbabilities.set(threshold,lo/32768);
+    }
+    return hitProbabilities.get(threshold);
   }
   function skillMpCost(cost,percentFactors=[]) {
     finite('MP cost',cost,0);
