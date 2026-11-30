@@ -15,27 +15,23 @@ const index = Object.fromEntries(['characters','visions','enemies','skills','pas
 const app = readFileSync(new URL('../docs/app.js',import.meta.url),'utf8');
 function browserState() {
   const owned = {id:13027,awakeningPoints:0,sync:[{characterId:1008,points:0}]};
-  const ui = {perspective:1008,rfUnlocked:true,ownedOnly:false,kitQ:'',rf:{tags:[],elements:[],calcs:[],targets:[]}};
+  const ui = {perspective:1008,ownedOnly:true,kitQ:''};
   const ctx = vm.createContext({C:core,catalog,index,ui,h,description,view:'finder',scrollTo(){},hasSave:()=>true,
     owned:id=>id===owned.id ? owned : null, name:(key,id)=>index[key].get(id)?.name,
-    filterPanel:()=>'',visionFace:()=>'',kit:()=>''});
-  for (const [start,end] of [['function inspectBoss','const enemyRes'],['const filterCount','function filterPanel'],
-    ['function resonances()','// Which skills give']]) vm.runInContext(app.slice(app.indexOf(start),app.indexOf(end)),ctx);
+    visionFace:()=>'',kit:()=>''});
+  for (const [start,end] of [['function inspectBoss','const enemyRes'],['// Everything a Resonance can grant','function resonances()'],
+    ['function resonances()','function kit(v)']]) vm.runInContext(app.slice(app.indexOf(start),app.indexOf(end)),ctx);
   return {ui, owned, run:code=>vm.runInContext(code,ctx)};
 }
 
-test('only unlocked limits both Resonance membership and the ability text that can match',()=>{
-  const {ui,owned,run}=browserState();
+test('Resonance search covers every unlock, and Only mine limits membership',()=>{
+  const {ui,run}=browserState();
   const matches=()=>Array.from(run('resonances()').matchAll(/data-kit="(\d+)"/g),m=>Number(m[1]));
   assert.deepEqual(matches(),[13027]);
-  ui.kitQ='meteor'; assert.deepEqual(matches(),[]);
-  ui.kitQ='blizzard'; assert.deepEqual(matches(),[13027]);
-  owned.awakeningPoints=3; ui.kitQ='meteor'; assert.deepEqual(matches(),[13027]);
-  ui.rfUnlocked=false; owned.awakeningPoints=0; assert.ok(matches().includes(13027));
-  ui.rfUnlocked=true; ui.kitQ='Arcane Reclamation';
-  assert.deepEqual(matches(),[]);
-  owned.sync[0].points=10; assert.deepEqual(matches(),[13027]);
-  ui.perspective=1001; assert.deepEqual(matches(),[]);
+  // Locked Awakening and Sync rewards still match: the search answers which Resonance offers an ability.
+  for (const q of ['blizzard','meteor','Arcane Reclamation']) { ui.kitQ=q; assert.deepEqual(matches(),[13027],q); }
+  ui.ownedOnly=false; ui.kitQ='meteor'; assert.ok(matches().length>1);
+  assert.match(run('resonances()'),/data-find-effects/);
 });
 
 test('deep links clear conflicting filters and preserve filters that include the destination',()=>{
@@ -44,11 +40,9 @@ test('deep links clear conflicting filters and preserve filters that include the
   assert.equal(ui.bossId,4023); assert.equal(ui.enemyQ,''); assert.equal(ui.bossOnly,true);
   ui.enemyQ='omega';run('inspectBoss(4023)'); assert.equal(ui.enemyQ,'omega');
   run(`inspectBoss(${catalog.enemies.find(e=>!e.isBoss).id})`); assert.equal(ui.bossOnly,false);
-  ui.kitQ='Victoria'; ui.ownedOnly=true; ui.rf.elements=['Fire']; run('showResonance(13120)');
-  assert.equal(ui.kitId,13120); assert.equal(ui.kitQ,''); assert.equal(ui.rfUnlocked,false);
-  assert.equal(ui.ownedOnly,false); assert.equal(ui.rf.elements.length,0);
-  ui.kitQ='tidus'; ui.rf.elements=['Water'];run('showResonance(13120)');
-  assert.equal(ui.kitQ,'tidus'); assert.equal(ui.rf.elements[0],'Water');
+  ui.kitQ='Victoria'; ui.ownedOnly=true; run('showResonance(13120)');
+  assert.equal(ui.kitId,13120); assert.equal(ui.kitQ,''); assert.equal(ui.ownedOnly,false);
+  ui.kitQ='tidus'; run('showResonance(13120)'); assert.equal(ui.kitQ,'tidus');
 });
 
 test('boss status threats, protective gear, and resistance use the same player-facing status names',()=>{
