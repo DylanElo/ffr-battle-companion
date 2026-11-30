@@ -65,6 +65,38 @@
   }
   function battleEffectOptions(catalog){return [...battleEffectIndex(catalog).options.values()];}
   function battleEffectSources(catalog,skillId){return battleEffectIndex(catalog).bySkill.get(Number(skillId)) || [];}
+  const actionGrantCache=new WeakMap();
+  // AddActOnSkill is a trigger on a specific paid skill. It is separate from an
+  // AddExPhase admission or from the two independent children in a selector.
+  function actionGrantSources(catalog,{passiveIds=[],skillIds=[]}={}){
+    let grants=actionGrantCache.get(catalog);
+    if(!grants){
+      grants={passive:new Map(),active:new Map()};
+      const effects=battleEffectIndex(catalog).effects;
+      const record=(owner,opening)=>{
+        const found=[];
+        for(const bundle of owner.effectBundles || []){
+          const e=effects.get(bundle.effectId);
+          if(!e || clean(e.type)!=='AddActOnSkill' || clean(e.applyTiming)!=='SkillBegin' || clean(e.proceedTiming)!=='BeginTurn' ||
+            clean(bundle.TargetType)!=='Self' || clean(bundle.targetRelation)!=='Friendlies' ||
+            (opening?clean(bundle.passiveSkillAddTiming)!=='SpawnUnit':clean(bundle.activeSkillAddTiming)!=='AfterDamageCalculation') ||
+            clean(bundle.conditionData?.Condition || 'None')!=='None' || clean(e.condition?.Condition || 'None')!=='None' ||
+            Number(e.prob)!==100 || Number(e.activationProbability)!==100 || !(e.duration>0) || e.params?.length!==15 || e.params[0]!==1)continue;
+          // Native AddActionOnSkill 0x145109690 compares the paid child's ID to p1..p7.
+          const selectors=e.params.slice(1,8),triggerSkillIds=selectors.filter(id=>Number.isInteger(id) && id>0);
+          if(!triggerSkillIds.length || selectors.some(id=>id!==-1 && !triggerSkillIds.includes(id)) || e.params.slice(8).some(id=>id!==-1))continue;
+          found.push({kind:'afterSkill',effectId:e.id,status:clean(e.status),opening,target:'Self',name:owner.name,
+            ...(opening?{passiveId:owner.id}:{skillId:owner.id}),triggerSkillIds,perRound:1,duration:e.duration});
+        }
+        if(found.length)(opening?grants.passive:grants.active).set(owner.id,found);
+      };
+      for(const p of catalog.passives || [])record(p,true);
+      for(const s of catalog.skills || [])record(s,false);
+      actionGrantCache.set(catalog,grants);
+    }
+    return [...new Set(passiveIds)].flatMap(id=>grants.passive.get(id) || []).concat(
+      [...new Set(skillIds)].flatMap(id=>grants.active.get(id) || []));
+  }
   function openingBattleEffects(catalog,passiveIds,round=1){
     const {openings,options}=battleEffectIndex(catalog),found=new Map();
     for(const id of passiveIds || [])for(const source of openings.get(id) || []){
@@ -727,7 +759,7 @@
     }
     const selector=Number(context.selectorId || 0),selectors=rules.selectors || {};
     if(selector===Number(selectors.dualcast?.skillId) && clean(skill.attr)!==clean(selectors.dualcast.requiredAttribute))deny('Dualcast accepts native Magic actions only.');
-    if(selector===Number(selectors.doubleAction?.skillId) && clean(skill.attr)===clean(selectors.doubleAction.forbiddenAttribute))deny('Double Action excludes native Magic actions.');
+    if(selector===Number(selectors.doubleAction?.skillId) && !doubleActionChild(skill,selectors.doubleAction))deny('Double Action requires a non-Magic damage skill.');
     const attrRule=Object.values(rules.attributeDetail || {}).find(row=>clean(row.skillAttrType)===clean(skill.attr));
     if(attrRule){
       const blockedStatuses=(attrRule.unusableListInStatusCondition || []).map(clean);
@@ -750,6 +782,89 @@
     result.eligible=result.reasons.length===0 && result.deferred.length===0;
     return result;
   }
+  function doubleActionChild(skill,selector){
+    return clean(skill.attr)!==clean(selector.forbiddenAttribute) && clean(skill.parameterType)==='HitPoint' &&
+      ['Decrease','RatioDecrease'].includes(clean(skill.parameterVariationType)) && clean(skill.relation)==='Enemies';
+  }
+  // Only these native menus accept two independently selected children. Batch repeats,
+  // reactions and bonus-phase grants have different target, payment and scheduling rules.
+  function supportSelectorAllows(wrapperId,skillId,hierarchySkills,skillsById,rules){
+    const skill=skillsById.get(skillId),selectors=rules?.selectors;
+    if(!skill || !skillsById.has(wrapperId) || !selectors || clean(skill.availableLocation)==='MapOnly')return false;
+    const parents=[...(hierarchySkills || []),wrapperId];
+    if((rules.general?.usableData || []).some(rule=>clean(rule.lockType)==='FoundSkillInHierarchy' &&
+      rule.lockSkills.includes(skillId) && rule.hierarchySkills.some(parent=>parents.includes(parent))))return false;
+    if(wrapperId===selectors.armsAkimbo?.skillId)return !selectors.armsAkimbo.forbiddenSkillIds?.includes(skillId);
+    if(wrapperId===selectors.dualcast?.skillId)return clean(skill.attr)===clean(selectors.dualcast.requiredAttribute);
+    return wrapperId===selectors.doubleAction?.skillId && doubleActionChild(skill,selectors.doubleAction);
+  }
+  function supportWrappersFor(skill,skillsById,rules){
+    if(!skill || !rules?.selectors)return [];
+    return ['armsAkimbo','dualcast','doubleAction'].map(name=>rules.selectors[name]?.skillId)
+      .filter(id=>supportSelectorAllows(id,skill.id,[],skillsById,rules));
+  }
+  function supportCommandRoutes(actions,wrapperIds,skillsById,rules,options={}){
+    const {maxActions=4,maxChoices=8,maxCandidates=24,scoreRoute,context}=options;
+    const selectors=rules?.selectors || {},arms=selectors.armsAkimbo?.skillId;
+    const wrappers=[...new Set(wrapperIds || [])].filter(id=>skillsById.has(id));
+    const sequential=[selectors.dualcast?.skillId,selectors.doubleAction?.skillId].filter(id=>wrappers.includes(id));
+    const canUse=(skill,parents)=>!context || skillEligibility(skill,{...context,hierarchySkills:parents,selectorId:parents.at(-1)},rules).eligible;
+    // The caller supplies choices in priority order and includes only available physical/free sources.
+    // Keep separate targets even for two instances of the same single-target spell.
+    const singles=[],seen=new Set();
+    for(const action of actions){
+      if(singles.length>=maxChoices)break;
+      const skill=skillsById.get(action.skillId);
+      if(!skill || clean(skill.availableLocation)==='MapOnly' || !canUse(skill,[]))continue;
+      const target=action.targetId ?? action.context?.friendlyTargetId ?? action.targetIds?.join(',') ?? '';
+      const key=skill.id+'/'+target;
+      if(seen.has(key))continue;
+      seen.add(key);
+      const step={skillId:skill.id,kind:action.kind==='attack'?'attack':'support',depth:0,action};
+      singles.push({steps:[step],leaves:[action],wrapperIds:[],mpCost:Number(action.mpCost ?? skill.cost) || 0});
+    }
+    if(maxActions<2 || !singles.length || !maxCandidates || !wrappers.length)return singles;
+    const priority=new Map(singles.map((single,index)=>[single.leaves[0],1/(1+index)]));
+    const value=scoreRoute || (leaves=>[...new Set(leaves)].reduce((sum,action)=>sum+1+priority.get(action),0));
+    const rank=(a,b)=>b.value-a.value || a.mpCost-b.mpCost || a.steps.length-b.steps.length;
+    const pair=(wrapper,left,right)=>{
+      const leaves=[...left.leaves,...right.leaves];
+      return {leaves,wrapperIds:[...new Set([wrapper,...left.wrapperIds,...right.wrapperIds])],
+        steps:[{skillId:wrapper,kind:'wrapper',depth:0},...left.steps.concat(right.steps).map(step=>({...step,depth:step.depth+1}))],
+        mpCost:Number(skillsById.get(wrapper).cost || 0)+left.mpCost+right.mpCost,value:value(leaves)};
+    };
+    const childAllowed=(wrapper,single,parents)=>supportSelectorAllows(wrapper,single.steps[0].skillId,parents,skillsById,rules) &&
+      canUse(skillsById.get(single.steps[0].skillId),[...parents,wrapper]);
+    const selections=(wrapper,parents)=>{
+      const allowed=singles.filter(single=>childAllowed(wrapper,single,parents)),rows=[];
+      for(const left of allowed)for(const right of allowed)rows.push(pair(wrapper,left,right));
+      return rows;
+    };
+    const combos=[];
+    for(const wrapper of sequential)if(canUse(skillsById.get(wrapper),[]))combos.push(...selections(wrapper,[]));
+    if(wrappers.includes(arms) && canUse(skillsById.get(arms),[])){
+      const children=singles.filter(single=>childAllowed(arms,single,[]));
+      if(maxActions>2){
+        const nested=[];
+        for(const wrapper of sequential){
+          if(!supportSelectorAllows(arms,wrapper,[],skillsById,rules) || !canUse(skillsById.get(wrapper),[arms]))continue;
+          nested.push(...selections(wrapper,[arms]));
+        }
+        // Bound the nested frontier before expanding Arms' two independent root menus.
+        children.push(...nested.sort(rank).slice(0,maxChoices));
+      }
+      for(const left of children)for(const right of children){
+        if(left.leaves.length+right.leaves.length<=maxActions)combos.push(pair(arms,left,right));
+      }
+    }
+    const ordered=combos.sort(rank),kept=[];
+    for(const route of ordered){
+      if(options.acceptRoute && !options.acceptRoute(route))continue;
+      kept.push(route);
+      if(kept.length>=maxCandidates)break;
+    }
+    return singles.concat(kept);
+  }
   function startingBuildActionState(){
     return {demonForm:false,extraPhase:false,awakeningPower:false,hasEscaped:false,lbPercent:0,resources:{GoodLuck:10,OverClock:1}};
   }
@@ -768,7 +883,7 @@
     return result;
   }
   const api={analyze,decode,supportActions,skillEligibility,condition,elements,parameters,attributes,damageTypes,resistances,evidence,
-    startingBuildActionState,buildActionStates,buildSkillEligibility,
-    battleEffectOptions,battleEffectSources,openingBattleEffects};
+    startingBuildActionState,buildActionStates,buildSkillEligibility,supportSelectorAllows,supportWrappersFor,supportCommandRoutes,
+    battleEffectOptions,battleEffectSources,openingBattleEffects,actionGrantSources};
   if(typeof module!=='undefined')module.exports=api;else root.CompanionPassives=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

@@ -1,19 +1,19 @@
-import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=8';
+import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=9';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=3';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=82';
-import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=15';
-import {shareCard, partyImage} from './share-image.js?v=8';
-import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=10';
-import {equippableAbilities, abilityLoad, canEquip, validateAbilities, validatePlannedAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft, candidateActionRoute} from './abilities.js?v=8';
-import {describeItem, describeAbility} from './piece-details.js?v=4';
-import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=5';
-import {renderResultExplanations} from './result-explanations.js?v=9';
-import {renderUnlockRecommendations} from './unlock-ui.js?v=9';
-import {buildMetric,buildActionChoices,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=4';
-import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=4';
-import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=4';
-import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=3';
+import {createOptimizerController} from './optimizer-controller.js?v=83';
+import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=16';
+import {shareCard, partyImage} from './share-image.js?v=9';
+import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=11';
+import {equippableAbilities, abilityLoad, canEquip, validateAbilities, validatePlannedAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft, candidateActionRoute} from './abilities.js?v=9';
+import {describeItem, describeAbility} from './piece-details.js?v=5';
+import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=6';
+import {renderResultExplanations} from './result-explanations.js?v=10';
+import {renderUnlockRecommendations} from './unlock-ui.js?v=10';
+import {buildMetric,buildActionChoices,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=5';
+import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=5';
+import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=5';
+import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=4';
 
 const C = globalThis.Companion;
 const $ = s => document.querySelector(s);
@@ -513,7 +513,7 @@ function findUnlocks() {
     cancelUnlockSearch();ui.unlocks={error:message};if(view==='characters')render();
   };
   let worker;
-  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=77', import.meta.url));}
+  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=78', import.meta.url));}
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
@@ -584,7 +584,7 @@ function deepSearch() {
     else if(exhaustive){ finish({results:[]},'stopped','Stopped before a build completed. Your draft is unchanged.'); }
     else { ui.deep = {note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); refresh(); }
   };
-  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=77', import.meta.url));}
+  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=78', import.meta.url));}
   catch(e){fail(e.message || 'The search worker could not start.');return;}
   deepStop = () => stop(false);
   if (limitMs) deepDeadline = setTimeout(() => stop(true),limitMs);

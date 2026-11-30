@@ -1,5 +1,5 @@
 // Unified catalog finder for equipment, abilities, passives, and Spirits, with scannable effect cards.
-import { description, h } from './build-details.js?v=15';
+import { description, h } from './build-details.js?v=16';
 
 const ELEMENTS = ['Fire', 'Ice', 'Wind', 'Earth', 'Thunder', 'Water', 'Light', 'Dark'];
 const ELEMENT_BY_INDEX = ['None', ...ELEMENTS];

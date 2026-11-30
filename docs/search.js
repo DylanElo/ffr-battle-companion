@@ -280,7 +280,8 @@
     // separately rescored, unassisted evaluation enters the party simulator.
     const effectLayouts=new Set();
     const tryEffectLoadouts=member=>{
-      if(!member || !requests.length || !options.jointOptimization || effectLayouts.has(member.key) || stopped(state))return;
+      if(!member || !(requests.length || callbacks.supportAssignments) || options.partySize<2 ||
+        !options.jointOptimization || effectLayouts.has(member.key) || stopped(state))return;
       effectLayouts.add(member.key);
       const retain=(evaluation,preparedScore)=>{
         if(!evaluation?.valid || !Number.isFinite(evaluation.score))return;
@@ -292,24 +293,42 @@
         if(Number.isFinite(preparedScore) || Number.isFinite(other?.preparedScore))
           all.get(candidate.key).preparedScore=Math.max(preparedScore ?? -Infinity,other?.preparedScore ?? -Infinity);
       };
-      if(options.effectRequests[saved.id]?.length && callbacks.requestedLoadout && state.evaluations+2<=options.maxEvaluations){
+      if(options.effectRequests?.[saved.id]?.length && callbacks.requestedLoadout && state.evaluations+2<=options.maxEvaluations){
         state.evaluations+=2;
         const result=callbacks.requestedLoadout(member);
         if(result)retain(result.evaluation,result.preparedScore);
       }
-      for(const ids of callbacks.providerAssignments?.(member) || []){
+      const packages=[...(requests.length?callbacks.providerAssignments?.(member) || []:[]),...(callbacks.supportAssignments?.(member) || [])];
+      const tested=new Set();
+      for(const ids of packages){
         if(stopped(state))break;
+        const key=[...ids].sort((a,b)=>a-b).join(',');
+        if(tested.has(key))continue;tested.add(key);
         state.evaluations++;
         const evaluation=callbacks.evaluate({characterId:saved.id,visionId:member.visionId,equipment:member.equipment,
           lockedSkillIds:[...new Set([...(options.locks?.skillIds || []),...ids])],jointAbilityBudget:8});
-        if(requestedStatusKeys(requests,saved.id,evaluation || {}).length)retain(evaluation);
+        if(evaluation?.valid)retain(evaluation);
       }
     };
     let leadingGear=null;
     for (const [visionIndex,visionId] of visions.entries()) {
       if(stopped(state))break;
       callbacks.visionProgress?.('Comparing gear and abilities',visionId,visionIndex+1,visions.length,state.evaluations);
-      tryEffectLoadouts(seeds.get(visionId));
+      const gearSeed=seeds.get(visionId);
+      if(gearSeed && options.partySize>1 && options.jointOptimization)for(const id of callbacks.supportGearIds?.(saved.id,visionId) || []){
+        if(stopped(state))break;
+        const gear={...gearSeed.equipment,accessoryIds:gearSeed.equipment.accessoryIds.slice()};
+        if(!positive(locks.weaponId) && legal(id,'weapon'))gear.weaponId=id;
+        else if(!positive(locks.armorId) && legal(id,'armor'))gear.armorId=id;
+        else if(legal(id,'accessory')){
+          const index=gear.accessoryIds.findIndex((old,i)=>!positive(positions[i]) && !lockedAcc.includes(old));
+          if(index<0)continue;gear.accessoryIds[index]=id;
+        }else continue;
+        if(!fits(gear,available))continue;
+        const member=evaluateLayout(gear,true);
+        if(member){all.set(member.key,member);tryEffectLoadouts(member);}
+      }
+      tryEffectLoadouts(gearSeed);
       // Every owned option gets a share beyond its initial seed. Unused
       // work from a small or invalid pool remains available to the following Visions.
       let allowance=options.jointOptimization || stateArg && options.partySize>1
@@ -685,7 +704,7 @@
     const reservedGear=countsOf([...chosen.values()].flatMap(m=>C.equipmentIds(m.equipment)));
     const heldVisions=C.takenVisions(snapshot,0,builds,false);
     const openVisions=(options.visionIds || [-1,...(snapshot.resonances || []).map(v=>v.id)]).filter(id=>!heldVisions.has(id));
-    const focused=chosen.size>0 && requests.length>0 && typeof callbacks.supportCandidates==='function';
+    const focused=chosen.size>0 && typeof callbacks.supportCandidates==='function';
     const forTeammates=stock=>{
       if(!reservedGear.size)return stock;
       const available=new Map(stock);
@@ -823,6 +842,21 @@
         state.truncated=true;
         state.reasons.add('support loadout shortlist');
         const portfolio=callbacks.supportCandidates(id,available,heldVisions,allowEvaluation);
+        if(!requests.length && options.jointOptimization && limit-state.evaluations>=4){
+          // The focused pass also searches full ordinary attack loadouts on the strongest
+          // observed Resonance and the saved one. The saved party remains an incumbent.
+          const top=portfolio.reduce((best,row)=>!best || row.evaluation.score>best.evaluation.score?row:best,null);
+          const saved=snapshot.characters.find(c=>c.id===id), visionIds=[...new Set([top?.visionId,Number(saved.equipment.visionId),-1])]
+            .filter(vision=>Number.isFinite(vision) && !heldVisions.has(vision)).slice(0,2);
+          const ordinaryOptions={...options,visionIds,maxEvaluations:Math.min(limit,state.evaluations+12),perLoadoutBudget:4};
+          const ordinaryState={...state,options:ordinaryOptions,reasons:new Set(),truncated:false};
+          const quick=args=>({...args,quickSearch:true,jointAbilityBudget:4});
+          const ordinary={...callbacks,evaluate:args=>callbacks.evaluate(quick(args)),
+            evaluateGear:callbacks.evaluateGear && ((args,seed)=>callbacks.evaluateGear(quick(args),seed)),supportAssignments:null,supportGearIds:null};
+          portfolio.push(...buildCandidates(catalog,snapshot,id,ordinary,
+            ordinaryOptions,available,ordinaryState));
+          state.evaluations=ordinaryState.evaluations;
+        }
         const unique=new Map();
         for(const row of portfolio){
           if(row.characterId!==id || !row.evaluation?.valid || !Number.isFinite(row.evaluation.score) ||
@@ -857,9 +891,9 @@
         if(!share)state.reasons.add('character gear budget');
         const combined=new Map();
         for(const candidate of [...generated,...(fallback.get(id)||[]).filter(c=>fits(c.equipment,available))]){
-          const key=requests.length?assignmentKey(candidate):candidate.key;
+          const key=requests.length || callbacks.supportAssignments?assignmentKey(candidate):candidate.key;
           const previous=combined.get(key);
-          if(!previous || compareCandidates(candidate,previous)<0)combined.set(key,candidate);
+          if(!previous || compareCandidates(candidate,previous)<0)combined.set(key,candidate.key===key?candidate:{...candidate,key});
           if(requests.length && (Number.isFinite(candidate.preparedScore) || Number.isFinite(previous?.preparedScore))){
             const best=combined.get(key);
             combined.set(key,{...best,preparedScore:Math.max(candidate.preparedScore ?? -Infinity,previous?.preparedScore ?? -Infinity)});
@@ -886,8 +920,8 @@
       const key=members.map(member=>member.key).join('|');
       if(!partialScores.has(key)){
         if(partialScores.size>=8192)partialScores.clear();
-        const {score,coverage}=partyScore(members,QUICK_SAMPLES) || sumOf(members);
-        partialScores.set(key,{score,coverage});
+        const {score,coverage,evaluation}=partyScore(members,QUICK_SAMPLES) || sumOf(members);
+        partialScores.set(key,{score,coverage,evaluation:{tieBreakDamage:evaluation?.tieBreakDamage}});
       }
       return partialScores.get(key);
     };
@@ -920,8 +954,8 @@
       }
       return kept;
     };
-    const trialLimit=focused?3:options.jointOptimization?Math.min(options.beamWidth*3,Math.max(1,Math.ceil(options.maxEvaluations/Math.max(1,teams.length*options.partySize)))):Infinity;
-    const providerKeys=new WeakMap();
+    const trialLimit=focused?5:options.jointOptimization?Math.min(options.beamWidth*3,Math.max(1,Math.ceil(options.maxEvaluations/Math.max(1,teams.length*options.partySize)))):Infinity;
+    const providerKeys=new WeakMap(),supportProfiles=new WeakMap();
     const potentialSources=members=>{
       const keys=new Set();
       for(const member of members){
@@ -929,6 +963,20 @@
         for(const key of providerKeys.get(member))keys.add(key);
       }
       return keys.size;
+    };
+    const openingPotential=members=>{
+      if(!callbacks.supportProfile)return 0;
+      let opener=0,enablers=0;
+      for(const member of members){
+        if(builds[member.characterId]?.actionId || builds[member.characterId]?.actionRoute)continue;
+        if(!supportProfiles.has(member))supportProfiles.set(member,callbacks.supportProfile(member.evaluation));
+        const p=supportProfiles.get(member);
+        // Bounded shortlist hint only. Independent damage dealers, command enablers and
+        // the best multi-action setup each get a trial; only the actual fight can rank them.
+        opener=Math.max(opener,p.group+p.immediate+(p.extra || 0)*p.immediate+(p.single || 0));
+        enablers+=p.enabler;
+      }
+      return opener+(enablers?1+Number(opener>1):0);
     };
     const preferPotential=(a,b)=>b.potentialSources-a.potentialSources || b.preparedGain-a.preparedGain;
     for (const team of teams) {
@@ -954,6 +1002,7 @@
           const used=new Map(partial.used);for(const [id,n]of counts)used.set(id,(used.get(id)||0)+n);
           const visions=new Set(partial.visions);if(candidate.visionId>0)visions.add(candidate.visionId);
           const entry={members,used,visions,score:partial.score+candidate.score,estimated:true,healers,protectors};
+          entry.openingPotential=openingPotential(members);
           if(requests.length){
             entry.potentialSources=potentialSources(members);
             entry.preparedGain=partial.preparedGain+Math.max(0,(candidate.preparedScore ?? candidate.score)-candidate.score);
@@ -964,7 +1013,17 @@
         if(options.jointOptimization && next.length>trialLimit){
           state.truncated=true;state.reasons.add('party simulation shortlist');
           next.sort((a,b)=>(requests.length?preferPotential(a,b):0) || b.score-a.score);
-          const chosen=new Set(roleLimit(next,Math.min(trialLimit,options.beamWidth))),profiles=new Set();
+          const chosen=new Set(),profiles=new Set();
+          if(callbacks.supportProfile && trialLimit>=2){
+            chosen.add(next[0]);
+            const supportFirst=next.slice().sort((a,b)=>b.openingPotential-a.openingPotential ||
+              (requests.length?preferPotential(a,b):0) || b.score-a.score);
+            chosen.add(supportFirst[0]);
+            if(trialLimit>=3)chosen.add(next.reduce((best,entry)=>entry.score>best.score?entry:best));
+          }
+          for(const row of roleLimit(next,Math.min(trialLimit,options.beamWidth))){
+            if(chosen.size>=trialLimit)break;chosen.add(row);
+          }
           // Test different Resonance and role combinations alongside the highest estimates.
           const profile=entry=>entry.members.map(m=>m.visionId+'/'+m.roles.join(',')).join('|');
           for(const entry of chosen)profiles.add(profile(entry));
@@ -991,6 +1050,13 @@
         });
         if(trials.length>options.beamWidth){state.truncated=true;state.reasons.add('party beam');}
         beam=roleLimit(trials,options.beamWidth);
+        if(callbacks.supportProfile && depth+1<order.length && trials.length>beam.length && beam.length>=2){
+          const opener=trials.reduce((best,row)=>row.openingPotential>best.openingPotential?row:best);
+          if(opener.openingPotential && !beam.includes(opener)){
+            const index=beam.findLastIndex(entry=>entry.healers===opener.healers && entry.protectors===opener.protectors);
+            if(index>0)beam[index]=opener;
+          }
+        }
         if(!beam.length)break;
       }
       const qualified=beam.filter(result=>!validateParty(catalog,snapshot,result.members,options));

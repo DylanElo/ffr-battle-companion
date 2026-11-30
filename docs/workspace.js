@@ -1,5 +1,5 @@
 // Carry an explicitly selected workspace into the loaded save, keeping only plans that still fit.
-import { withAbilities, validatePlannedAbilities } from './abilities.js?v=8';
+import { withAbilities, validatePlannedAbilities } from './abilities.js?v=9';
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const itemId = value => Number.isSafeInteger(value) && (value===-1 || value>0);

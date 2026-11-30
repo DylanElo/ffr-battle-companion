@@ -1,7 +1,7 @@
 // The party builder on the Party page: a short result, and what each piece does one tap away.
-import {gearExplanation, abilityList, alwaysOnList, moveDetails,partySupportPolicies,supportMoves} from './build-details.js?v=15';
-import {incomingControls, encounterSummary, attackMatch} from './encounter-ui.js?v=4';
-import {partyBattleSetup, effectCoverageDetails} from './battle-setup-ui.js?v=4';
+import {gearExplanation, abilityList, alwaysOnList, moveDetails,partySupportPolicies,supportMoves} from './build-details.js?v=16';
+import {incomingControls, encounterSummary, attackMatch} from './encounter-ui.js?v=5';
+import {partyBattleSetup, effectCoverageDetails, supportTurnDetails} from './battle-setup-ui.js?v=5';
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const list = value => Array.isArray(value) ? value : [];
 const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
@@ -15,14 +15,17 @@ const tabName = index => index === 0 ? 'Top result' : `Option ${index + 1}`;
 const expected = damage => typeof damage === 'object' && damage !== null ? damage.expected ?? damage.mean : damage;
 
 // `support` is the party's chosen support action: its caster gives up an attack, its targets hit harder.
-function memberCard(member, indexes, policies, enemy, expandedMemberId) {
+function memberCard(member, indexes, policies, enemy, expandedMemberId, supportTurns) {
   const evaluation = member.evaluation || {}, equipment = member.equipment || {};
   const character = indexes.characters.get(Number(member.characterId));
   const vision = indexes.visions.get(Number(member.visionId ?? equipment.visionId));
-  const moves=supportMoves(member,policies,indexes), casting=moves.length>0, conditional=casting && moves.every(m=>m.conditional);
-  const boosted=policies.filter(p=>p.characterId!==member.characterId && list(p.targetIds).map(Number).includes(Number(member.characterId)));
+  const moves=supportMoves(member,policies,indexes,supportTurns), casting=moves.length>0, conditional=casting && moves.every(m=>m.conditional);
+  const actualCasts=supportTurns.flatMap(turn=>turn.actions.map(action=>({...action,characterId:turn.characterId})));
+  const otherPolicies=policies.filter(p=>p.kind!=='opener' && !(p.kind==='requested' &&
+    (indexes.skills.get(Number(p.skillId))?.relation==='Enemies' || actualCasts.some(c=>c.characterId===p.characterId && c.skillId===p.skillId))));
+  const boosted=[...actualCasts.filter(c=>c.side==='ally' && c.landed!==false),...otherPolicies].filter(p=>p.characterId!==member.characterId && list(p.targetIds).map(Number).includes(Number(member.characterId)));
   const tags = [...(evaluation.canHeal ? ['Heals'] : []), ...(evaluation.canProtect ? ['Protects'] : []),
-    ...boosted.map(p=>`${p.kind==='combined'?'Support':indexes.skills.get(Number(p.skillId))?.name || 'Support'} from ${indexes.characters.get(Number(p.characterId))?.name || 'an ally'}`)];
+    ...new Set(boosted.map(p=>`${p.kind==='combined'?'Support':indexes.skills.get(Number(p.skillId))?.name || 'Support'} from ${indexes.characters.get(Number(p.characterId))?.name || 'an ally'}`))];
   const outOfMp = list(evaluation.mpExhaustedRounds);
   const low = evaluation.damageMin ?? evaluation.damage?.min, high = evaluation.damageMax ?? evaluation.damage?.max;
   const limits = list(evaluation.limitUses);
@@ -96,10 +99,11 @@ function partyView(party, index, indexes, { canEquip, current, picture, busy, en
     ${current && finite(total) ? comparison(current, evaluated) : ''}
     ${note ? `<p class="result-note">${h(note)}</p>` : ''}
     <ul class="result-lineup" aria-label="Party lineup">${lineup}</ul>
-    ${members.map(m => memberCard(m, indexes, policies, enemy, expandedMemberId)).join('')}
-    ${effectCoverageDetails(evaluated.effectCoverage,indexes,choices,scenario?.debuffOutcome,policies)}
+    ${members.map(m => memberCard(m, indexes, policies, enemy, expandedMemberId, list(evaluated.supportOpeners))).join('')}
+    ${effectCoverageDetails(evaluated.effectCoverage,indexes,choices,scenario?.debuffOutcome,policies,evaluated.completeSetupCoverage)}
+    ${supportTurnDetails(evaluated.supportOpeners,indexes,enemy || {id:scenario?.enemyId,name:scenario?.enemyName})}
     ${evaluated.supportDescription || evaluated.supportSearchTruncated || encounter || roles.length ? `<details class="result-disclosure" data-keep="party-forecast"><summary data-key="party-forecast">Forecast details</summary><div>
-      ${evaluated.supportSearchTruncated ? '<p>Each member uses one selected action in this forecast. The search has more support plans to compare.</p>' : ''}
+      ${evaluated.supportSearchTruncated ? '<p>The search has more support plans to compare.</p>' : ''}
       ${evaluated.supportDescription ? `<h4>Support actions</h4><p>${h(evaluated.supportDescription)}</p>` : ''}
       ${roles.length ? `<h4>Available party roles</h4><ul>${roles.join('')}</ul><p class="dim small">Each use takes the caster’s action. Healing capacity assumes the allies need the HP.</p>` : ''}
       ${encounter}

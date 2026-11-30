@@ -1,5 +1,5 @@
 // A party result as a picture to paste into Discord, drawn on a canvas from the site's own font and portraits.
-import { commandPlan,partySupportPolicies,supportMoves } from './build-details.js?v=15';
+import { commandPlan,partySupportPolicies,supportMoves } from './build-details.js?v=16';
 
 const list = value => Array.isArray(value) ? value : [];
 const whole = value => Math.round(Number(value) || 0).toLocaleString('en-US');
@@ -18,7 +18,7 @@ export function shareCard(party, indexes, { heading = 'Best party', title = 'Any
     change: change ? `${change > 0 ? '+' : ''}${change}% vs current setup` : '',
     members: members.map(m => {
       const ev = m.evaluation || {}, e = m.equipment || {}, visionId = Number(m.visionId ?? e.visionId);
-      const moves=supportMoves(m,policies,indexes);
+      const moves=supportMoves(m,policies,indexes,list(evaluated.supportOpeners));
       const abilities = list((m.explanationEvaluation || ev).equippedSkillIds)
         .map(id => (indexes.skills?.get(Number(id)) || indexes.passives?.get(Number(id)) || indexes.masterSkills?.get(Number(id)))?.name).filter(Boolean);
       return {
