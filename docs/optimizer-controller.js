@@ -1,4 +1,4 @@
-import {renderOptimizer} from './optimizer-ui.js?v=52';
+import {renderOptimizer} from './optimizer-ui.js?v=53';
 
 export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
   const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',fixedCharacterIds:[],progress:'',partyIndex:0};
@@ -82,7 +82,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       if(checkpoint){keepCompleted(message);return;}
       error=message;cancel();refresh();
     };
-    try{worker=new Worker(new URL('./optimizer-worker.js?v=77',import.meta.url));}
+    try{worker=new Worker(new URL('./optimizer-worker.js?v=78',import.meta.url));}
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
       if(event.data.id!==run || getSnapshot().source?.sha256!==hash)return;

@@ -14,7 +14,7 @@
     magicTank: {label:'Magic durability', weights:{MagicalDefense:1,HitPoint:0.02}},
     speed: {label:'Speed', weights:{Agility:1}}
   };
-  const statLabels = {PhysicalAttack:'ATK',MagicalAttack:'MAG',PhysicalDefense:'DEF',MagicalDefense:'MDEF',HitPoint:'HP',MagicPoint:'MP',MaxHitPoint:'HP',MaxMagicPoint:'MP',Attack:'STR',Defence:'STA',Intelligence:'INT',Mind:'SPI',Agility:'AGI',Divine:'Divine'};
+  const statLabels = {PhysicalAttack:'ATK',MagicalAttack:'MAG',PhysicalDefense:'DEF',MagicalDefense:'MDEF',HitPoint:'HP',MagicPoint:'MP',MaxHitPoint:'HP',MaxMagicPoint:'MP',Attack:'ATK',Defence:'DEF',Intelligence:'MAG',Mind:'MDEF',Agility:'SPD',Divine:'Divine'};
   function stats(items) {
     const total = {};
     for (const item of items.filter(Boolean)) for (const [key,value] of Object.entries(item.stats || {})) total[key] = (total[key] || 0) + Number(value);

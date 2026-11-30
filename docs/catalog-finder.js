@@ -209,7 +209,7 @@ const pretty = s => clean(s).replace('Sowrd', 'Sword').replace(/([a-z])([A-Z])/g
 const statLabels = {
   PhysicalAttack: 'ATK', MagicalAttack: 'MAG', PhysicalDefense: 'DEF', MagicalDefense: 'MDEF',
   HitPoint: 'HP', MagicPoint: 'MP', MaxHitPoint: 'HP', MaxMagicPoint: 'MP',
-  Attack: 'STR', Defence: 'STA', Intelligence: 'INT', Mind: 'SPR', Agility: 'SPD', Divine: 'Divine',
+  Attack: 'ATK', Defence: 'DEF', Intelligence: 'MAG', Mind: 'MDEF', Agility: 'SPD', Divine: 'Divine',
 };
 
 function timingLabel(bundle, passive) {

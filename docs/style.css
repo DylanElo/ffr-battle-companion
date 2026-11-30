@@ -215,7 +215,7 @@ tr.dim td { color: var(--dim); }
 /* ---------- shared pieces of the three pages ---------- */
 .stack { display: grid; gap: 16px; min-width: 0; }
 .stack h3:first-child { margin-bottom: 12px; }
-.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: 0 0 12px; overflow-x: auto; scrollbar-width: none; }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line); margin: 0 0 12px; }
 .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--dim); padding: 6px 12px; white-space: nowrap; }
 .tabs button:hover { color: var(--ink); background: none; }
 .tabs button[aria-selected=true] { color: var(--ink); border-bottom-color: var(--gold); font-weight: 700; }
