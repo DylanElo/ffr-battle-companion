@@ -7,7 +7,6 @@
 .result-heading p, .result-score p, .party-result .result-note, .coverage-note { margin: .25rem 0 0; color: var(--dim); }
 .result-heading p, .result-score p, .party-result .result-note, .coverage-note, .coverage-recipient > header span { font-size: .85rem; }
 .result-actions { justify-content: flex-start; gap: .5rem; }
-.party-result #party-progress { margin: .75rem 0; }
 .result-score { justify-content: flex-start; margin: .85rem 0 .1rem; }
 .result-score > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .65rem; }
 .result-score strong { color: var(--gold); font-size: clamp(1.9rem, 3.4vw, 2.8rem); font-weight: 750; letter-spacing: -.055em; line-height: 1.1; }
@@ -97,3 +96,13 @@
   .coverage-shortage { flex-direction: column; margin-inline: .5rem; }
   .coverage-recipient > header { padding-inline: .5rem; }
 }
+
+/* Party search progress: the step, a bar for that step, the time, and the current activity. */
+.party-progress { display: grid; gap: 6px; margin: .75rem 0; }
+.party-progress p { margin: 0; }
+#party-step { font-weight: 700; }
+#party-bar { width: 100%; height: 10px; appearance: none; border: 1px solid var(--edge); border-radius: 99px; background: var(--panel-tint); overflow: hidden; }
+#party-bar::-webkit-progress-bar { background: var(--panel-tint); border-radius: 99px; }
+#party-bar::-webkit-progress-value { background: var(--gold); border-radius: 99px; transition: width .4s; }
+#party-bar::-moz-progress-bar { background: var(--gold); border-radius: 99px; }
+.party-detail { overflow-wrap: anywhere; }

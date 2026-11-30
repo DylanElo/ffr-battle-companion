@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=32', 'passives.js?v=35', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=5', 'battle.js?v=60', 'search.js?v=46', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=32', 'passives.js?v=35', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=5', 'battle.js?v=60', 'search.js?v=47', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress){
@@ -698,12 +698,12 @@ self.onmessage = async event => {
         reasons:[...reasons],gearEvaluations,elapsedMs:Math.round(performance.now()-start)}});
       return;
     }
-    let phase='Checking starting parties',lastActivity=-Infinity,memberChecks=0,partyChecks=0;
+    let phase='Checking starting parties',stage=null,lastActivity=-Infinity,memberChecks=0,partyChecks=0;
     const hostNames=new Map((catalog.characters || []).map(c=>[c.id,c.name || '#'+c.id]));
     const visionNames=new Map((catalog.visions || []).map(v=>[v.id,v.name || '#'+v.id]));
-    const announce=message=>{
-      phase=message;lastActivity=performance.now();
-      self.postMessage({id,type:'progress',message});
+    const announce=(message,step)=>{
+      phase=message;if(step)stage=step;lastActivity=performance.now();
+      self.postMessage({id,type:'progress',message,stage});
     };
     const activity=(member,part)=>{
       const now=performance.now();
@@ -715,7 +715,7 @@ self.onmessage = async event => {
       const round=part.round==null?'':'round '+part.round+(part.totalRounds==null?'':' of '+part.totalRounds);
       const message=[phase,subject,[part.stage,count].filter(Boolean).join(' '),round,
         memberChecks+' member evaluation'+(memberChecks===1?'':'s')+' and '+partyChecks+' party evaluation'+(partyChecks===1?'':'s')+' finished'].filter(Boolean).join(' · ');
-      self.postMessage({id,type:'progress',message});
+      self.postMessage({id,type:'progress',message,stage});
     };
     const evaluateMember=args=>{
       activity(args,{stage:'Scoring gear and abilities'});

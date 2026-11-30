@@ -124,3 +124,32 @@ test('a plans file with nothing usable leaves the workspace unchanged', async ()
   assert.match(context.message, /exported from this site/);
   assert.equal(JSON.stringify(context.plans), before);
 });
+
+test('a save never opened here starts from the plans of the save used last, with undo', () => {
+  const {context, data} = fixture();
+  const plan = weaponId => ({weaponId, armorId: -1, visionId: -1, accessoryIds: [], equippedSkillIds: []});
+  data.set('ffr-companion-workspaces', JSON.stringify({previous: {fileName: 'GameSaveData_0.sav', updatedAt: '2026-11-29T20:00:00.000Z'}}));
+  data.set('ffr-companion-goals:previous', JSON.stringify({1: {goals: ['stagger']}}));
+  context.plans = {}; context.goals = {};
+  Object.assign(context, {cancelDeep() {}, ui: {...context.ui, charId: 1}, setDraft() {}});
+  vm.runInContext('loadSnapshot(snapshot)', context);
+  assert.equal(context.plans[2].weaponId, 20);
+  assert.deepEqual([...context.goals[1].goals], ['stagger']);
+  assert.equal(context.ui.carried.fileName, 'GameSaveData_0.sav');
+  assert.equal(context.ui.carried.plans, 1);
+  assert.equal(context.ui.transferOpen, false);
+  assert.match(context.message, /Carried plans from GameSaveData_0\.sav/);
+  assert.equal(JSON.parse(data.get('ffr-companion-plans:current'))[2].weaponId, 20);
+  vm.runInContext('undoCarry()', context);
+  assert.equal(Object.keys(context.plans).length, 0); assert.equal(Object.keys(context.goals).length, 0);
+  assert.equal(context.ui.transferOpen, true);
+  assert.equal(JSON.parse(data.get('ffr-companion-plans:previous'))[2].weaponId, 20, 'the earlier save keeps its plans');
+});
+
+test('a save with its own stored plans is never overwritten by a carry', () => {
+  const {context, data} = fixture();
+  data.set('ffr-companion-plans:current', JSON.stringify({1: {weaponId: 10, armorId: -1, visionId: -1, accessoryIds: [], equippedSkillIds: []}}));
+  vm.runInContext('loadSnapshot(snapshot)', context);
+  assert.equal(context.ui.carried, null);
+  assert.equal(context.plans[2], undefined);
+});

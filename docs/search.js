@@ -679,7 +679,14 @@
     // Preserve one saved setup per character; alternative Resonances belong to the bounded search.
     const seedState=stateFor(options),fallback=new Map();
     let considered=0,teamCount=0,reported=0;
-    const progress=(message,force)=>{if(force || Date.now()-reported>=250){reported=Date.now();callbacks.progress?.(message);}};
+    // Steps the player sees: each character's options (unless outsiders' gear is reserved), parties, then the finish.
+    const stepKeys=options.reserveNonParty?['parties','finish']:['options','parties','finish'];
+    let stage=null;
+    const stageOf=(key,done,total)=>({key,step:stepKeys.indexOf(key)+1,steps:stepKeys.length,...(total==null?{}:{done,total})});
+    const progress=(message,force,next)=>{
+      if(next)stage=next;
+      if(force || Date.now()-reported>=250){reported=Date.now();callbacks.progress?.(message,stage);}
+    };
     const nameOf=id=>catalog.characters.find(c=>c.id===id)?.name || `#${id}`;
     // Score the exact paid assignment on the current encounter. The character forecast's
     // damage and assumed statuses are never copied into the party's battle evaluation.
@@ -906,7 +913,7 @@
     if(!options.reserveNonParty) {
       // Generate each character’s bounded options before ranking complete teams.
       for(const [n,id] of people.entries()) {
-        progress(`Building ${nameOf(id)}’s options (${n+1} of ${people.length})…`,true);
+        progress(`Building ${nameOf(id)}’s options (${n+1} of ${people.length})…`,true,stageOf('options',n,people.length));
         candidatesFor(id,ownedStock);
       }
       // Compare the strongest member-score bounds first.
@@ -981,7 +988,7 @@
     const preferPotential=(a,b)=>b.potentialSources-a.potentialSources || b.preparedGain-a.preparedGain;
     for (const team of teams) {
       teamCount++;
-      progress(`Comparing parties (${teamCount} of ${teams.length})…`,teamCount===1);
+      progress(`Comparing parties (${teamCount} of ${teams.length})…`,teamCount===1,stageOf('parties',teamCount-1,teams.length));
       const stock=stockFor(team);
       const reservedVisions=new Set(options.reserveNonParty?snapshot.characters.filter(c=>C.joined(c) && !team.includes(c.id)).map(c=>Number(c.equipment?.visionId)).filter(positive):[]);
       const candidates=new Map(team.map(id=>[id,candidatesFor(id,stock).filter(c=>!reservedVisions.has(c.visionId))]));
@@ -1082,7 +1089,7 @@
       if(scored){Object.assign(result,scored,{estimated:false});checkpoint(result);}
     }
     results.sort(comparePartyScores);
-    progress('Finishing the top parties…',true);
+    progress('Finishing the top parties…',true,stageOf('finish'));
     if(options.jointOptimization && !focused){
       const refined=new WeakMap();
       for(const result of distinctFinalists(results.filter(result=>!result.estimated),finalistCount)){

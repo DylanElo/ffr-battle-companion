@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {renderOptimizer} from '../docs/optimizer-ui.js';
+import {renderOptimizer, partyStepText, partyStepPercent, partyTimeText} from '../docs/optimizer-ui.js';
 
 const catalog={characters:[{id:1,name:'Nichol'},{id:2,name:'Fina'}],skills:[{id:230110,name:'Faith'},{id:500,name:'Blizzard'},{id:501,name:'Cure'}]};
 const snapshot={characters:[],resonances:[],party:[],inventory:[]};
@@ -101,7 +101,7 @@ test('the completed result leads with a named lineup, the score and its action, 
 
 test('a checkpoint keeps Stop accessible ahead of the folded setup and reports progress',()=>{
   const html=renderOptimizer({catalog,snapshot,busy:true,state:{progress:'Comparing parties'},result:{results:[{members:[],evaluation:{damage:10}}]}});
-  assert.match(html,/Best party so far[\s\S]*data-cancel-party[^>]*>Stop and keep best[\s\S]*id="party-progress" role="status">Comparing parties/);
+  assert.match(html,/Best party so far[\s\S]*data-cancel-party[^>]*>Stop and keep best[\s\S]*id="party-step" role="status">Preparing the search[\s\S]*id="party-progress">Comparing parties/);
   assert.equal(html.match(/data-cancel-party/g)?.length,1);
   assert.doesNotMatch(html,/data-apply-party-index|data-share-party-index/);
 });
@@ -120,4 +120,22 @@ test('a party kept after stopping the search is not presented as the recommendat
   assert.match(stopped,/characters the search had not reached yet were not compared/);
   const finished=renderOptimizer({catalog,snapshot,result:{results:[{members:[],evaluation:{damage:10}}]}});
   assert.match(finished,/Recommended party/);
+});
+
+test('a running party search shows its step, how far through it is, and the time',()=>{
+  const stage={key:'options',step:1,steps:3,done:2,total:8,startedAt:1000,doneAt:1000+240000};
+  assert.equal(partyStepText(stage),'Step 1 of 3 · Building each character’s options · 2 of 8 done');
+  assert.equal(partyStepText({key:'finish',step:3,steps:3}),'Step 3 of 3 · Finishing the top parties');
+  assert.equal(partyStepText(null),'Preparing the search');
+  assert.equal(partyStepPercent(stage),25); assert.equal(partyStepPercent({key:'finish'}),null);
+  // 2 of 8 characters took 4 minutes, so the other 6 need about 12; time spent on the 3rd counts down from that.
+  assert.equal(partyTimeText({startedAt:0,stage},1000+240000),'4:01 elapsed · about 12 min left in this step');
+  assert.equal(partyTimeText({startedAt:0,stage},1000+240000+60000),'5:01 elapsed · about 11 min left in this step');
+  // A slow 3rd character never pushes the estimate below what the other 5 need.
+  assert.equal(partyTimeText({startedAt:0,stage},1000+240000+600000),'14:01 elapsed · about 10 min left in this step');
+  assert.equal(partyTimeText({startedAt:0,stage:{...stage,done:0}},61000),'1:01 elapsed');
+  assert.equal(partyTimeText({startedAt:0,stage:{...stage,done:7,doneAt:1000+70000}},1000+70000),'1:11 elapsed · under a minute left in this step');
+  const html=renderOptimizer({catalog,snapshot,busy:true,state:{progress:'Building Fina’s options',stage,startedAt:Date.now()}});
+  assert.match(html,/<progress id="party-bar" max="100" value="25" aria-labelledby="party-step">25%<\/progress>/);
+  assert.doesNotMatch(html,/style=/,'the page policy blocks inline styles');
 });

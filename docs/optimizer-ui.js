@@ -10,6 +10,38 @@ const clean = value => String(value ?? '').split('::').pop();
 const joined = character => clean(character.joinStatus) === 'Join' && character.usable === true;
 const option = (value, label, selected) => `<option value="${h(value)}" ${selected ? 'selected' : ''}>${h(label)}</option>`;
 const face = (file, size = '') => file ? `<img class="face ${size}" src="img/${file}.webp" alt="" width="128" height="128" decoding="async">` : '';
+// A party search can take many minutes, so it shows its step, how far through that step it is, and the time.
+const STEP_LABELS = {options: 'Building each character’s options', parties: 'Comparing parties', finish: 'Finishing the top parties'};
+const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+/** "4:12 elapsed · about 21 min left in this step": the estimate appears once the step has finished part of its work. */
+export function partyTimeText(state = {}, now = Date.now()) {
+  if (!Number.isFinite(state.startedAt)) return '';
+  const parts = [`${clock(now - state.startedAt)} elapsed`], stage = state.stage, done = Number(stage?.done), total = Number(stage?.total);
+  if (stage?.startedAt && done > 0 && total > done) {
+    // Finished items set the pace. Time already spent on the current one comes off, but the estimate never drops
+    // below what the untouched items still need, so it counts down between items instead of creeping up.
+    const doneAt = Number.isFinite(stage.doneAt) ? stage.doneAt : now, perItem = (doneAt - stage.startedAt) / done;
+    const left = Math.max(perItem * (total - done) - (now - doneAt), perItem * (total - done - 1));
+    parts.push(left < 60000 ? 'under a minute left in this step' : `about ${Math.round(left / 60000)} min left in this step`);
+  }
+  return parts.join(' · ');
+}
+export function partyStepText(stage) {
+  if (!stage?.key) return 'Preparing the search';
+  const count = Number(stage.total) > 0 ? ` · ${Math.min(Number(stage.done) || 0, stage.total)} of ${stage.total} done` : '';
+  return `Step ${stage.step} of ${stage.steps} · ${STEP_LABELS[stage.key] || stage.key}${count}`;
+}
+export const partyStepPercent = stage => Number(stage?.total) > 0 ? Math.round(100 * Math.min(Number(stage.done) || 0, stage.total) / stage.total) : null;
+function partyProgress(state = {}, fallback) {
+  const value = partyStepPercent(state.stage);
+  return `<div class="party-progress">
+    <p id="party-step" role="status">${h(partyStepText(state.stage))}</p>
+    <progress id="party-bar" max="100"${value == null ? '' : ` value="${value}"`} aria-labelledby="party-step">${value == null ? '' : value + '%'}</progress>
+    <p class="dim small" id="party-time">${h(partyTimeText(state))}</p>
+    <p class="dim small party-detail" id="party-progress">${h(state.progress || fallback)}</p>
+  </div>`;
+}
+
 const tabName = index => index === 0 ? 'Top result' : `Option ${index + 1}`;
 
 const expected = damage => typeof damage === 'object' && damage !== null ? damage.expected ?? damage.mean : damage;
@@ -94,7 +126,7 @@ function partyView(party, index, indexes, { canEquip, current, picture, busy, en
       ${busy ? `<button type="button" data-cancel-party data-key="party-build-action">Stop and keep best</button>` : `<div class="result-actions">${canEquip ? `<button type="button" class="primary" data-equip-party-index="${index}" data-key="equip-result">Equip in my save</button>
       <button type="button" data-apply-party-index="${index}" data-key="edit-result">Edit gear</button>` : `<button type="button" class="primary" data-apply-party-index="${index}" data-key="apply-result">Use this party</button>`}</div>`}
     </header>
-    ${busy ? `<p id="party-progress" role="status">${h(state.progress || 'Refining this party…')}</p>` : ''}
+    ${busy ? partyProgress(state, 'Refining this party…') : ''}
     <div class="result-score"><div><strong>${num(total)}</strong><span>damage per round</span></div>${facts.length ? `<p>${h(facts.join(' · '))}</p>` : ''}</div>
     ${current && finite(total) ? comparison(current, evaluated) : ''}
     ${note ? `<p class="result-note">${h(note)}</p>` : ''}
@@ -212,7 +244,7 @@ export function renderOptimizer({ catalog, snapshot, state = {}, effectPlans = {
       <details class="result-disclosure party-edit" data-keep="party-edit-setup"><summary data-key="party-edit-setup">Edit search setup</summary>${settings}</details>
       ${forecast}${alternatives}</div>`;
   }
-  const status = busy ? `<p id="party-progress" role="status">${h(state.progress || 'Searching your characters, Resonances, gear and abilities…')}</p>`
+  const status = busy ? partyProgress(state, 'Searching your characters, Resonances, gear and abilities…')
     : result ? '<p role="status">No legal party meeting those requirements was found within the search budget. Try changing a role requirement or unlocking a character.</p>' : '';
   return `<div class="party-panel" aria-busy="${busy}">${alert}${status}${settings}</div>`;
 }
