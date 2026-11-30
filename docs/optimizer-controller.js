@@ -1,14 +1,25 @@
-import {renderOptimizer} from './optimizer-ui.js?v=55';
+import {renderOptimizer, partyTimeText, partyStepText, partyStepPercent} from './optimizer-ui.js?v=56';
 
 export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
   const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',fixedCharacterIds:[],progress:'',partyIndex:0};
-  let result=null,busy=false,error='',worker=null,run=0,sourceHash='',checkpoint=null;
+  let result=null,busy=false,error='',worker=null,run=0,sourceHash='',checkpoint=null,clock=null;
   let sourceCatalog,sourceSnapshot,expandedMemberId=null,teamOwnsScenario=false;
   const scenarioDefaults={difficulty:'save',mpPercent:100,critical:false,broken:false,debuffOutcome:'guaranteed',incomingMode:'boss',incomingDamage:0,incomingType:'Physic'};
   state.fixedBuilds={};
   state.debuffOutcome='guaranteed';
   const refresh=()=>{if(isVisible())rerender();};
-  function cancel(){run++;worker?.terminate();worker=null;busy=false;checkpoint=null;}
+  function cancel(){run++;worker?.terminate();worker=null;busy=false;checkpoint=null;clearTimeout(clock);clock=null;}
+  // The search's step, bar and clock change in place; rebuilding the page every second would disturb the player.
+  function showProgress(){
+    if(!isVisible())return;
+    const step=document.getElementById('party-step'),bar=document.getElementById('party-bar');
+    const time=document.getElementById('party-time'),detail=document.getElementById('party-progress');
+    if(step)step.textContent=partyStepText(state.stage);
+    if(bar){const value=partyStepPercent(state.stage);if(value==null)bar.removeAttribute('value');else bar.value=value;bar.textContent=value==null?'':value+'%';}
+    if(time)time.textContent=partyTimeText(state);
+    if(detail)detail.textContent=state.progress;
+  }
+  function tick(){if(!busy)return;showProgress();clock=setTimeout(tick,1000);}
   function keepCompleted(message){
     const completed=checkpoint;cancel();
     if(completed){result={...completed,approximate:true,stopMessage:message,reasons:[...(completed.reasons || []),message+' The best completed party was kept.']};error='';}
@@ -74,6 +85,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     if(selected)state.enemyId=Number(selected.value);
     cancel();const id=run,hash=snapshot.source?.sha256;
     busy=true;error='';result=null;state.partyIndex=0;expandedMemberId=null;state.progress='Preparing progression, passive packages and legal equipment…';
+    state.startedAt=Date.now();state.stage=null;
     const plans=getEffectPlans();
     const effectRequests=Object.fromEntries(state.fixedCharacterIds.filter(id=>plans[id]?.length).map(id=>[id,plans[id]]));
     const options={...state,effectRequests,partySize:4,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
@@ -82,14 +94,18 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       if(checkpoint){keepCompleted(message);return;}
       error=message;cancel();refresh();
     };
-    try{worker=new Worker(new URL('./optimizer-worker.js?v=79',import.meta.url));}
+    try{worker=new Worker(new URL('./optimizer-worker.js?v=80',import.meta.url));}
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
       if(event.data.id!==run || getSnapshot().source?.sha256!==hash)return;
       if(event.data.type==='progress'){
         state.progress=event.data.message;
-        const line=isVisible() && document.getElementById('party-progress');
-        if(line)line.textContent=(checkpoint?'Best party so far. ':'')+state.progress;
+        const stage=event.data.stage;
+        if(stage){
+          const same=stage.key===state.stage?.key,now=Date.now();
+          state.stage={...stage,startedAt:same?state.stage.startedAt:now,doneAt:same && stage.done===state.stage.done?state.stage.doneAt:now};
+        }
+        showProgress();
         return;
       }
       else if(event.data.type==='checkpoint'){checkpoint=event.data.result;state.progress='A legal party is ready. Refining gear and abilities…';}
@@ -101,6 +117,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     try{worker.postMessage({id,catalog,snapshot,enemyId:state.against==='general'?'general':state.enemyId,options});}
     catch(e){failed(e.message || 'The search could not be sent to the worker.');return;}
     refresh();
+    clock=setTimeout(tick,1000);
   }
   document.addEventListener('click',async event=>{
     const button=event.target.closest('button');if(!button)return;

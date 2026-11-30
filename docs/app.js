@@ -1,7 +1,7 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=11';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=3';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=85';
+import {createOptimizerController} from './optimizer-controller.js?v=86';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=18';
 import {shareCard, partyImage} from './share-image.js?v=11';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=14';
@@ -122,15 +122,19 @@ export function loadSnapshot(parsed, file = null) {
   // Restoring a plan must not discard gear sharing chosen before reload; the editor shows reservation conflicts.
   restorePlans(stored);
   const choices = workspaceChoices(browserStorage(), snapshot.source.sha256);
-  ui.transferOpen = !Object.keys(plans).length && !Object.keys(goals).length && choices.length > 0;
   ui.transferHash = choices[0]?.hash || '';
+  // The game saves to a new file often. A save never opened here starts from the save used most recently.
+  ui.carried = null;
+  const fresh = !Object.keys(stored.plans).length && !Object.keys(stored.goals).length;
+  if (fresh && choices.length) carryWorkspace(choices[0]);
+  ui.transferOpen = !Object.keys(plans).length && !Object.keys(goals).length && choices.length > 0;
   rememberWorkspace(browserStorage(), snapshot.source);
   const people = recruited(), first = snapshot.party.find(id => people.some(c => c.id === id)) ?? people[0]?.id ?? 0;
   ui.charId = ui.perspective = first; ui.ownedOnly = true;
   ui.enemyId = ui.bossId = suggestedBoss()?.id ?? ui.enemyId; ui.fightChosen = false; ui.bossOnly = true; view = 'characters';
   setDraft();
   render();
-  toast(`Loaded ${snapshot.source.fileName}`);
+  toast(`Loaded ${snapshot.source.fileName}.${ui.carried ? ` Carried plans from ${ui.carried.fileName}.` : ''}`);
 }
 
 function restorePlans(stored) {
@@ -144,6 +148,8 @@ function restorePlans(stored) {
 function storePlans() {
   for (const id of Object.keys(plans)) delete ui.unavailablePlans[id];
   ui.saveDownloaded = false;
+  // Once the player changes plans, undoing the carry would undo their work too.
+  ui.carried = null;
   try {
     localStorage.setItem('ffr-companion-plans:' + snapshot.source.sha256, JSON.stringify({...ui.unavailablePlans, ...plans}));
     ui.plansSessionOnly = false;
@@ -184,6 +190,27 @@ async function importPlans(file) {
   mergeWorkspace({plans: incoming, goals: {}}, `Imported plans from ${file.name}.${note}`);
 }
 
+// Plans and goals from an earlier save, checked against this one. Plans that no longer fit are listed for review;
+// the earlier save keeps everything. Returns whether anything was carried.
+function carryWorkspace(source) {
+  const merged = revalidateWorkspace(readWorkspace(browserStorage(), source.hash),
+    {catalog, snapshot, indexes: index, stats: globalThis.CompanionStats, core: C, reserve: ui.reserve});
+  if (!Object.keys(merged.plans).length && !Object.keys(merged.goals).length) return false;
+  plans = merged.plans; goals = merged.goals; ui.transferIssues = merged.issues;
+  storePlans();
+  try { localStorage.setItem(goalsKey(), JSON.stringify(goals)); } catch {}
+  ui.carried = {fileName: source.fileName, updatedAt: source.updatedAt, plans: Object.keys(plans).length, goals: Object.keys(goals).length};
+  return true;
+}
+function undoCarry() {
+  cancelDeep(); ui.deep = null;
+  plans = {}; goals = {}; ui.transferIssues = [];
+  storePlans();
+  try { localStorage.setItem(goalsKey(), JSON.stringify(goals)); } catch {}
+  ui.transferOpen = true;
+  setDraft();
+}
+
 function mergeWorkspace(incoming, done) {
   const saved = snapshot.characters.find(c => c.id === ui.charId);
   const kept = plans[ui.charId] || saved?.equipment;
@@ -208,8 +235,11 @@ function mergeWorkspace(incoming, done) {
 }
 
 function workspacePanel() {
-  const choices = workspaceChoices(browserStorage(), snapshot.source.sha256);
-  return `${choices.length ? `<details class="workspace-transfer" id="workspace-transfer-panel" ${ui.transferOpen ? 'open' : ''}>
+  const choices = workspaceChoices(browserStorage(), snapshot.source.sha256), carried = ui.carried;
+  const what = carried && [carried.plans && `${carried.plans} ${carried.plans === 1 ? 'plan' : 'plans'}`, carried.goals && 'build settings'].filter(Boolean).join(' and ');
+  const when = carried?.updatedAt ? ` (${new Date(carried.updatedAt).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'})})` : '';
+  return `${carried ? `<section class="carried-plans" role="status"><p>Carried ${h(what)} from <b>${h(carried.fileName)}</b>${h(when)}, checked against this save.</p>
+    <div class="toolbar"><button type="button" class="ghost small" data-undo-carry${ui.deep?.busy ? ' disabled' : ''}>Undo</button><span class="dim small">or copy from another save below</span></div></section>` : ''}${choices.length ? `<details class="workspace-transfer" id="workspace-transfer-panel" ${ui.transferOpen ? 'open' : ''}>
     <summary>Continue plans from another save</summary>
     <p class="dim small">Choose a workspace from the same playthrough. Valid plans and goals are copied into this save’s workspace; the original stays available.</p>
     <label>Earlier workspace<select id="workspace-source">${choices.map(w => opt(w.hash, `${w.fileName}${w.updatedAt ? ' · ' + new Date(w.updatedAt).toLocaleString() : ''}`, w.hash === ui.transferHash)).join('')}</select></label>
@@ -563,7 +593,7 @@ function findUnlocks() {
     cancelUnlockSearch();ui.unlocks={error:message};if(view==='characters')render();
   };
   let worker;
-  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=79', import.meta.url));}
+  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=80', import.meta.url));}
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
@@ -634,7 +664,7 @@ function deepSearch() {
     else if(exhaustive){ finish({results:[]},'stopped','Stopped before a build completed. Your draft is unchanged.'); }
     else { ui.deep = {note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); refresh(); }
   };
-  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=79', import.meta.url));}
+  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=80', import.meta.url));}
   catch(e){fail(e.message || 'The search worker could not start.');return;}
   deepStop = () => stop(false);
   if (limitMs) deepDeadline = setTimeout(() => stop(true),limitMs);
@@ -1547,6 +1577,10 @@ document.addEventListener('click', e => {
     go(() => { ui.perspective = ui.charId; ui.ownedOnly = true; showResonance(+t.dataset.unlockVision); }); return;
   }
   if (t.id === 'workspace-transfer') { if (!blockedByBuild()) transferWorkspace(); return; }
+  if ('undoCarry' in t.dataset) {
+    if (blockedByBuild()) return;
+    undoCarry(); render(); toast('Carried plans removed from this save. The earlier save still has them.'); return;
+  }
   if (t.id === 'restore-build' && ui.deep?.before) {
     cancelDeep(); draft = structuredClone(ui.deep.before); ui.deep.restored = true; ui.openSlot = null; render(); return;
   }

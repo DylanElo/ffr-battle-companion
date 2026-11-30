@@ -4,7 +4,9 @@ const source=fs.readFileSync(require.resolve('../docs/optimizer-controller.js'),
 function fixture(overrides={}){
   const handlers={},workers=[],timers=new Map(),snapshot={source:{sha256:'save1'}};
   let catalog={enemies:[]};
-  const context=vm.createContext({URL,structuredClone,renderOptimizer:args=>args,document:{getElementById:()=>null,querySelector:()=>null,addEventListener:(name,fn)=>handlers[name]=fn},
+  const context=vm.createContext({URL,structuredClone,renderOptimizer:args=>args,
+    partyStepText:stage=>stage?`${stage.key} ${stage.done}/${stage.total}`:'preparing',partyStepPercent:stage=>stage?.total?Math.round(100*stage.done/stage.total):null,
+    partyTimeText:state=>state.startedAt?'clock':'',document:{getElementById:()=>null,querySelector:()=>null,addEventListener:(name,fn)=>handlers[name]=fn},
     setTimeout:(fn,ms)=>{const id=timers.size+1;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id),
     Worker:class{constructor(){workers.push(this);}postMessage(data){this.message=data;}terminate(){this.terminated=true;}}});
   vm.runInContext(source,context);
@@ -22,12 +24,22 @@ test('MP is finite and bounded, preserves genuine zero and restores the previous
   assert.equal(change('32.5'),32.5);assert.equal(change(''),32.5);assert.equal(change('NaN'),32.5);
   assert.equal(change('160'),100);assert.equal(change('-1'),0);assert.equal(change('0'),0);
 });
-test('party progress patches a status line and background checkpoints leave the active page alone',()=>{
+test('party progress patches its step, bar, clock and detail in place and background checkpoints leave the active page alone',()=>{
   let calls=0,visible=true;
-  const f=fixture({rerender:()=>calls++,isVisible:()=>visible}), w=f.start(),line={};
-  f.context.document.getElementById=()=>line;
+  const f=fixture({rerender:()=>calls++,isVisible:()=>visible}), w=f.start();
+  const els={'party-step':{},'party-bar':{removeAttribute(name){this.removed=name;}},'party-time':{},'party-progress':{}};
+  f.context.document.getElementById=id=>els[id];
   w.onmessage({data:{id:w.message.id,type:'progress',message:'stage one'}});
-  assert.equal(calls,1);assert.equal(line.textContent,'stage one');
+  assert.equal(els['party-progress'].textContent,'stage one');assert.equal(els['party-step'].textContent,'preparing');assert.equal(els['party-bar'].removed,'value');
+  w.onmessage({data:{id:w.message.id,type:'progress',message:'Building Rain’s options',stage:{key:'options',step:1,steps:3,done:2,total:8}}});
+  assert.equal(els['party-step'].textContent,'options 2/8');assert.equal(els['party-bar'].value,25);assert.equal(els['party-time'].textContent,'clock');
+  const {startedAt,doneAt}=f.controller.render().state.stage;
+  w.onmessage({data:{id:w.message.id,type:'progress',message:'same character',stage:{key:'options',step:1,steps:3,done:2,total:8}}});
+  assert.equal(f.controller.render().state.stage.doneAt,doneAt,'progress within an item keeps its finish time');
+  w.onmessage({data:{id:w.message.id,type:'progress',message:'next',stage:{key:'options',step:1,steps:3,done:3,total:8}}});
+  assert.equal(f.controller.render().state.stage.startedAt,startedAt,'the step keeps its start time while it lasts');
+  assert.ok(f.controller.render().state.stage.doneAt>=doneAt);
+  assert.equal(calls,1);
   visible=false;f.checkpoint(w);
   assert.equal(calls,1);assert.equal(f.controller.render().result.results.length,1);
 });
@@ -58,7 +70,10 @@ test('changing the active catalog clears party estimates even when the same save
 test('party search has no watchdog and Stop keeps a completed party while ignoring a late result',()=>{
   const f=fixture(),worker=f.start();
   assert.equal(worker.message.options.timeMs,undefined);assert.equal(worker.message.options.partyTimeMs,undefined);
-  assert.equal(f.timers.size,0);f.checkpoint(worker);
+  // The only timer is the progress clock: it never stops or limits the search.
+  assert.ok([...f.timers.values()].every(timer=>timer.ms===1000));
+  for(const [id,timer] of [...f.timers]){f.timers.delete(id);timer.fn();}
+  assert.equal(worker.terminated,undefined);f.checkpoint(worker);
   assert.equal(f.controller.render().busy,true);assert.equal(worker.terminated,undefined);
   f.click('data-cancel-party');
   const view=f.controller.render();assert.equal(view.busy,false);assert.equal(view.result.results[0].score,10);

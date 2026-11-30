@@ -120,3 +120,8 @@
   .assumption-summary { margin-inline-start: 6px; }
   .assumption-groups .chip-check span { padding-block: 7px; }
 }
+
+/* Notice after plans were carried in from the previous save. */
+.carried-plans { border: 1px solid var(--gold); border-radius: 8px; background: var(--gold-soft); padding: 8px 10px; display: grid; gap: 6px; }
+.carried-plans p { margin: 0; font-size: 13px; }
+.carried-plans .toolbar { margin: 0; gap: 8px; }

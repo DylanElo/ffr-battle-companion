@@ -56,7 +56,11 @@ test('party event settings are clamped and passed to the worker as explicit scen
   handlers.change({target:{id:'optimizer-incoming-damage',type:'number',value:'-5'}});
   handlers.click({target:{closest:()=>button}});
   assert.equal(posted.options.incomingDamage,0);
- }finally{globalThis.document=previousDocument;globalThis.Worker=previousWorker;}
+ }finally{
+  // Stop the search this test started, so its progress clock does not outlive the test.
+  handlers.click({target:{closest:()=>({hasAttribute:name=>name==='data-cancel-party'})}});
+  globalThis.document=previousDocument;globalThis.Worker=previousWorker;
+ }
 });
 
 
