@@ -13,7 +13,7 @@ export function characterBattleSetup({character, choices, opening, selected, bus
     <p class="dim small">Assume the selected effects stay active for every attack. Automatic effects follow their own durations. Full enemy immunity still applies.</p>
     ${groups.map(([side,label]) => `<fieldset><legend>${h(label)}</legend><div class="chips">${choices.filter(effect => effect.side === side).map(effect =>
       `<label class="chip-check"><input type="checkbox" data-assume-effect="${h(effect.status)}" data-key="assume-${h(effect.status)}" ${checked.has(effect.status) ? 'checked' : ''} ${busy ? 'disabled' : ''}><span>${h(effect.name)}</span></label>`).join('')}</div></fieldset>`).join('')}
-    ${selectedNames.length ? `<button type="button" class="ghost" data-plan-effects="${h(character.id)}" ${busy ? 'disabled' : ''}>Find a party for ${h(character.name)}</button>` : ''}
+    <button type="button" class="ghost" data-plan-effects="${h(character.id)}" ${busy ? 'disabled' : ''}>Find a party for ${h(character.name)}</button>
   </details>`;
 }
 

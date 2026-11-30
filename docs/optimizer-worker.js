@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=31', 'passives.js?v=32', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=4', 'battle.js?v=57', 'search.js?v=43', 'exhaustive-search.js?v=2', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=31', 'passives.js?v=33', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=4', 'battle.js?v=58', 'search.js?v=44', 'exhaustive-search.js?v=2', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress){
@@ -7,7 +7,7 @@ function currentOf(model,snapshot,id,onSearchProgress){
   const evaluation=model.evaluate({characterId:id,visionId:Number(saved.equipment.visionId),equipment:saved.equipment,current:true,onSearchProgress});
   return evaluation.valid?evaluation:null;
 }
-function describeParties(result,model,explain=false,onExplainProgress){
+function describeParties(result,model,explain=false,onExplainProgress,quickSearch=false){
   return {...result,results:(result.results || []).map(party=>({...party,members:party.members.map(member=>{
     const state={};
     for(const key of ['remainingHp','hpSpent','resourceSkips','stateLeafResults','resourceEvents','remainingGoodLuck','overclockCharges','overclockStates','overheat','demonForm','remainingMp','mpExhaustedRounds','extraActions','expectedExtraActions','phaseEvents','finishUses','expectedFinishUses','remainingGuards']){
@@ -17,11 +17,125 @@ function describeParties(result,model,explain=false,onExplainProgress){
     for(const key of ['gambleSamples','combatSamples','sampleKind','initiativeSamples'])if(Object.hasOwn(party.evaluation || {},key))state[key]=party.evaluation[key];
     if(state.stateLeafResults?.length)state.leafResults=state.stateLeafResults;
     state.limitUses=party.evaluation?.limitUses?.[member.characterId] || [];
-    return {...member,abilityReasons:explain?model.explainAbilities(member,{onSearchProgress:part=>onExplainProgress?.(member,part)}):[],
+    return {...member,abilityReasons:explain?model.explainAbilities(member,{quickSearch,onSearchProgress:part=>onExplainProgress?.(member,part)}):[],
       explanationEvaluation:{...member.evaluation,...state},
       evaluation:{...member.evaluation,...party.evaluation?.actionOverrides?.[member.characterId],...state}};
   })}))};
 }
+// A kept recipient needs legal providers across the roster before an expensive damage-gear search.
+// Build a small stock-safe portfolio using actual unlocked commands, opening passives and initiative.
+function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssignments) {
+  const hosts=new Map(catalog.characters.map(host=>[host.id,host]));
+  const paid=new Map([...catalog.skills,...catalog.passives,...catalog.masterSkills].map(source=>[source.id,source]));
+  const roster=snapshot.characters.filter(c=>Companion.joined(c) && hosts.has(c.id) && !options.fixedBuilds[c.id]);
+  const gearGoal=Companion.priorityGoal(catalog,['Agility','HitPoint','PhysicalDefense','MagicalDefense','MagicPoint','PhysicalAttack','MagicalAttack']);
+  const gearCache=new Map();
+  function gearFor(id,stock) {
+    const key=JSON.stringify([...stock]);
+    if(!gearCache.has(key)){
+      const shared=new Map(stock),sets=new Map();
+      for(const host of roster){
+        const native=hosts.get(host.id);
+        const openers=new Map(catalog.equipment.map(item=>[item.id,model.requestedPassives(host.id,item.passiveIds || []).filter(s=>!s.blockedReason)]));
+        function chooseGear(available) {
+          const gear={weaponId:-1,armorId:-1,accessoryIds:[]},covered=new Set();
+          function take(slot) {
+            const eligible=catalog.equipment.filter(item=>(available.get(item.id) || 0)>0 && Companion.eligible(item,native,slot));
+            const newOpeners=item=>openers.get(item.id).filter(source=>!covered.has(source.status)).length;
+            eligible.sort((a,b)=>newOpeners(b)-newOpeners(a) || Companion.score(b,gearGoal)-Companion.score(a,gearGoal) || a.id-b.id);
+            const item=eligible[0];if(!item)return -1;
+            available.set(item.id,available.get(item.id)-1);
+            for(const source of openers.get(item.id))covered.add(source.status);
+            return item.id;
+          }
+          gear.weaponId=take('weapon');gear.armorId=take('armor');
+          gear.accessoryIds=(host.equipment?.accessoryIds || []).map(()=>take('accessory'));
+          return gear;
+        }
+        // One allocation fits all candidates at once. Each host also tries its preferred contested gear.
+        const allocated=chooseGear(shared),preferred=chooseGear(new Map(stock));
+        const variants=[allocated];
+        if(JSON.stringify(preferred)!==JSON.stringify(allocated))variants.push(preferred);
+        sets.set(host.id,variants);
+      }
+      gearCache.set(key,sets);
+    }
+    return gearCache.get(key).get(id) || [];
+  }
+  return (characterId,stock,heldVisions,allowEvaluation=()=>true)=>{
+    const optionsByVision=[];
+    const saved=snapshot.characters.find(c=>c.id===characterId);
+    for(const visionId of new Set([-1,...snapshot.resonances.map(v=>v.id)])){
+      if(heldVisions.has(visionId) || visionId>0 && !catalog.visions.some(v=>v.id===visionId))continue;
+      const prep=model.prep(characterId,visionId);
+      const commands=prep.requestedProviders.filter(s=>!s.blockedReason);
+      const free=commands.filter(s=>prep.free.has(s.skillId));
+      const packages=providerAssignments({characterId,visionId,evaluation:{effectProviders:free}});
+      const sourceIds=[...(packages[0] || [])];
+      const opening=model.requestedPassives(characterId,prep.borrowed).filter(s=>!s.blockedReason);
+      const opens=new Set(opening.map(s=>s.status));
+      for(const id of prep.learn.learnedPassiveIds){
+        const adds=model.requestedPassives(characterId,[id]).filter(s=>!s.blockedReason && !opens.has(s.status));
+        if(adds.length){sourceIds.push(id);for(const s of adds)opens.add(s.status);}
+      }
+      if(model.openingInitiative(prep.borrowed)<=0){
+        const initiative=prep.learn.learnedPassiveIds.filter(id=>model.openingInitiative([id])>0)
+          .sort((a,b)=>paid.get(a).equipCost-paid.get(b).equipCost)[0];
+        if(initiative)sourceIds.push(initiative);
+      }
+      for(const [goal,minimum,skills] of [['healing',options.minHealers,prep.healSkills],['protection',options.minProtectors,prep.protectSkills]]){
+        if(!(minimum || options.goals?.includes(goal)) || skills.some(s=>prep.free.has(s.id)))continue;
+        const ids=new Set(skills.map(s=>s.id));
+        const source=[...prep.learn.learnedActiveIds,...prep.learn.masterSkillIds].filter(id=>ids.has(id) || paid.get(id)?.grants?.activeIds.some(s=>ids.has(s)))
+          .sort((a,b)=>(paid.get(a)?.equipCost || 0)-(paid.get(b)?.equipCost || 0))[0];
+        if(source)sourceIds.push(source);
+      }
+      const packets=new Map();
+      for(const source of commands){
+        if(!packets.has(source.skillId))packets.set(source.skillId,[]);
+        packets.get(source.skillId).push(source.status);
+      }
+      // Preserve distinct one-cast combinations. Two separate breaks consume two normal actions.
+      const profiles=[...new Set([...packets.values()].map(group=>group.sort().join('+')))].sort();
+      const coverage=new Set([...opens,...commands.map(s=>s.status)]);
+      const attack=Math.max(0,...prep.active.filter(s=>prep.free.has(s.id)).map(s=>Number(s.mag) || 0));
+      const signature=[...opens].sort().join(',')+'|'+profiles.join(',');
+      optionsByVision.push({visionId,sourceIds:[...new Set(sourceIds)],signature,openings:opens.size,coverage:coverage.size,
+        multi:Math.max(0,...[...packets.values()].map(group=>group.length)),attack,saved:visionId===saved.equipment?.visionId});
+    }
+    optionsByVision.sort((a,b)=>b.coverage-a.coverage || b.openings-a.openings || b.multi-a.multi || b.attack-a.attack || a.visionId-b.visionId);
+    const seen=new Set(),unique=optionsByVision.filter(plan=>{
+      if(seen.has(plan.signature))return false;seen.add(plan.signature);return true;
+    });
+    const plans=[...new Set([...unique.slice(0,7),optionsByVision.find(p=>p.visionId===-1),optionsByVision.find(p=>p.saved),...optionsByVision.slice(0,3)].filter(Boolean))];
+    const result=[];
+    if(saved.equipment && !heldVisions.has(saved.equipment.visionId)){
+      const used=new Map(),items=Companion.equipmentIds(saved.equipment);
+      for(const id of items)used.set(id,(used.get(id) || 0)+1);
+      if([...used].every(([id,n])=>(stock.get(id) || 0)>=n)){
+        const args={characterId,visionId:saved.equipment.visionId,equipment:saved.equipment};
+        if(!allowEvaluation())return result;
+        const evaluation=evaluate({...args,equippedSkillIds:(saved.equippedSkillIds || []).filter(id=>id>0),quickSearch:true,jointAbilityBudget:4});
+        if(evaluation.valid)result.push({...args,evaluation});
+      }
+    }
+    for(const gear of gearFor(characterId,stock))for(const plan of plans){
+      const {visionId}=plan,equipment={...gear,visionId};
+      const base=CompanionStats.characterStats(catalog,snapshot,characterId,equipment,[]);
+      const skills=[];let room=base.skillBudget;
+      for(const id of plan.sourceIds){
+        const cost=paid.get(id)?.equipCost;
+        if(Number.isFinite(cost) && cost<=room && skills.length<base.maxSkillSlots){skills.push(id);room-=cost;}
+      }
+      const args={characterId,visionId,equipment};
+      if(!allowEvaluation())return result;
+      const evaluation=evaluate({...args,lockedSkillIds:skills,quickSearch:true,jointAbilityBudget:4});
+      if(evaluation?.valid)result.push({...args,evaluation});
+    }
+    return result;
+  };
+}
+
 function exhaustiveSingle(request,makeModel,start){
   const {id,catalog,snapshot,characterId,baseline,options}=request;
   const saved=savedSetup(snapshot,characterId);
@@ -458,6 +572,7 @@ self.onmessage = async event => {
       if(bundle.length>1)trials.unshift(bundle);
       return trials.slice(0,6);
     };
+    const focused=Object.keys(options.fixedBuilds || {}).length>0 && Object.values(options.effectRequests || {}).some(rows=>rows?.length);
     const preparedModels=new Map();
     const requestedLoadout=member=>{
       const {characterId,visionId,equipment}=member;
@@ -479,7 +594,7 @@ self.onmessage = async event => {
     };
     const scoreParty=(members,context={})=>{
       activity(null,{stage:'Scoring '+members.length+' party members'});
-      const result=model.evaluateParty(members,{...context,onSearchProgress:part=>activity(null,part)});
+      const result=model.evaluateParty(members,{...context,requestedOnly:focused && !context.finalist,onSearchProgress:part=>activity(null,part)});
       partyChecks++;return result;
     };
     announce(phase);
@@ -519,6 +634,7 @@ self.onmessage = async event => {
       evaluate:evaluateMember,
       requestedLoadout,
       providerAssignments,
+      ...(focused?{supportCandidates:providerCandidates(catalog,snapshot,model,options,evaluateMember,providerAssignments)}:{}),
       evaluateGear:(args,seed)=>evaluateMember({...args,equippedSkillIds:seed.equippedSkillIds,fixedRoute:seed}),
       refine:evaluateMember,evaluateParty:scoreParty,
       enemy,options
@@ -526,16 +642,20 @@ self.onmessage = async event => {
     const party=(snapshot.party || []).filter(n=>n>0);
     const known=party.every(id=>!catalog.characters || catalog.characters.some(c=>c.id===id));
     announce('Checking the saved party');
-    const members=known?party.map(n=>({characterId:n,evaluation:currentOf(model,snapshot,n,part=>activity({characterId:n},part))})):[];
+    // The reference score measures what the save actually wore and could cast before this handoff.
+    const hasKept=Object.keys(options.fixedBuilds || {}).length>0;
+    const savedModel=hasKept && known && party.length===options.partySize?
+      CompanionBattle.createModel(catalog,snapshot,enemy,{...options,fixedBuilds:{},includeSupportOptions:true,fillAbilitySlots:false}):model;
+    const members=known?party.map(n=>({characterId:n,evaluation:currentOf(savedModel,snapshot,n,part=>activity({characterId:n},part))})):[];
     const completeCurrent=members.length===(options?.partySize ?? 4) && members.every(m=>m.evaluation) && new Set(members.map(m=>m.characterId)).size===members.length;
-    result.current=completeCurrent?{...scoreParty(members),characterIds:members.map(m=>m.characterId)}:null;
+    result.current=completeCurrent?{...savedModel.evaluateParty(members,{onSearchProgress:part=>activity(null,part)}),characterIds:members.map(m=>m.characterId)}:null;
     result.elapsedMs=Math.round(performance.now()-start);
     result.approximate=true;
-    result.reasons=[...new Set([...(result.reasons || []),'Joint gear and ability assignments use bounded complete-build scoring and whole-party refinement.'])];
+    result.reasons=[...new Set([...(result.reasons || []),focused?'The selected builds were kept. Teammate gear and effect sources were shortlisted, then checked in party turn order.':'Joint gear and ability assignments use bounded complete-build scoring and whole-party refinement.'])];
     result.scenario=model.scenario;
     result.modelEvidence=model.evidence;
     announce('Checking the returned party abilities');
-    self.postMessage({id,type:'result',result:describeParties(result,model,true,activity)});
+    self.postMessage({id,type:'result',result:describeParties(result,model,true,activity,focused)});
   } catch(error) {
     self.postMessage({id,type:'error',message:error.message || String(error)});
   }

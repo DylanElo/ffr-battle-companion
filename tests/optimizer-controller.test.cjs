@@ -4,7 +4,7 @@ const source=fs.readFileSync(require.resolve('../docs/optimizer-controller.js'),
 function fixture(overrides={}){
   const handlers={},workers=[],timers=new Map(),snapshot={source:{sha256:'save1'}};
   let catalog={enemies:[]};
-  const context=vm.createContext({URL,renderOptimizer:args=>args,document:{getElementById:()=>null,addEventListener:(name,fn)=>handlers[name]=fn},
+  const context=vm.createContext({URL,structuredClone,renderOptimizer:args=>args,document:{getElementById:()=>null,addEventListener:(name,fn)=>handlers[name]=fn},
     setTimeout:(fn,ms)=>{const id=timers.size+1;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id),
     Worker:class{constructor(){workers.push(this);}postMessage(data){this.message=data;}terminate(){this.terminated=true;}}});
   vm.runInContext(source,context);
@@ -87,4 +87,43 @@ test('building around a character sends only locked recipients’ effect request
   for(const id of [1005,1006,1007])assert.equal(f.controller.includeCharacter(id),true);
   assert.equal(f.controller.includeCharacter(1008),false);
   assert.equal(f.controller.includeCharacter(1004),true);
+});
+
+test('character handoff keeps exact builds while ordinary party locks leave gear open',()=> {
+  const f=fixture(), build={visionId:9,weaponId:10,armorId:20,accessoryIds:[30,-1],equippedSkillIds:[77,-1,88],actionId:7};
+  const scenario={debuffOutcome:'landed',incomingMode:'fixed',incomingDamage:320,incomingType:'Magic'};
+  assert.equal(f.controller.includeCharacter(1003,build,scenario),true);
+  build.accessoryIds[0]=999;
+  assert.equal(f.controller.includeCharacter(1005),true);
+  let worker=f.start();
+  for(const [key,value] of Object.entries(scenario))assert.equal(worker.message.options[key],value);
+  assert.deepEqual([...worker.message.options.goals],['damage','durability']);
+  assert.deepEqual(JSON.parse(JSON.stringify(worker.message.options.fixedBuilds)),{1003:{...build,accessoryIds:[30,-1]}});
+  const second={...build,visionId:15};
+  f.controller.includeCharacter(1005,second);
+  assert.equal(worker.terminated,true);
+  f.controller.includeCharacter(1003,{...build,weaponId:11});
+  worker=f.start();
+  assert.equal(worker.message.options.fixedBuilds[1003].weaponId,11);
+  assert.equal(worker.message.options.fixedBuilds[1005].visionId,15);
+  f.handlers.change({target:{dataset:{optimizerLock:'1003'},type:'checkbox',checked:false}});
+  f.handlers.change({target:{dataset:{optimizerLock:'1003'},type:'checkbox',checked:true}});
+  assert.deepEqual(Object.keys(f.start().message.options.fixedBuilds),['1005']);
+  f.click('data-cancel-party');
+  f.handlers.click({target:{closest:()=>({hasAttribute:k=>k==='data-release-party-build',dataset:{releasePartyBuild:'1005'}})}});
+  worker=f.start();
+  assert.deepEqual([...worker.message.options.fixedCharacterIds],[1005,1003]);
+  assert.deepEqual(Object.keys(worker.message.options.fixedBuilds),[]);
+});
+test('changing the save or catalog clears kept builds',()=> {
+  const f=fixture(),build={visionId:2,weaponId:3,armorId:-1,accessoryIds:[],equippedSkillIds:[]};
+  f.controller.includeCharacter(1004,build);
+  f.replaceCatalog();
+  let worker=f.start();
+  assert.deepEqual(Object.keys(worker.message.options.fixedBuilds),[]);
+  f.controller.includeCharacter(1004,build);
+  f.snapshot.source.sha256='other-save';
+  worker=f.start();
+  assert.deepEqual(Object.keys(worker.message.options.fixedBuilds),[]);
+  assert.deepEqual([...worker.message.options.fixedCharacterIds],[]);
 });

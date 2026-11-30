@@ -1,9 +1,10 @@
-import {renderOptimizer} from './optimizer-ui.js?v=49';
+import {renderOptimizer} from './optimizer-ui.js?v=50';
 
 export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
   const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',fixedCharacterIds:[],progress:'',partyIndex:0};
   let result=null,busy=false,error='',worker=null,run=0,sourceHash='',checkpoint=null;
-  let sourceCatalog;
+  let sourceCatalog,sourceSnapshot;
+  state.fixedBuilds={};
   state.debuffOutcome='guaranteed';
   const refresh=()=>{if(isVisible())rerender();};
   function cancel(){run++;worker?.terminate();worker=null;busy=false;checkpoint=null;}
@@ -15,17 +16,27 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   }
   function syncSource(){
     const snapshot=getSnapshot(),hash=snapshot.source?.sha256 || '',catalog=getCatalog();
-    if(hash!==sourceHash || catalog!==sourceCatalog){
+    if(snapshot!==sourceSnapshot || hash!==sourceHash || catalog!==sourceCatalog){
       if(hash!==sourceHash)state.fixedCharacterIds=[];
-      cancel();sourceHash=hash;sourceCatalog=catalog;result=null;error='';
+      state.fixedBuilds={};
+      cancel();sourceHash=hash;sourceCatalog=catalog;sourceSnapshot=snapshot;result=null;error='';
     }
   }
   function invalidate(){cancel();result=null;error='';}
-  function includeCharacter(id){
+  function includeCharacter(id,build,scenario){
     syncSource();
-    if(state.fixedCharacterIds.includes(id))return true;
-    if(state.fixedCharacterIds.length>=4)return false;
-    invalidate();state.fixedCharacterIds=[...state.fixedCharacterIds,id];return true;
+    const included=state.fixedCharacterIds.includes(id);
+    if(!included && state.fixedCharacterIds.length>=4)return false;
+    if(included && !build)return true;
+    invalidate();
+    if(!included)state.fixedCharacterIds=[...state.fixedCharacterIds,id];
+    if(build)state.fixedBuilds={...state.fixedBuilds,[id]:structuredClone(build)};
+    if(scenario)for(const key of ['debuffOutcome','incomingMode','incomingDamage','incomingType'])state[key]=scenario[key];
+    return true;
+  }
+  function getFixedBuild(id){
+    syncSource();
+    return state.fixedBuilds[id]?structuredClone(state.fixedBuilds[id]):null;
   }
   function render(view={}){
     syncSource();
@@ -49,7 +60,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       if(checkpoint){keepCompleted(message);return;}
       error=message;cancel();refresh();
     };
-    try{worker=new Worker(new URL('./optimizer-worker.js?v=74',import.meta.url));}
+    try{worker=new Worker(new URL('./optimizer-worker.js?v=75',import.meta.url));}
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
       if(event.data.id!==run || getSnapshot().source?.sha256!==hash)return;
@@ -74,6 +85,9 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     if(button.hasAttribute('data-solve-party'))start();
     else if(button.hasAttribute('data-party-tab')){state.partyIndex=Number(button.dataset.partyTab);rerender();}
     else if(button.hasAttribute('data-cancel-party')){keepCompleted('Search stopped early.');}
+    else if(button.hasAttribute('data-release-party-build')){
+      invalidate();delete state.fixedBuilds[button.dataset.releasePartyBuild];rerender();
+    }
     else if(button.hasAttribute('data-apply-party-index')){
       const party=result?.results?.[Number(button.dataset.applyPartyIndex)];
       if(party){try{stageParty(party.members);error='';}catch(e){error=e.message;}rerender();}
@@ -117,8 +131,9 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       cancel();
       const id=Number(input.dataset.optimizerLock);
       state.fixedCharacterIds=input.checked?[...new Set([...state.fixedCharacterIds,id])]:state.fixedCharacterIds.filter(n=>n!==id);
+      if(!input.checked)delete state.fixedBuilds[id];
       result=null;rerender();
     }
   });
-  return {render,cancel,invalidate,includeCharacter,setEnemy,setAgainst,against:()=>state.against};
+  return {render,cancel,invalidate,includeCharacter,getFixedBuild,setEnemy,setAgainst,against:()=>state.against};
 }

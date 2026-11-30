@@ -1332,7 +1332,19 @@
         targets:changes,guards:action.guards || [],mpAfter:caster.mp});
       return true;
     }
-    // maxSamples lets a search rank candidates on the first few of the same reproducible paths, then score finalists in full.
+    function openingInitiative(passiveIds){
+      let offset=0;
+      for(const id of passiveIds || [])for(const bundle of indexes.passives.get(id)?.effectBundles || []){
+        const effect=indexes.effects.get(Number(bundle.effectId));
+        if(clean(bundle.passiveSkillAddTiming)!=='BeginBattle' || clean(bundle.TargetType)!=='Self' ||
+          !['None',''].includes(clean(bundle.conditionData?.Condition)) || !effect || clean(effect.type)!=='WaitTimeOffset' ||
+          Number(effect.params?.[1])!==0 || Number(effect.duration)!==1 || clean(effect.proceedTiming)!=='BeginTurn' ||
+          !['None',''].includes(clean(effect.condition?.Condition)) || number(effect.prob,100)!==100)continue;
+        offset+=number(effect.params[0]);
+      }
+      return offset;
+    }
+    // Score shortlisted parties on the same reproducible paths used during candidate ranking.
     function simulateFight(members,maxSamples=Infinity,checkSearchDeadline=()=>{},report=null){
       const rounds=scenario.rounds,allStaggered=scenario.enemyCount===1;
       const gain=number(allStaggered?catalog.battleRules.allBreakLBIncrease:catalog.battleRules.breakLBIncrease,allStaggered?50:25);
@@ -1352,18 +1364,6 @@
         seed=Math.imul(seed^(seed>>>16),0x7feb352d);seed=Math.imul(seed^(seed>>>15),0x846ca68b);
         return (seed^(seed>>>16))>>>17;
       };
-      const firstStrike=m=>{
-        let offset=0;
-        for(const id of m.passiveIds || [])for(const bundle of indexes.passives.get(id)?.effectBundles || []){
-          const effect=indexes.effects.get(Number(bundle.effectId));
-          if(clean(bundle.passiveSkillAddTiming)!=='BeginBattle' || clean(bundle.TargetType)!=='Self' ||
-            !['None',''].includes(clean(bundle.conditionData?.Condition)) || !effect || clean(effect.type)!=='WaitTimeOffset' ||
-            Number(effect.params?.[1])!==0 || Number(effect.duration)!==1 || clean(effect.proceedTiming)!=='BeginTurn' ||
-            !['None',''].includes(clean(effect.condition?.Condition)) || number(effect.prob,100)!==100)continue;
-          offset+=number(effect.params[0]);
-        }
-        return offset;
-      };
       const luckTraits=m=>{
         let initialLuck=0,actionBeginLuck=0;
         const seen=new Set();
@@ -1377,8 +1377,8 @@
         }
         return {initialLuck:Math.min(10,initialLuck),actionBeginLuck};
       };
-      const enemyFirstStrike=bossThreat?firstStrike(enemy):0;
-      const initial=members.map((m,index)=>({m,index,tieOrder:partyOrder.get(Number(m.id)) ?? partyOrder.size+index,firstStrike:firstStrike(m),mpRecovery:mpRecoveryEntries(m.passiveIdOccurrences || m.passiveIds),...luckTraits(m)}));
+      const enemyFirstStrike=bossThreat?openingInitiative(enemy.passiveIds):0;
+      const initial=members.map((m,index)=>({m,index,tieOrder:partyOrder.get(Number(m.id)) ?? partyOrder.size+index,firstStrike:openingInitiative(m.passiveIds),mpRecovery:mpRecoveryEntries(m.passiveIdOccurrences || m.passiveIds),...luckTraits(m)}));
       const value=(o,staggered)=>{
         const hit=staggered?number(o.brokenDamage,o.damage):o.damage;
         return goals.has('damage') || goals.has('stagger')?(goals.has('damage')?hit/enemyHp:0)+(goals.has('stagger') && !staggered?o.breakDamage/enemyBreak:0):hit;
@@ -2954,7 +2954,7 @@
       return best;
     }
     let unassumedPartyModel;
-    function evaluateParty(members,{samples=Infinity,compareSupportPolicies=true,onSearchProgress}={}){
+    function evaluateParty(members,{samples=Infinity,compareSupportPolicies=true,requestedOnly=false,onSearchProgress}={}){
       if(selectedEffects.length){
         unassumedPartyModel ??=createModel(catalog,snapshot,enemy,{...options,assumedEffects:[],mode:'party'});
         const actual=members.map(member=>({...member,evaluation:unassumedPartyModel.evaluate({
@@ -2962,7 +2962,7 @@
           fixedActionId:member.fixedActionId})}));
         if(actual.some(member=>!member.evaluation.valid))return {valid:false,score:-Infinity,effectCoverage:[],effectCoverageFraction:null,
           reason:'A character preview could not be replayed without assumed effects.'};
-        return unassumedPartyModel.evaluateParty(actual,{samples,compareSupportPolicies,onSearchProgress});
+        return unassumedPartyModel.evaluateParty(actual,{samples,compareSupportPolicies,requestedOnly,onSearchProgress});
       }
       const report=progressReporter(onSearchProgress);
       // A supplied numeric member preview can have no replay of its own. A copied owner's commands
@@ -2978,15 +2978,21 @@
       const memberIds=members.map(m=>m.characterId);
       const requests=[...requestedByMember].flatMap(([characterId,statuses])=>statuses.map(status=>({characterId,status,providers:[]})));
       const requestedPolicies=new Map(),openingEffects=new Map();
+      const keptCommand=id=>options.fixedBuilds?.[id]?.actionRoute || options.fixedBuilds?.[id]?.actionId;
       for(const caster of members){
-        const e=caster.evaluation;
+        const e=caster.evaluation,kept=keptCommand(caster.characterId);
+        const phases=kept?[e.turn,...(e.turn?.rotationTurns || []),e.turn?.openingTurn,e.turn?.bonusTurn].filter(Boolean):[];
+        const keptSkills=kept?new Set([e.skillId,...(e.skillIds || []),...phases.flatMap(phase=>
+          [...(phase.leaves || []),...(phase.steps || [])].map(step=>step.skillId).concat(phase.reactionSkills || []))]):null;
         for(const source of e.effectProviders || []){
           const affected=requests.filter(r=>r.status===source.status && (source.rootTarget!=='Self' || caster.characterId===r.characterId) &&
             memberIds.includes(r.characterId));
           if(!affected.length)continue;
           const provider={...source,characterId:caster.characterId};
+          if(kept && source.skillId && !keptSkills.has(source.skillId))
+            provider.blockedReason ||= 'Casting this skill would replace the selected command.';
           for(const request of affected)request.providers.push(provider);
-          if(source.blockedReason)continue;
+          if(provider.blockedReason)continue;
           if(source.passiveId){
             for(const recipient of source.side==='enemy'?memberIds:[caster.characterId]){
               if(!openingEffects.has(recipient))openingEffects.set(recipient,[]);
@@ -2994,6 +3000,9 @@
             }
             continue;
           }
+          // Actions in the kept rotation deliver their real packets when they resolve.
+          // A standby support command still needs a recipient for its chosen skill.
+          if(kept && !(e.turn?.roleStandby && source.skillId===e.skillId))continue;
           const targets=affected.map(request=>request.characterId);
           const group=source.side==='enemy' || ['All','Group'].includes(source.rootTarget);
           const nativeAction=e.supportActions?.find(action=>action.skillId===source.skillId && action.effectId===source.effectId);
@@ -3016,6 +3025,7 @@
       }
       let damage=baseline,breakDamage=baselineBreak,supportDescription='',supportUsed=null,actionOverrides={};
       const proposals=new Map();
+      const availableCasters=members.filter(member=>!keptCommand(member.characterId));
       const offer=(caster,slot,proposal)=>{
         const key=caster.characterId+':'+slot;
         if(!proposals.has(key))proposals.set(key,[]);
@@ -3023,7 +3033,8 @@
       };
       // Comparing a paid buff with its no-cast baseline uses the same live HP, MP and command
       // model on both sides, including for actors whose ordinary turn otherwise has a static fast path.
-      const canCompareTimedSupport=compareSupportPolicies && members.some(m=>(m.evaluation.supportActions || []).some(action=>
+      const compareOptional=compareSupportPolicies && !requestedOnly;
+      const canCompareTimedSupport=compareOptional && availableCasters.some(m=>(m.evaluation.supportActions || []).some(action=>
         action.effectId>0 && action.duration>0 && usefulOffensiveSupport(action)));
       const simulate=(overrides,orderRequested=true)=>{
         return simulateFight(members.map(m=>{
@@ -3062,7 +3073,7 @@
         return true;
       };
       // Call replaces the normal command; the selected ally's paid additional turn is queued by the native phase model.
-      for(const caster of (compareSupportPolicies?members:[]))for(const action of caster.evaluation.supportActions || []){
+      for(const caster of (compareOptional?availableCasters:[]))for(const action of caster.evaluation.supportActions || []){
         if(action.kind!=='bonusPhase' || action.skillId!==401140)continue;
         const source=caster.evaluation,original=source.actionPlan || source.fallbackActionPlan;
         if(!original?.turn)continue;
@@ -3084,8 +3095,8 @@
         }
       }
       // A support action replaces its caster's attack. No free pre-buff or off-turn setup.
-      for(const caster of members){
-        if(!compareSupportPolicies || !goals.has('damage') && !goals.has('support'))break;
+      for(const caster of availableCasters){
+        if(!compareOptional || !goals.has('damage') && !goals.has('support'))break;
         for(const action of caster.evaluation.supportActions || []){
           if(!['damagePercent','statPercent'].includes(action.kind) || clean(action.rootTarget)==='Self' || clean(action.bundleTarget)==='Self')continue;
           if(isAttack(indexes.skills.get(action.skillId)))continue;
@@ -3156,8 +3167,8 @@
           }
         }
       }
-      if(compareSupportPolicies && hasIncoming && members.length>1){
-        for(const caster of members){
+      if(compareOptional && hasIncoming && members.length>1){
+        for(const caster of availableCasters){
           const source=caster.evaluation,original=source.actionPlan || source.fallbackActionPlan;
           if(!original?.turn)continue;
           const policies={};
@@ -3263,7 +3274,10 @@
         const state=coveredActions===totalActions?'covered':coveredActions>0?'partial':lateActions?'late':usable.length?'unmet':'unavailable';
         const reason=!memberIds.includes(characterId)?'The requested character is outside this party.':
           state==='covered'?'Active before every sampled normal action.':state==='partial'?'Active before some sampled normal actions.':
-          state==='late'?'Applied after the recipient took its normal action.':!providers.length?'No equipped source on this party can supply this effect to the recipient.':
+          state==='late'?'Applied after the recipient took its normal action.':
+          !providers.length && effectOptions.get(status)?.selfOnly && options.fixedBuilds?.[characterId]?
+            'This effect only affects its user. The kept build has no command or opening effect that supplies it.':
+          !providers.length?'No equipped source on this party can supply this effect to the recipient.':
           !usable.length?providers[0].blockedReason:!compareSupportPolicies?'The starting formation was checked before searching support commands.':
           'The source could not deliver this effect before the recipient acted with the available actions and resources.';
         const roundCoverage=window?window.rounds.map(count=>count/samples):Array(totalActions).fill(0);
@@ -3295,7 +3309,7 @@
       }
       return reasons;
     }
-    return {evaluate,evaluateParty,explainAbilities,scenario,evidence,globalWarnings,prep,requestError};
+    return {evaluate,evaluateParty,explainAbilities,scenario,evidence,globalWarnings,prep,requestedPassives,openingInitiative,requestError};
   }
   // "Any fight": a neutral boss at the party's average level, with the median stats of the bosses nearest that level
   // and no elemental weaknesses, resistances, passives or status resistances, so no element or matchup is favoured.

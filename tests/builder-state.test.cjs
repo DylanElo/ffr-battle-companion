@@ -21,7 +21,7 @@ function fixture() {
     render() {}, storePlans() {}, setDraft() {}, closePicker() {}, toast() {}, name: () => 'Fixture', takenVisions: () => [],
     validateAbilities: () => '', canEquip: () => '', learnedFor: () => ({maxSkillSlots: 8}), index: {},
     goalFor: () => ({goals: ['damage'], enemyId: 'general', incomingDamage: 0, incomingType: 'Physic'}),
-    setGoal() {}, optimizerController: {setAgainst() {}},
+    setGoal() {}, optimizerController: {setAgainst() {},getFixedBuild(){return null;}},
     Worker: class { constructor() { workers.push(this); } postMessage(message) { this.message = message; } terminate() { this.terminated = true; } },
   });
   const deep = source.slice(source.indexOf('let deepWorker = null'), source.indexOf('function gearPriorities()'))
@@ -469,4 +469,51 @@ for(const kind of ['message','runtime'])test(`a ${kind} error retains the last c
   assert.equal(context.ui.deep.status,'limited');assert.equal(context.draft.weaponId,90);
   assert.equal(JSON.stringify(context.ui.deep.before),before);assert.equal(worker.terminated,true);
   assert.match(context.ui.deep.results[0].evaluation.warnings.at(-1),/best completed legal build/);
+});
+
+test('handing a picked character build to the party carries the current ordered kit and its matching command route',()=>{
+  const {context,start,click}=fixture(), handed=[];
+  context.ui.charId=1003;
+  context.go=fn=>fn();context.scrollTo=()=>{};
+  context.optimizerController.includeCharacter=(id,build)=>{handed.push({id,build});return true;};
+  const kit={visionId:120,weaponId:11,armorId:21,accessoryIds:[31,32],equippedSkillIds:[9,8]};
+  context.applyBuildResult=()=>({draft:{...kit,locks:context.draft.locks},dropped:[]});
+  const worker=start();
+  const turn={recipeLabel:'Dualcast',recipe:{kind:'leaf',skillId:7}};
+  worker.onmessage({data:{id:worker.message.id,type:'result',result:{results:[{visionId:120,equipment:kit,evaluation:{skillId:7,equippedSkillIds:[9,8],turn}}]}}});
+  click({dataset:{planEffects:'1003'}});
+  assert.equal(handed[0].id,1003);
+  assert.deepEqual(JSON.parse(JSON.stringify(handed[0].build)),{...kit,actionId:7,actionRoute:{skillId:7,equippedSkillIds:[9,8],turn}});
+  context.draft.equippedSkillIds=[8,-1,9];context.goalFor=()=>({actionId:18,enemyId:'general'});
+  click({dataset:{planEffects:'1003'}});
+  assert.equal(handed[1].build.actionRoute,undefined);
+  assert.equal(handed[1].build.actionId,18);
+  assert.deepEqual([...handed[1].build.equippedSkillIds],[8,-1,9]);
+  assert.deepEqual(context.plans,{});
+});
+
+
+test('editing a kept setup from Team Builder restores its gear even when the same character has another unsent draft',()=>{
+  const {context,change,click}=fixture(),id=1004;
+  context.ui.charId=id;context.view='party';
+  context.recruited=()=>[{id}];
+  context.document.querySelector=()=>null;
+  context.retainedLocks=(previous,next)=>core.emptyLocks(next.accessoryIds.length);
+  context.go=fn=>fn();context.scrollTo=()=>{};
+  const kit={visionId:321,weaponId:654,armorId:-1,accessoryIds:[-1],equippedSkillIds:[19,-1,9]};
+  const route={skillId:19,equippedSkillIds:[19,-1,9],turn:{recipeLabel:'Selected sequence'}};
+  context.optimizerController.getFixedBuild=()=>structuredClone({...kit,actionId:19,actionRoute:route});
+  let handoff;
+  context.optimizerController.includeCharacter=(_,build)=>{handoff=build;return true;};
+  change({id:'edit-character-effects',value:id,dataset:{}});
+  assert.equal(context.draft.weaponId,654);
+  assert.deepEqual([...context.draft.equippedSkillIds],kit.equippedSkillIds);
+  click({dataset:{planEffects:String(id)}});
+  assert.deepEqual(JSON.parse(JSON.stringify(handoff.actionRoute)),route);
+});
+test('an absent character draft cannot hand off a build',()=>{
+  const {context,click}=fixture();
+  context.draft=null; context.optimizerController.includeCharacter=()=>assert.fail('no selected build');
+  click({dataset:{planEffects:'1'}});
+  assert.equal(context.view,'characters');
 });

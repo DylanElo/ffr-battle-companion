@@ -1,7 +1,7 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=7';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=2';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=78';
+import {createOptimizerController} from './optimizer-controller.js?v=79';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation} from './build-details.js?v=15';
 import {shareCard, partyImage} from './share-image.js?v=8';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=10';
@@ -12,7 +12,7 @@ import {renderResultExplanations} from './result-explanations.js?v=8';
 import {renderUnlockRecommendations} from './unlock-ui.js?v=8';
 import {buildMetric,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=3';
 import {incomingControls, attackMatch} from './encounter-ui.js?v=3';
-import {characterBattleSetup,characterEffectResult} from './battle-setup-ui.js?v=1';
+import {characterBattleSetup,characterEffectResult} from './battle-setup-ui.js?v=2';
 import {defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=2';
 
 const C = globalThis.Companion;
@@ -405,6 +405,22 @@ function draftCommandRoute(member,build) {
     !sameIds(gear.accessoryIds,build.accessoryIds) || !sameIds(evaluation.equippedSkillIds,build.equippedSkillIds))return null;
   return {skillId:evaluation.skillId,equippedSkillIds:evaluation.equippedSkillIds,turn:evaluation.turn,actionSearch:evaluation.actionSearch};
 }
+function selectedPartyBuild(id,goal) {
+  const {visionId,weaponId,armorId,accessoryIds,equippedSkillIds} = draft;
+  const build = {visionId,weaponId,armorId,accessoryIds:[...accessoryIds],equippedSkillIds:[...equippedSkillIds]};
+  const source = warmCandidate;
+  let route = source?.catalog===catalog && source.snapshot===snapshot && source.charId===id
+    ? draftCommandRoute(source.member,build) : null;
+  if (!route) {
+    const kept = optimizerController.getFixedBuild(id);
+    if (kept?.actionRoute) route = draftCommandRoute({visionId:kept.visionId,equipment:kept,evaluation:kept.actionRoute},build);
+  }
+  if (route && (!goal.actionId || goal.actionId===route.skillId)) {
+    build.actionId=route.skillId;
+    build.actionRoute={skillId:route.skillId,equippedSkillIds:route.equippedSkillIds,turn:route.turn};
+  } else if (goal.actionId>0) build.actionId=goal.actionId;
+  return build;
+}
 let unlockWorker = null, unlockRun = 0;
 function cancelUnlockSearch() { unlockRun++; unlockWorker?.terminate(); unlockWorker = null; ui.unlocks = null; }
 function cancelDeep() {
@@ -425,7 +441,7 @@ function findUnlocks() {
     cancelUnlockSearch();ui.unlocks={error:message};if(view==='characters')render();
   };
   let worker;
-  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=74', import.meta.url));}
+  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=75', import.meta.url));}
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
@@ -496,7 +512,7 @@ function deepSearch() {
     else if(exhaustive){ finish({results:[]},'stopped','Stopped before a build completed. Your draft is unchanged.'); }
     else { ui.deep = {note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); refresh(); }
   };
-  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=74', import.meta.url));}
+  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=75', import.meta.url));}
   catch(e){fail(e.message || 'The search worker could not start.');return;}
   deepStop = () => stop(false);
   if (limitMs) deepDeadline = setTimeout(() => stop(true),limitMs);
@@ -966,7 +982,7 @@ function about() {
 // A party result as plans: each member's gear, Resonance and abilities. Throws if any of them can't be equipped.
 function partyPlans(members) {
   const next = Object.fromEntries(members.map(member => [member.characterId, { ...member.equipment, visionId: member.visionId,
-    equippedSkillIds: member.evaluation.equippedSkillIds || [], recommendedActionId: member.evaluation.skillId }]));
+    equippedSkillIds: member.selectedSkillSlots ?? member.evaluation.equippedSkillIds ?? [], recommendedActionId: member.evaluation.skillId }]));
   for (const member of members) {
     const invalid = C.validPlan(catalog, snapshot, member.characterId, next[member.characterId], next, false);
     if (invalid) throw new Error(invalid);
@@ -1207,7 +1223,8 @@ document.addEventListener('click', e => {
   if (t.dataset.picture) { setPicture(t.dataset.picture); render(); return; }
   if (t.dataset.planEffects) {
     const id = Number(t.dataset.planEffects), goal = goalFor(id);
-    if (!optimizerController.includeCharacter(id)) { toast('Four characters are already locked. Free a slot in Team ideas to include this character.'); return; }
+    if (!draft || id!==ui.charId || ui.deep?.busy) return;
+    if (!optimizerController.includeCharacter(id,selectedPartyBuild(id,goal),goal)) { toast('Four characters are already locked. Free a slot in Team Builder to include this character.'); return; }
     go(() => {
       if (goal.enemyId !== 'general') ui.enemyId = goal.enemyId;
       optimizerController.setAgainst(goal.enemyId === 'general' ? 'general' : 'enemy');
@@ -1428,12 +1445,22 @@ document.addEventListener('change', e => {
   else if (t.dataset?.assumeEffect) {
     const selected = new Set(goalFor(ui.charId).assumedEffects);
     if (t.checked) selected.add(t.dataset.assumeEffect); else selected.delete(t.dataset.assumeEffect);
-    setGoal(ui.charId,{assumedEffects:[...selected]}); cancelDeep(); ui.deep=null; warmCandidate=null;
+    setGoal(ui.charId,{assumedEffects:[...selected]}); cancelDeep(); ui.deep=null;
     optimizerController.invalidate();
   }
   else if (t.id === 'edit-character-effects' && recruited().some(member => member.id === Number(t.value))) {
     cancelDeep(); ui.deep=null;
-    if (ui.charId !== Number(t.value)) { ui.charId=Number(t.value); setDraft(); }
+    const id=Number(t.value);
+    if (ui.charId !== id) {
+      ui.charId=ui.perspective=id; setDraft();
+    }
+    const kept=optimizerController.getFixedBuild(id);
+    if (kept) {
+      const {visionId,weaponId,armorId,accessoryIds,equippedSkillIds}=kept;
+      const next={visionId,weaponId,armorId,accessoryIds,equippedSkillIds};
+      next.locks=retainedLocks(draft,next);
+      draft=next; warmCandidate=null;
+    }
     view='characters'; render();
     const setup = document.querySelector(`[data-keep="battle-setup-${ui.charId}"]`);
     if (setup) { setup.open=true; setup.querySelector('summary').focus(); }

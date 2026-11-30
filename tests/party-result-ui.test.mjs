@@ -10,6 +10,20 @@ const party=(evaluation={})=>renderOptimizer({catalog,snapshot,canEquip:true,res
   evaluation:{damage:1234,supportUsed:{characterId:1,skillId:230110,targetIds:[2]},warnings:['A model limit <test>'],...evaluation}}]}});
 const card=(html,name)=>html.slice(html.indexOf(`<h4>${name}</h4>`),html.indexOf('</article>',html.indexOf(`<h4>${name}</h4>`)));
 
+test('the composer shows the exact handed-off build and can release gear separately from membership',()=>{
+  const build={visionId:8,weaponId:11,armorId:-1,accessoryIds:[12,-1],equippedSkillIds:[501,31],actionId:500};
+  const html=renderOptimizer({catalog:{...catalog,visions:[{id:8,name:'Terra'}],equipment:[{id:11,name:'Staff'},{id:12,name:'Ring'}],masterSkills:[{id:31,name:'Spirit of Fina'}]},
+    snapshot:{...snapshot,characters:catalog.characters.map(c=>({...c,joinStatus:'Join',usable:true}))},
+    state:{fixedCharacterIds:[1,2],fixedBuilds:{2:build}}});
+  assert.match(html,/Keeping Fina’s build · Terra/);
+  assert.match(html,/Staff · Empty · Ring · Empty/);
+  assert.match(html,/Cure · Spirit of Fina/);
+  assert.match(html,/Selected action · Blizzard/);
+  assert.match(html,/data-release-party-build="2"/);
+  assert.doesNotMatch(html,/Keeping Nichol/);
+  assert.doesNotMatch(renderOptimizer({catalog,snapshot,state:{fixedCharacterIds:[2],fixedBuilds:{2:build}}}),/data-release-party-build/);
+});
+
 test('only the support caster is labelled Support',()=>{
   assert.match(card(party(),'Nichol'),/class="support">Support</);
 });

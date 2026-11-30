@@ -45,3 +45,8 @@ test('character result reports effective assumptions, immunity and additive pass
   assert.match(view,/Blocked by immunity · Deshell/);
   assert.match(view,/Tip-Top Shape \+45 \/ Aggravation \+0</);
 });
+
+test('a character can hand off a build with no named effect requests',()=>{
+  const view=characterBattleSetup({character:nichol,choices,opening:[],selected:[],busy:false});
+  assert.match(view,/data-plan-effects="1006"[^>]*>Find a party for Nichol</);
+});

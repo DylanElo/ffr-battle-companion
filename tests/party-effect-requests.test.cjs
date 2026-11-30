@@ -128,6 +128,14 @@ test('self-only, unequipped, unaffordable and immune sources have different cove
   assert.equal(party.effectCoverageFraction, 0);
 });
 
+test('coverage explains when teammates cannot supply a self-only effect to a kept build', () => {
+  const party = forecast([{ speed: 1000, equipped: [sageEye] }, { speed: 10 }],
+    { 2: ['SageEye', 'IntelligenceUp'] }, { fixedBuilds: { 2: { ...equipment, equippedSkillIds: [] } } });
+  const [selfOnly, allyBuff] = party.effectCoverage;
+  assert.match(selfOnly.reason, /only affects its user/i);
+  assert.match(allyBuff.reason, /no equipped source/i);
+});
+
 test('a native opening passive is usable immediately without borrowing another character’s turn or MP', () => {
   const party = forecast([{ speed: 1, equipped: [faith] }, { speed: 1000, innate: [1304] }], {
     2: ['IntelligenceUp'],

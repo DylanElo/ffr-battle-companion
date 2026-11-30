@@ -47,15 +47,20 @@
           ...(opening?{passiveId:owner.id,random:clean(bundle.TargetType)==='Random'}:{skillId:owner.id})};
       });
     }
+    const allyTargetable=new Set();
     for(const skill of catalog.skills || []){
       if(!['Friendlies','Enemies'].includes(clean(skill.relation)))continue;
       const choices=packets(skill,false);if(!choices.length)continue;
       bySkill.set(skill.id,choices);
-      for(const item of choices)if(statusCommands[item.status]===skill.id)options.set(item.status,item);
+      for(const item of choices){
+        if(item.side==='ally' && !item.self)allyTargetable.add(item.status);
+        if(statusCommands[item.status]===skill.id)options.set(item.status,item);
+      }
     }
     for(const passive of catalog.passives || []){
       const choices=packets(passive,true);if(choices.length)openings.set(passive.id,choices);
     }
+    for(const item of options.values())item.selfOnly=item.self && !allyTargetable.has(item.status);
     const index={effects,bySkill,options,openings};battleEffectCache.set(catalog,index);return index;
   }
   function battleEffectOptions(catalog){return [...battleEffectIndex(catalog).options.values()];}

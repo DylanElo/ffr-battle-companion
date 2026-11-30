@@ -68,10 +68,10 @@ test('Ultima Reactor native critical stagger rounds to44, preserving the known r
 test('shared roll state preserves explicit duplicate applied weakness effects',()=>{
   const fs=require('node:fs'),vm=require('node:vm'),{createRequire}=require('node:module');
   const file=require.resolve('../docs/battle.js'),code=fs.readFileSync(file,'utf8');
-  const hook='return {evaluate,evaluateParty,explainAbilities,scenario,evidence,globalWarnings,prep,requestError};';
+  const hook='return {evaluate,evaluateParty,explainAbilities,';
   assert.ok(code.includes(hook));
   const sandbox={module:{exports:{}},require:createRequire(file)};
-  vm.runInNewContext(code.replace(hook,hook.replace('prep,requestError','prep,requestError,rollState')),sandbox);
+  vm.runInNewContext(code.replace(hook,hook+'rollState,'),sandbox);
   const equipment={weaponId:-1,armorId:-1,accessoryIds:[],visionId:-1};
   const snapshot={characters:[{id:1001,joinStatus:'Join',usable:true,experience:0,baseParameters:[],equipment}],resonances:[],inventory:[],party:[1001],player:{difficulty:'Normal'}};
   const enemy={id:999,level:1,stats:{MaxHitPoint:1e12,MaxBreakPoint:1e12,Defence:50,Mind:50},resistances:{Fire:'Weakness'},passiveIds:[]};

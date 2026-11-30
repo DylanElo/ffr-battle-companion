@@ -1,7 +1,7 @@
 // The party builder on the Party page: a short result, and what each piece does one tap away.
 import {gearExplanation, abilityList, alwaysOnList, moveDetails,partySupportPolicies,supportMoves} from './build-details.js?v=15';
 import {incomingControls, encounterSummary, attackMatch} from './encounter-ui.js?v=3';
-import {partyBattleSetup, effectCoverageDetails} from './battle-setup-ui.js?v=1';
+import {partyBattleSetup, effectCoverageDetails} from './battle-setup-ui.js?v=2';
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const list = value => Array.isArray(value) ? value : [];
 const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
@@ -103,6 +103,19 @@ export function renderOptimizer({ catalog, snapshot, state = {}, effectPlans = {
   const results = list(result?.results), pick = Math.min(state.partyIndex || 0, Math.max(0, results.length - 1));
   const off = busy ? 'disabled' : '';
   const toggle = (id, on, label) => `<label class="chip-check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} ${off}><span>${label}</span></label>`;
+  const keptBuilds = people.filter(member=>fixed.includes(Number(member.id)) && state.fixedBuilds?.[member.id]).map(member => {
+    const id=Number(member.id), build=state.fixedBuilds[id], character=indexes.characters.get(id).name;
+    const gear=[build.weaponId,build.armorId,...build.accessoryIds].map(itemId=>itemId>0 ? indexes.equipment.get(itemId)?.name || '#'+itemId : 'Empty');
+    const abilities=build.equippedSkillIds.filter(skillId=>skillId>0).map(skillId=>
+      (indexes.skills.get(skillId) || indexes.passives.get(skillId) || indexes.masterSkills.get(skillId))?.name || '#'+skillId);
+    const vision=build.visionId>0 ? indexes.visions.get(build.visionId)?.name || '#'+build.visionId : 'No Resonance';
+    const action=build.actionRoute?.turn?.recipeLabel || indexes.skills.get(build.actionId)?.name;
+    return `<details data-keep="party-kept-${id}"><summary>Keeping ${h(character)}’s build · ${h(vision)}</summary>
+      <p class="small">${h(gear.join(' · '))}</p>
+      <p class="small">${abilities.length ? h(abilities.join(' · ')) : 'No equipped abilities'}</p>
+      ${action ? `<p class="small">Selected action · ${h(action)}</p>` : ''}
+      <button type="button" class="ghost" data-release-party-build="${id}" ${off}>Let search change ${h(character)}’s build</button></details>`;
+  }).join('');
   const settings = `<div class="party-controls">
       <div class="party-row">
         ${fixedAgainst ? '' : `<label class="against"><span class="dim small">Against</span><select id="optimizer-against" ${off}>${[['enemy', 'This enemy'], ['general', 'Any fight']].map(([id, label]) => option(id, label, (state.against || 'enemy') === id)).join('')}</select></label>`}
@@ -116,6 +129,7 @@ export function renderOptimizer({ catalog, snapshot, state = {}, effectPlans = {
         <span class="dim small party-label">Lock into party${fixed.length ? ` (${fixed.length}/4)` : ''}</span>
         <div class="locks">${people.map(c => `<label class="chip-check"><input type="checkbox" data-optimizer-lock="${c.id}" ${fixed.includes(Number(c.id)) ? 'checked' : ''} ${busy || fixed.length >= 4 && !fixed.includes(Number(c.id)) ? 'disabled' : ''}><span>${face(`unit${c.id}`, 'sm')}${h(indexes.characters.get(Number(c.id)).name)}</span></label>`).join('')}</div>
       </div>` : ''}
+      ${keptBuilds}
       <div class="party-advanced-row">
         ${partyBattleSetup({people,characters:indexes.characters,choices,plans:effectPlans,fixed,busy})}
         <details class="party-expert-panel" data-keep="party-expert"><summary>Expert scenario</summary><div class="expert">
