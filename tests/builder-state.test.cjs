@@ -517,3 +517,19 @@ test('an absent character draft cannot hand off a build',()=>{
   click({dataset:{planEffects:'1'}});
   assert.equal(context.view,'characters');
 });
+
+test('the compact character selector and desktop portraits both reset the previous search and open that character’s draft',()=>{
+  const {context,change,click,start}=fixture();
+  const switched=[];
+  context.go=update=>update();
+  context.setDraft=()=>switched.push(context.ui.charId);
+  const worker=start();
+  change({id:'build-character',value:'1008'});
+  assert.equal(worker.terminated,true);
+  assert.equal(context.ui.deep,null);
+  assert.equal(context.ui.perspective,1008);
+  click({dataset:{char:'1005'}});
+  assert.equal(context.ui.perspective,1005);
+  change({id:'build-character',value:'1005'});
+  assert.deepEqual(switched,[1008,1005]);
+});

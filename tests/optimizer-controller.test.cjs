@@ -4,7 +4,7 @@ const source=fs.readFileSync(require.resolve('../docs/optimizer-controller.js'),
 function fixture(overrides={}){
   const handlers={},workers=[],timers=new Map(),snapshot={source:{sha256:'save1'}};
   let catalog={enemies:[]};
-  const context=vm.createContext({URL,structuredClone,renderOptimizer:args=>args,document:{getElementById:()=>null,addEventListener:(name,fn)=>handlers[name]=fn},
+  const context=vm.createContext({URL,structuredClone,renderOptimizer:args=>args,document:{getElementById:()=>null,querySelector:()=>null,addEventListener:(name,fn)=>handlers[name]=fn},
     setTimeout:(fn,ms)=>{const id=timers.size+1;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id),
     Worker:class{constructor(){workers.push(this);}postMessage(data){this.message=data;}terminate(){this.terminated=true;}}});
   vm.runInContext(source,context);
@@ -36,6 +36,16 @@ test('a rejected party equip is reported after the async operation',async()=>{
   w.onmessage({data:{id:w.message.id,type:'result',result:f.completed}});
   await f.handlers.click({target:{closest:()=>({hasAttribute:name=>name==='data-equip-party-index',dataset:{equipPartyIndex:'0'}})}});
   assert.match(f.controller.render().error,/Unable to write/);
+});
+test('lineup buttons open a single member, toggle it closed and reset when changing the displayed party',async()=>{
+  const f=fixture(),worker=f.start();
+  worker.onmessage({data:{id:worker.message.id,type:'result',result:f.completed}});
+  const select=(attr,dataset)=>f.handlers.click({target:{closest:()=>({hasAttribute:name=>name===attr,dataset})}});
+  await select('data-party-loadout',{partyLoadout:'3'});assert.equal(f.controller.render().expandedMemberId,3);
+  await select('data-party-loadout',{partyLoadout:'2'});assert.equal(f.controller.render().expandedMemberId,2);
+  await select('data-party-loadout',{partyLoadout:'2'});assert.equal(f.controller.render().expandedMemberId,null);
+  await select('data-party-loadout',{partyLoadout:'4'});
+  await select('data-party-tab',{partyTab:'0'});assert.equal(f.controller.render().expandedMemberId,null);
 });
 test('changing the active catalog clears party estimates even when the same save is loaded',()=>{
   const f=fixture(),worker=f.start();
@@ -110,7 +120,10 @@ test('character handoff keeps exact builds while ordinary party locks leave gear
   f.handlers.change({target:{dataset:{optimizerLock:'1003'},type:'checkbox',checked:true}});
   assert.deepEqual(Object.keys(f.start().message.options.fixedBuilds),['1005']);
   f.click('data-cancel-party');
+  let focused;
+  f.context.document.querySelector=selector=>({focus:()=>{focused=selector;}});
   f.handlers.click({target:{closest:()=>({hasAttribute:k=>k==='data-release-party-build',dataset:{releasePartyBuild:'1005'}})}});
+  assert.equal(focused,'[data-key="party-lock-1005"]');
   worker=f.start();
   assert.deepEqual([...worker.message.options.fixedCharacterIds],[1005,1003]);
   assert.deepEqual(Object.keys(worker.message.options.fixedBuilds),[]);

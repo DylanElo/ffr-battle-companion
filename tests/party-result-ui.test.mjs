@@ -18,10 +18,24 @@ test('the composer shows the exact handed-off build and can release gear separat
   assert.match(html,/Keeping Fina’s build · Terra/);
   assert.match(html,/Staff · Empty · Ring · Empty/);
   assert.match(html,/Cure · Spirit of Fina/);
-  assert.match(html,/Selected action · Blizzard/);
+  assert.match(html,/<dt>Selected action<\/dt><dd>Blizzard<\/dd>/);
   assert.match(html,/data-release-party-build="2"/);
   assert.doesNotMatch(html,/Keeping Nichol/);
   assert.doesNotMatch(renderOptimizer({catalog,snapshot,state:{fixedCharacterIds:[2],fixedBuilds:{2:build}}}),/data-release-party-build/);
+});
+
+test('party setup exposes roster capacity, chosen effects and scenario before opening advanced controls',()=>{
+  const roster=Array.from({length:5},(_,i)=>({id:i+1,name:'Member '+(i+1),joinStatus:'Join',usable:true}));
+  const html=renderOptimizer({catalog:{...catalog,characters:roster},snapshot:{...snapshot,characters:roster},
+    effectPlans:{2:['Faith']},state:{fixedCharacterIds:[1,2,3,4],goals:['damage'],difficulty:'Expert',debuffOutcome:'landed',mpPercent:60}});
+  assert.match(html,/All four included/);
+  assert.match(html,/data-optimizer-lock="5"[^>]*disabled/);
+  assert.match(html,/Before Member 2 acts<\/strong> Faith/);
+  assert.match(html,/Expert · 60% MP · Resistible debuffs land/);
+  assert.match(html,/data-solve-party[^>]*>Find a party/);
+  const incomplete=renderOptimizer({catalog,snapshot:{...snapshot,characters:roster.slice(0,2)}});
+  assert.match(incomplete,/Recruit 2 more characters to search/);
+  assert.match(incomplete,/data-solve-party[^>]*disabled aria-describedby="party-roster-hint"/);
 });
 
 test('only the support caster is labelled Support',()=>{
@@ -68,7 +82,28 @@ test('a card shows the round its member runs out of MP',()=>{
 test('the picture shape toggle sits next to Copy image and marks the chosen shape',()=>{
   const html=renderOptimizer({catalog,snapshot,picture:'square',result:{results:[{members:[
     {characterId:2,equipment:{accessoryIds:[]},evaluation:{skillId:500,damage:1234}}],evaluation:{damage:1234}}]}});
-  assert.match(html,/Copy image<\/button><span class="shape" role="group" aria-label="Picture shape"><button type="button" class="chip" data-picture="wide" aria-pressed="false">Wide<\/button><button type="button" class="chip" data-picture="square" aria-pressed="true">Square<\/button>/);
+  assert.match(html,/Copy image<\/button><span class="shape" role="group" aria-label="Picture shape"><button[^>]*data-picture="wide"[^>]*aria-pressed="false">Wide<\/button><button[^>]*data-picture="square"[^>]*aria-pressed="true">Square<\/button>/);
+});
+
+test('the completed result leads with a named lineup, the score and its action, with search setup and alternatives available',()=>{
+  const members=[{characterId:2,visionId:8,equipment:{accessoryIds:[]},evaluation:{skillId:500,damage:10}}];
+  const html=renderOptimizer({catalog:{...catalog,visions:[{id:8,name:'Terra'}]},snapshot,
+    result:{results:[{members,evaluation:{damage:10}},{members,evaluation:{damage:8}}],scenario:{difficulty:'Expert',enemyName:'Omega',rounds:5}},
+    state:{fixedBuilds:{2:{}}}});
+  assert.match(html,/Recommended party[\s\S]*Expert · Omega · 5 rounds/);
+  assert.match(html,/class="result-lineup"[^>]*><li class="lineup-kept">[\s\S]*?<strong>Fina<\/strong><span>Terra<\/span><small>Kept build/);
+  assert.match(html,/Compare 2 parties[\s\S]*?aria-pressed="true" data-party-tab="0"[\s\S]*?aria-pressed="false" data-party-tab="1"/);
+  assert.ok(html.indexOf('Edit search setup') < html.indexOf('Use this party'));
+  assert.match(html,/data-party-loadout="2" aria-controls="party-build-2" aria-expanded="false"/);
+  assert.match(html,/<article class="member" id="party-build-2"[^>]* hidden>/);
+  assert.match(html,/<details class="result-disclosure party-edit" data-keep="party-edit-setup">/);
+});
+
+test('a checkpoint keeps Stop accessible ahead of the folded setup and reports progress',()=>{
+  const html=renderOptimizer({catalog,snapshot,busy:true,state:{progress:'Comparing parties'},result:{results:[{members:[],evaluation:{damage:10}}]}});
+  assert.match(html,/Best party so far[\s\S]*data-cancel-party[^>]*>Stop and keep best[\s\S]*id="party-progress" role="status">Comparing parties/);
+  assert.equal(html.match(/data-cancel-party/g)?.length,1);
+  assert.doesNotMatch(html,/data-apply-party-index|data-share-party-index/);
 });
 
 test('party member passive coverage stays in a compact disclosure and distinguishes partial search',()=>{

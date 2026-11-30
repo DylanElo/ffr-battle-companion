@@ -1,0 +1,88 @@
+.party-result, .result-disclosure { min-width: 0; overflow-wrap: anywhere; }
+.party-result h2, .party-result h3, .party-result h4 { margin: 0; }
+.result-heading, .coverage-recipient > header, .result-score, .result-actions {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem 1.25rem;
+}
+.result-heading h2 { font-size: clamp(1.35rem, 2.2vw, 1.9rem); letter-spacing: -.035em; }
+.result-heading p, .result-score p, .party-result .result-note, .coverage-note { margin: .25rem 0 0; color: var(--dim); }
+.result-heading p, .result-score p, .party-result .result-note, .coverage-note, .coverage-recipient > header span { font-size: .85rem; }
+.result-actions { justify-content: flex-start; gap: .5rem; }
+.party-result #party-progress { margin: .75rem 0; }
+.result-score { justify-content: flex-start; margin: .85rem 0 .1rem; }
+.result-score > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .65rem; }
+.result-score strong { color: var(--gold); font-size: clamp(1.9rem, 3.4vw, 2.8rem); font-weight: 750; letter-spacing: -.055em; line-height: 1.1; }
+.result-score span { color: var(--ink); font-size: .95rem; }
+.party-result .compare { margin: .25rem 0; }
+.result-lineup {
+  display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .55rem;
+  list-style: none; margin: 1rem 0 0; padding: 0;
+}
+.result-lineup li { min-width: 0; }
+.result-lineup button { display: flex; width: 100%; height: 100%; align-items: center; gap: .65rem; padding: .6rem; text-align: left; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.result-lineup button::after { content: '+'; margin-left: auto; color: var(--dim); }
+.result-lineup button[aria-expanded="true"]::after { content: '−'; }
+.result-lineup button:hover, .result-lineup button[aria-expanded="true"] { background: var(--gold-soft); }
+.result-lineup .lineup-kept button, .result-lineup button[aria-expanded="true"] { border-color: var(--gold); }
+.result-lineup .face { width: clamp(2.8rem,4.6vw,4rem); height: auto; }
+.result-lineup strong, .result-lineup span, .result-lineup small { display: block; line-height: 1.28; }
+.result-lineup strong { font-size: 1.02rem; }
+.result-lineup strong { color: var(--ink); }
+.result-lineup .lineup-name > span { margin-top: .12rem; font-size: .84rem; color: var(--dim); }
+.result-lineup small { margin-top: .2rem; font-size: .73rem; color: var(--gold); }
+.party-result .effect-coverage { margin: 1.4rem 0 0; }
+.party-result .effect-coverage h3 { font-size: 1.18rem; margin: 0; }
+.coverage-recipient { margin: .85rem 0; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.coverage-recipient > header { background: var(--panel-tint); padding: .65rem .85rem; gap: .2rem .5rem; }
+.coverage-recipient > header h4 { font-size: 1rem; }
+.coverage-recipient > header span { color: var(--dim); }
+.coverage-table { width: calc(100% - 1.7rem); table-layout: fixed; margin: .25rem .85rem; font-variant-numeric: tabular-nums; }
+.coverage-table thead th { border: 0; color: var(--dim); font-size: .77rem; }
+.coverage-table th, .coverage-table td { padding: .45rem .25rem; }
+.coverage-table th:first-child { padding-left: 0; }
+.coverage-table th:not(:first-child), .coverage-table td { width: 14%; text-align: right; }
+.coverage-table tbody th { font-weight: 650; color: var(--ink); }
+.coverage-table small { display: block; color: var(--dim); font-weight: 400; font-size: .8rem; line-height: 1.35; }
+.coverage-table td { font-weight: 650; }
+.coverage-full { color: var(--good); }
+.coverage-partial { color: var(--gold); }
+.coverage-shortage { display: flex; align-items: baseline; gap: .3rem .8rem; margin: 0 .85rem; padding: .65rem 0; border-top: 1px solid var(--line); font-size: .9rem; }
+.coverage-shortage > span { color: var(--warn); font-size: .78rem; font-weight: 650; }
+.coverage-shortage p, .coverage-shortage small { display: block; font-size: .8rem; margin: .05rem 0 0; color: var(--dim); }
+.coverage-rounds { margin: 0 .85rem; border-top: 1px solid var(--line); }
+.coverage-rounds summary { padding: .55rem 0; font-size: .84rem; }
+.coverage-rounds p { margin: 0 0 .6rem; font-size: .85rem; }
+.coverage-rounds h5 { margin: .3rem 0; font-size: .85rem; }
+.coverage-rounds ul { padding-left: 1.2rem; font-size: .85rem; }
+.party-result .member { margin: .5rem 0 1rem; padding: .85rem 1rem; }
+.party-result .member[hidden] { display: none; }
+.party-result .member-who { border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+.member-loadout-body .member-hit { flex-wrap: wrap; }
+.member-loadout-body .tags span { white-space: normal; max-width: 100%; }
+.result-disclosure { margin: 0; border-top: 1px solid var(--line); }
+.result-disclosure.party-edit { margin: 0 0 .85rem; border-top: 0; border-bottom: 1px solid var(--line); }
+.result-disclosure > summary { color: var(--ink); padding: .7rem .2rem; }
+.result-disclosure > summary:hover { background: var(--panel-tint); }
+.party-result > .result-disclosure:first-of-type { margin-top: .85rem; }
+.result-disclosure > div { padding: .2rem .2rem .8rem; }
+.result-disclosure h4 { font-size: .95rem; margin: .5rem 0 .2rem; }
+.alternate-options { display: grid; gap: .45rem; }
+.alternate-options button { min-width: 0; display: flex; flex-wrap: wrap; gap: .2rem .8rem; align-items: baseline; text-align: left; width: 100%; border-color: var(--line); }
+.alternate-options button[aria-pressed="true"] { border-color: var(--gold); }
+.alternate-options span { flex: 1 1 12rem; font-size: .85rem; color: var(--dim); }
+.alternate-options strong { font-size: .85rem; }
+
+@media (max-width: 800px) {
+  .result-lineup { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 520px) {
+  .result-lineup { gap: .35rem; }
+  .result-lineup button { gap: .35rem; padding: .4rem; }
+  .result-lineup button::after { font-size: .8rem; }
+  .result-lineup .face { width: 2.3rem; height: 2.3rem; }
+  .result-lineup strong { font-size: .9rem; }
+  .result-lineup .lineup-name > span { font-size: .75rem; }
+  .coverage-table { width: calc(100% - 1rem); margin-inline: .5rem; }
+  .coverage-table th:not(:first-child), .coverage-table td { width: 23%; }
+  .coverage-shortage { flex-direction: column; margin-inline: .5rem; }
+  .coverage-recipient > header { padding-inline: .5rem; }
+}

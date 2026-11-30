@@ -1,0 +1,122 @@
+.character-workspace,
+.character-team-build,
+.character-team-heading > div,
+.character-stats {
+  min-width: 0;
+}
+.character-workspace .deep-options { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.character-workspace .deep-options > details,
+.character-workspace .deep-advanced-body { min-width: 0; }
+.character-workspace .deep-advanced-body :is(select, input) { min-width: 0; max-width: 100%; }
+.chars .roster {
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--edge);
+  box-shadow: none;
+}
+.compact-roster { display: none; }
+.character-overview .character-identity {
+  display: grid;
+  margin: 0 0 12px;
+  padding: 0 0 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  box-shadow: none;
+  background: none;
+}
+
+.character-workspace .card {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.character-workspace .card:has(.character-stats[open]) {
+  grid-template-columns: minmax(160px, 1fr) minmax(0, 3fr);
+}
+.character-stats > summary { color: var(--dim); }
+.character-stats[open] > summary { margin-bottom: 8px; }
+
+.character-workspace .character-fight-links {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.character-fight-links .deep-weak { margin: 0; }
+.character-fight-links button { padding: 3px 0; min-height: 30px; }
+.character-team-build { border-color: var(--edge); }
+.character-team-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+.character-team-heading h3 { margin: 0; font-size: 18px; }
+.character-team-heading > button { flex-shrink: 0; }
+.character-team-heading .selected-loadout { margin: 4px 0; overflow-wrap: anywhere; }
+.character-team-build .battle-setup {
+  margin: 9px 0 0;
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+}
+.character-team-build .battle-setup > summary {
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.assumption-summary {
+  margin-inline-start: 10px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.assumption-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 12px 20px;
+}
+.assumption-groups .chips { flex-wrap: wrap; gap: 5px; }
+.assumption-groups legend { color: var(--ink); }
+.character-result-section { margin: 0; border-top: 1px solid var(--line); }
+.character-result-section > summary { padding: 9px 0; }
+.character-result-section > summary span { color: var(--dim); font-size: 13px; }
+#character-loadout { scroll-margin-top: 12px; }
+
+@media (max-width: 880px) {
+  .chars > .roster {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 7px 10px;
+    padding: 9px 14px;
+  }
+  .chars .roster > .pick { display: none; }
+  .compact-roster {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .compact-roster select { min-width: 0; max-width: 100%; }
+  .roster .roster-options { margin: 0; }
+  .roster .roster-options[open], .roster .workspace-transfer { flex-basis: 100%; }
+}
+
+@media (max-width: 600px) {
+  .character-workspace .card:has(.character-stats[open]),
+  .assumption-groups { grid-template-columns: minmax(0, 1fr); }
+  .character-workspace .card-head .face { width: 44px; height: 44px; }
+  .character-workspace .card-head h2 { font-size: 21px; }
+  .character-workspace .card { gap: 7px; }
+  .character-team-heading { flex-wrap: wrap; gap: 8px; }
+  .character-team-heading > button { white-space: normal; max-width: 100%; }
+  .character-team-heading .selected-loadout { font-size: 14px; }
+  .character-workspace .deep > .toolbar { grid-row: auto; grid-column: 1 / -1; }
+  .character-workspace .deep .against { grid-column: 1 / -1; }
+  .character-team-build .battle-setup > summary,
+  .character-result-section > summary { min-height: 36px; }
+  .assumption-summary { margin-inline-start: 6px; }
+  .assumption-groups .chip-check span { padding-block: 7px; }
+}

@@ -693,3 +693,90 @@ body:has(.slot-picker[open]) { overflow: hidden; }
 
 .res-controls { display: grid; gap: 10px; }
 .res-filter-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
+
+/* Keep save management available while giving the current build the screen. */
+.top {
+  position: relative; z-index: 4; display: grid; grid-template-columns: auto minmax(0,1fr) auto;
+  align-items: center; gap: 18px; padding-block: 12px; margin-bottom: 12px;
+}
+.top::after { content: ''; position: absolute; inset: auto 24px 0; height: 1px; background: var(--edge); }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-size: clamp(15px, 1.6vw, 20px); line-height: 1.15; }
+.brand::before {
+  content: ''; flex: none; width: 10px; height: 16px; transform: skew(-12deg);
+  background: linear-gradient(120deg, #fff1b5 0 46%, var(--gold) 47% 71%, #bb8b34 72%);
+}
+.top .commands { padding: 0; margin: 0; min-width: 0; }
+.top .commands ul { justify-content: center; gap: 2px; }
+.top .commands button {
+  min-height: 40px; padding: 6px 12px; font-size: 15px; color: var(--dim);
+  border-radius: 4px; font-weight: 550;
+}
+.top .commands button::before { display: none; }
+.top .commands button:hover { color: var(--ink); }
+.top .commands button[aria-current=page] { background: var(--gold-soft); color: var(--gold); }
+.top .commands button:focus-visible { outline-offset: -2px; }
+.session-menu { margin: 0; position: relative; min-width: 0; }
+.session-menu > summary {
+  padding: 8px 10px; color: var(--dim); font-size: 14px; white-space: nowrap;
+  border: 1px solid var(--edge); border-radius: 5px; cursor: pointer;
+}
+.session-menu[open] > summary { color: var(--ink); }
+.session-menu::details-content { height: auto; overflow: visible; transition: none; }
+.session-body {
+  position: absolute; top: calc(100% + 6px); right: 0; width: min(300px, calc(100vw - 32px));
+  background: #131d3b; border: 1px solid var(--edge); border-radius: 6px; padding: 16px;
+  box-shadow: 0 14px 35px #030614a6;
+}
+.top .save { width: auto; display: grid; justify-content: start; gap: 6px; }
+.top .save b { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.session-body .load { margin-block: 4px; }
+.session-body #manage-catalog { margin-top: 10px; }
+.top .session-menu .where > div { position: static; width: auto; padding: 4px 0; box-shadow: none; }
+.team-workspace { display: grid; gap: 10px; }
+.team-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.team-heading h1, .builder-welcome h1 { font-size: clamp(26px, 3vw, 38px); letter-spacing: -.035em; }
+.team-target { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.team-target > label, .team-weakness > span:first-child { color: var(--dim); font-size: 14px; }
+.team-target select { min-width: 0; width: clamp(170px, 26vw, 350px); min-height: 40px; }
+.team-target .face { width: 30px; height: 30px; }
+.team-weakness { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.team-weakness .ghost, .team-target .ghost { font-size: 13px; }
+.team-workspace > .party-panel { min-width: 0; }
+.builder-welcome {
+  max-width: 620px; margin: clamp(26px, 8vh, 92px) auto; padding: clamp(20px, 3vw, 38px);
+  border: 1px solid var(--edge); border-radius: 8px; background: var(--panel);
+}
+.builder-welcome > p { max-width: 46ch; color: var(--dim); margin: 12px 0; }
+.welcome-portraits { display: flex; margin-bottom: 18px; }
+.welcome-portraits .face { width: 54px; height: 54px; }
+.builder-welcome .toolbar { margin-top: 22px; gap: 16px; }
+.builder-welcome .where > div { position: static; width: auto; }
+.builder-welcome .where[open] { flex-basis: 100%; }
+.builder-welcome .welcome-local { font-size: 13px; }
+.welcome-browse { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.welcome-browse button { padding: 5px 0; }
+@media (max-width: 900px) {
+  .top { grid-template-columns: minmax(0,1fr) auto; grid-template-areas: 'brand data' 'nav nav'; gap: 4px 8px; padding-block: 8px 6px; margin-bottom: 6px; }
+  .top::after { inset-inline: 16px; }
+  .brand { grid-area: brand; }
+  .session-menu { grid-area: data; }
+  .top .commands { grid-area: nav; }
+  .top .commands ul { justify-content: flex-start; }
+}
+@media (max-width: 560px) {
+  .top, main { padding-inline: 12px; }
+  .top::after { inset-inline: 12px; }
+  .brand { font-size: 15px; gap: 7px; }
+  .session-menu > summary { font-size: 12px; padding: 7px; }
+  .top .commands ul { justify-content: space-between; gap: 0; }
+  .top .commands button { padding-inline: 4px; font-size: clamp(12px, 3.45vw, 14px); }
+  .team-heading { gap: 8px; }
+  .team-target { width: 100%; gap: 4px 6px; }
+  .team-target select { width: 0; flex: 1; }
+  .team-target .face { display: none; }
+}
+@media (max-width: 400px) {
+  .top .commands ul { display: grid; grid-template-columns: auto auto auto auto auto; }
+  .top .commands li { min-width: 0; }
+  .top .commands button { width: 100%; font-size: 12px; padding-inline: 2px; white-space: normal; line-height: 1.15; }
+}

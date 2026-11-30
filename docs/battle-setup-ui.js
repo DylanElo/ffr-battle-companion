@@ -1,20 +1,23 @@
 import {h} from './build-details.js?v=15';
 
-export function characterBattleSetup({character, choices, opening, selected, busy}) {
+export function characterBattleSetup({character, choices, opening, selected, busy, loadout}) {
   const checked = new Set(selected);
   const selectedNames = choices.filter(item => checked.has(item.status)).map(item => item.name);
   const openingBuffs = opening.filter(effect => effect.side !== 'enemy');
   const enemyOpeners = opening.filter(effect => effect.side === 'enemy');
   const groups = [['ally', 'Buffs on ' + character.name], ['enemy', 'Debuffs on the enemy']];
-  return `<details class="battle-setup" data-keep="battle-setup-${h(character.id)}">
-    <summary>Battle setup${selectedNames.length ? ' · ' + h(selectedNames.join(', ')) : ''}</summary>
+  return `<section class="character-team-build" aria-label="${h(character.name)}’s selected build">
+    <div class="character-team-heading"><div><h3>Selected build</h3>
+      ${loadout ? `<p class="selected-loadout">${h(loadout.vision)} · ${h(loadout.weapon)} · ${h(loadout.abilityCount)} equipped ${loadout.abilityCount === 1 ? 'ability' : 'abilities'}${loadout.action ? ' · ' + h(loadout.action) : ''}</p><a class="small" href="#character-loadout">View gear and abilities</a>` : ''}
+    </div><button type="button" class="primary" data-plan-effects="${h(character.id)}" data-key="handoff-${h(character.id)}" title="Keep this loadout and choose teammates for the selected effects" ${busy ? 'disabled' : ''}>Use in Team Builder</button></div>
+    <details class="battle-setup" data-keep="battle-setup-${h(character.id)}">
+    <summary><strong>Buffs and debuffs</strong><span class="assumption-summary">${selectedNames.length ? h(selectedNames.join(', ')) : 'No assumed effects'}</span></summary>
     ${openingBuffs.length ? `<p><strong>Active at the start</strong> · ${openingBuffs.map(effect => h(effect.name) + (effect.duration > 0 ? ' (' + h(effect.duration) + ' turns)' : ' (continuous)')).join(', ')}</p>` : ''}
     ${enemyOpeners.length ? `<p class="small">Opening effects against the enemy · ${enemyOpeners.map(effect => h(effect.name)).join(', ')}. Targeting and resistance apply.</p>` : ''}
-    <p class="dim small">Assume the selected effects stay active for every attack. Automatic effects follow their own durations. Full enemy immunity still applies.</p>
-    ${groups.map(([side,label]) => `<fieldset><legend>${h(label)}</legend><div class="chips">${choices.filter(effect => effect.side === side).map(effect =>
-      `<label class="chip-check"><input type="checkbox" data-assume-effect="${h(effect.status)}" data-key="assume-${h(effect.status)}" ${checked.has(effect.status) ? 'checked' : ''} ${busy ? 'disabled' : ''}><span>${h(effect.name)}</span></label>`).join('')}</div></fieldset>`).join('')}
-    <button type="button" class="ghost" data-plan-effects="${h(character.id)}" ${busy ? 'disabled' : ''}>Find a party for ${h(character.name)}</button>
-  </details>`;
+    <p class="dim small">The solo forecast assumes these effects last for every attack. Enemy immunity still applies.</p>
+    <div class="assumption-groups">${groups.map(([side,label]) => `<fieldset><legend>${h(label)}</legend><div class="chips">${choices.filter(effect => effect.side === side).map(effect =>
+      `<label class="chip-check"><input type="checkbox" data-assume-effect="${h(effect.status)}" data-key="assume-${h(effect.status)}" ${checked.has(effect.status) ? 'checked' : ''} ${busy ? 'disabled' : ''}><span>${h(effect.name)}</span></label>`).join('')}</div></fieldset>`).join('')}</div>
+  </details></section>`;
 }
 
 export function characterEffectResult(requested, active, choices, applied = []) {
@@ -44,24 +47,57 @@ export function partyBattleSetup({people, characters, choices, plans, fixed, bus
   </details>`;
 }
 
-export function effectCoverageDetails(rows, indexes, choices, debuffOutcome) {
+export function effectCoverageDetails(rows, indexes, choices, debuffOutcome, policies = []) {
   if (!rows?.length) return '';
-  const names = new Map(choices.map(effect => [effect.status, effect.name]));
-  const labels = {covered:'Active in time', partial:'Sometimes active in time', late:'Applied too late', unavailable:'Unavailable', unmet:'Unmet'};
-  const percent = value => (100 * value).toLocaleString(undefined,{maximumFractionDigits:1}) + '%';
-  const conditional = debuffOutcome === 'landed' && rows.some(row => choices.some(item => item.status === row.status && item.side === 'enemy'));
-  return `<section class="effect-coverage"><h5>Effects before acting</h5>${conditional ? '<p class="dim small">Timing assumes resistible debuffs land when cast.</p>' : ''}<ul>${rows.map(row => {
-    const name = indexes.characters.get(Number(row.characterId))?.name || '#' + row.characterId;
-    const providers = row.providers || [];
-    const used = providers.filter(provider => provider.supplied);
-    const sources = (used.length ? used : providers).map(provider => {
-      const actor = indexes.characters.get(Number(provider.characterId))?.name;
+  const effects = new Map(choices.map(effect => [effect.status, effect]));
+  const nameOf = row => effects.get(row.status)?.name || row.status;
+  const percent = value => Number.isFinite(value) ? (100 * value).toLocaleString(undefined,{maximumFractionDigits:1}) + '%' : '—';
+  const conditional = debuffOutcome === 'landed' && rows.some(row => effects.get(row.status)?.side === 'enemy');
+  const byRecipient = new Map();
+  for (const row of rows) {
+    const id = Number(row.characterId);
+    if (!byRecipient.has(id)) byRecipient.set(id, []);
+    byRecipient.get(id).push(row);
+  }
+  function sources(row) {
+    const providers = row.providers || [], used = providers.filter(provider => provider.supplied);
+    const names = [...(used.length ? used : providers)].sort((a,b) => Number(!!b.passiveId)-Number(!!a.passiveId)).map(provider => {
+      const actor = indexes.characters.get(Number(provider.characterId))?.name || '#' + provider.characterId;
       const source = provider.skillId ? indexes.skills.get(Number(provider.skillId)) : indexes.passives.get(Number(provider.passiveId));
-      return [actor, source?.name].filter(Boolean).join(' · ');
-    }).filter(Boolean);
-    const count = row.totalActions > 0 ? ` (${percent(row.coveredActions / row.totalActions)} of forecast rounds)` : '';
-    const sourceLabel = used.length ? 'Supplied by ' : 'Equipped source · ';
-    const rounds = row.state === 'partial' && row.roundCoverage?.length ? row.roundCoverage.map((share,i) => 'Round ' + (i+1) + ' · ' + percent(share)).join(' / ') : '';
-    return `<li><strong>${h(name)} · ${h(names.get(row.status) || row.status)}</strong> — ${h(labels[row.state] || 'Unmet')}${count}${sources.length ? `<p class="small">${sourceLabel}${h([...new Set(sources)].join(', '))}</p>` : ''}${rounds ? `<p class="dim small">${h(rounds)}</p>` : ''}${row.reason && !['covered','partial'].includes(row.state) ? `<p class="dim small">${h(row.reason)}</p>` : ''}</li>`;
-  }).join('')}</ul></section>`;
+      return [actor, source?.name].filter(Boolean).join(' · ') + (provider.supplied && provider.passiveId ? ' (opening)' : '');
+    });
+    return names.length ? (used.length ? '' : 'Equipped source · ') + [...new Set(names)].join(' / ') : '';
+  }
+  function recipient(id, requests) {
+    const name = indexes.characters.get(id)?.name || '#' + id;
+    const active = requests.filter(row => row.state === 'covered' || row.state === 'partial');
+    const shortages = new Map();
+    for (const row of requests.filter(row => !active.includes(row))) {
+      const source = sources(row), key = JSON.stringify([row.state, row.reason, source]);
+      if (!shortages.has(key)) shortages.set(key, {state:row.state, reason:row.reason, source, names:[]});
+      shortages.get(key).names.push(nameOf(row));
+    }
+    const partials = active.filter(row => row.state === 'partial' && row.roundCoverage?.length);
+    const casts = policies.filter(policy => policy.rounds?.length && active.some(row => row.providers?.some(provider =>
+      provider.supplied && provider.characterId === policy.characterId && provider.skillId === policy.skillId)));
+    return `<section class="coverage-recipient"><header><h4>Before ${h(name)} acts</h4><span>${active.length} of ${requests.length} supplied</span></header>
+      ${active.length ? `<table class="coverage-table" aria-label="Effect timing before ${h(name)} acts"><thead><tr><th scope="col">Effect and source</th><th scope="col">First turn</th><th scope="col">All rounds</th></tr></thead><tbody>${active.map(row => {
+        const first = row.roundCoverage?.[0], overall = row.totalActions > 0 ? row.coveredActions / row.totalActions : null;
+        const cell = value => `<td class="${value === 1 ? 'coverage-full' : 'coverage-partial'}">${percent(value)}</td>`;
+        return `<tr><th scope="row">${h(nameOf(row))}<small>${h(sources(row))}</small></th>${cell(first)}${cell(overall)}</tr>`;
+      }).join('')}</tbody></table>` : ''}
+      ${[...shortages.values()].map(group => `<div class="coverage-shortage"><span>${h(({late:'Applied too late', unavailable:'Unavailable', unmet:'Unmet'})[group.state] || 'Unmet')}</span><div><strong>${h(group.names.join(', '))}</strong>${group.reason ? `<p>${h(group.reason)}</p>` : ''}${group.source ? `<small>${h(group.source)}</small>` : ''}</div></div>`).join('')}
+      ${partials.length || casts.length ? `<details class="coverage-rounds" data-keep="effect-rounds-${id}"><summary data-key="effect-rounds-${id}">Round-by-round timing</summary>
+        ${partials.map(row => `<p><b>${h(nameOf(row))}</b> · ${h(row.roundCoverage.map((share,i) => 'Round ' + (i+1) + ' · ' + percent(share)).join(' / '))}</p>`).join('')}
+        ${casts.length ? `<h5>Support casts in one sample</h5><ul>${casts.map(cast => {
+          const actor = indexes.characters.get(Number(cast.characterId))?.name || '#' + cast.characterId;
+          const move = indexes.skills.get(Number(cast.skillId))?.name || '#' + cast.skillId;
+          return `<li>${h(actor)} · ${h(move)} · ${cast.rounds.length === 1 ? 'Round' : 'Rounds'} ${h(cast.rounds.join(', '))}${Number.isFinite(cast.mpSpent) ? ' · ' + h(cast.mpSpent) + ' MP' : ''}</li>`;
+        }).join('')}</ul>` : ''}
+      </details>` : ''}
+    </section>`;
+  }
+  return `<section class="effect-coverage"><h3>Requested effects</h3>
+    <p class="coverage-note">Rates show how often each effect was active before the character’s normal action.${conditional ? ' Timing assumes resistible debuffs land when cast.' : ''}</p>
+    ${[...byRecipient].map(([id, requests]) => recipient(id, requests)).join('')}</section>`;
 }

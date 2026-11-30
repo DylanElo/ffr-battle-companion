@@ -1,9 +1,9 @@
-import {renderOptimizer} from './optimizer-ui.js?v=50';
+import {renderOptimizer} from './optimizer-ui.js?v=51';
 
 export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
   const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',fixedCharacterIds:[],progress:'',partyIndex:0};
   let result=null,busy=false,error='',worker=null,run=0,sourceHash='',checkpoint=null;
-  let sourceCatalog,sourceSnapshot;
+  let sourceCatalog,sourceSnapshot,expandedMemberId=null;
   state.fixedBuilds={};
   state.debuffOutcome='guaranteed';
   const refresh=()=>{if(isVisible())rerender();};
@@ -40,7 +40,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   }
   function render(view={}){
     syncSource();
-    return renderOptimizer({catalog:getCatalog(),snapshot:getSnapshot(),state,effectPlans:getEffectPlans(),result:busy?checkpoint:result,busy,error,faces:getFaces(),canEquip:canEquip(),...view});
+    return renderOptimizer({catalog:getCatalog(),snapshot:getSnapshot(),state,effectPlans:getEffectPlans(),result:busy?checkpoint:result,busy,error,faces:getFaces(),canEquip:canEquip(),expandedMemberId,...view});
   }
   // Opened from a boss page: search that encounter, and show it even if it isn't a boss.
   function setEnemy(id){if(Number(id)===state.enemyId)return;cancel();state.enemyId=Number(id);state.enemyQ='';state.bossOnly=!!getCatalog().enemies.find(e=>e.id===Number(id))?.isBoss;result=null;error='';}
@@ -51,7 +51,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const selected=document.getElementById('optimizer-enemy');
     if(selected)state.enemyId=Number(selected.value);
     cancel();const id=run,hash=snapshot.source?.sha256;
-    busy=true;error='';result=null;state.partyIndex=0;state.progress='Preparing progression, passive packages and legal equipment…';
+    busy=true;error='';result=null;state.partyIndex=0;expandedMemberId=null;state.progress='Preparing progression, passive packages and legal equipment…';
     const plans=getEffectPlans();
     const effectRequests=Object.fromEntries(state.fixedCharacterIds.filter(id=>plans[id]?.length).map(id=>[id,plans[id]]));
     const options={...state,effectRequests,partySize:4,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
@@ -83,10 +83,17 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   document.addEventListener('click',async event=>{
     const button=event.target.closest('button');if(!button)return;
     if(button.hasAttribute('data-solve-party'))start();
-    else if(button.hasAttribute('data-party-tab')){state.partyIndex=Number(button.dataset.partyTab);rerender();}
+    else if(button.hasAttribute('data-party-tab')){state.partyIndex=Number(button.dataset.partyTab);expandedMemberId=null;rerender();}
+    else if(button.hasAttribute('data-party-loadout')){
+      const id=Number(button.dataset.partyLoadout);
+      expandedMemberId=expandedMemberId===id?null:id;
+      rerender();
+    }
     else if(button.hasAttribute('data-cancel-party')){keepCompleted('Search stopped early.');}
     else if(button.hasAttribute('data-release-party-build')){
-      invalidate();delete state.fixedBuilds[button.dataset.releasePartyBuild];rerender();
+      const id=Number(button.dataset.releasePartyBuild);
+      invalidate();delete state.fixedBuilds[id];rerender();
+      document.querySelector(`[data-key="party-lock-${id}"]`)?.focus();
     }
     else if(button.hasAttribute('data-apply-party-index')){
       const party=result?.results?.[Number(button.dataset.applyPartyIndex)];
