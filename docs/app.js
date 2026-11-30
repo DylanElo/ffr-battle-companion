@@ -1,20 +1,20 @@
-import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=10';
+import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=11';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=3';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=84';
-import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=17';
-import {shareCard, partyImage} from './share-image.js?v=10';
-import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=13';
-import {equippableAbilities, abilityLoad, canEquip, validateAbilities, validatePlannedAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft, candidateActionRoute} from './abilities.js?v=10';
-import {describeItem, describeAbility} from './piece-details.js?v=6';
-import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=7';
-import {renderResultExplanations} from './result-explanations.js?v=11';
-import {renderUnlockRecommendations, parameterReward} from './unlock-ui.js?v=12';
-import {buildMetric,buildActionChoices,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=6';
-import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=6';
-import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=6';
+import {createOptimizerController} from './optimizer-controller.js?v=85';
+import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=18';
+import {shareCard, partyImage} from './share-image.js?v=11';
+import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=14';
+import {equippableAbilities, abilityLoad, canEquip, validateAbilities, validatePlannedAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft, candidateActionRoute} from './abilities.js?v=11';
+import {describeItem, describeAbility} from './piece-details.js?v=7';
+import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=8';
+import {renderResultExplanations} from './result-explanations.js?v=12';
+import {renderUnlockRecommendations, parameterReward} from './unlock-ui.js?v=13';
+import {buildMetric,buildActionChoices,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=7';
+import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=7';
+import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=7';
 import {encounterVariantLabels} from './encounter-labels.js?v=1';
-import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=5';
+import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=6';
 
 const C = globalThis.Companion;
 const $ = s => document.querySelector(s);
@@ -89,7 +89,9 @@ function error(text = '', report = '') {
 }
 // Messages written for players pass through; anything else is a save layout this version can't read yet.
 const PLAYER_ERRORS = /not a FINAL FANTASY RESONANCE game save|integrity check|settings file/;
-const loadError = e => PLAYER_ERRORS.test(e.message) ? [e.message]
+const WRONG_FILE = /not a FINAL FANTASY RESONANCE game save|settings file/;
+const loadError = e => PLAYER_ERRORS.test(e.message)
+  ? [e.message + (/not a FINAL FANTASY RESONANCE game save/.test(e.message) ? ` Pick a GameSaveData file from the numbered folder inside ${SAVE_DIR}.` : '')]
   : ['This save couldn’t be read. It may be from a newer version of the game.', `Save couldn't be read: ${e.message}`];
 
 async function loadSave(file) {
@@ -98,7 +100,13 @@ async function loadSave(file) {
   await ready;
   let parsed;
   try { parsed = await readSave(file); }
-  catch (e) { if (ui.saveRead === request) error(...loadError(e)); return; }
+  catch (e) {
+    if (ui.saveRead !== request) return;
+    error(...loadError(e));
+    // The folder help sits beside every load button; open it when the player picked the wrong file.
+    if (WRONG_FILE.test(e.message)) for (const help of document.querySelectorAll('details.where')) help.open = true;
+    return;
+  }
   if (ui.saveRead !== request) return;
   $('#session-menu').open = false;
   loadSnapshot(parsed, file);
@@ -108,7 +116,7 @@ async function loadSave(file) {
 export function loadSnapshot(parsed, file = null) {
   if(parsed.schemaVersion!==1 || !parsed.source?.sha256 || !Array.isArray(parsed.characters) || !Array.isArray(parsed.inventory) || !Array.isArray(parsed.resonances))throw new Error('Unsupported inventory snapshot.');
   optimizerController.cancel();cancelDeep();ui.deep=null;warmCandidate=null;pending=null;snapshot=parsed;saveFile=file;error();
-  ui.saveRead = null;
+  ui.saveRead = null; ui.saveDownloaded = false;
   ui.plansSessionOnly = false;
   const stored = readWorkspace(browserStorage(), snapshot.source.sha256);
   // Restoring a plan must not discard gear sharing chosen before reload; the editor shows reservation conflicts.
@@ -135,6 +143,7 @@ function restorePlans(stored) {
 
 function storePlans() {
   for (const id of Object.keys(plans)) delete ui.unavailablePlans[id];
+  ui.saveDownloaded = false;
   try {
     localStorage.setItem('ffr-companion-plans:' + snapshot.source.sha256, JSON.stringify({...ui.unavailablePlans, ...plans}));
     ui.plansSessionOnly = false;
@@ -326,8 +335,8 @@ function bosses() {
       <input type="search" id="enemy-q" data-key="enemy-q" placeholder="Search enemies" value="${h(ui.enemyQ)}" aria-label="Search enemies">
       <label class="check"><input type="checkbox" id="boss-only" ${ui.bossOnly ? 'checked' : ''}> Bosses only</label>
       <ul class="pick" role="listbox" aria-label="Enemies">${list.map(e => {
-        const dots = weakOf(e).map(x => `<i class="el-dot ${h(x)}" title="Weak to ${h(x)}"></i>`).join('');
-        return `<li role="option" tabindex="${e.id === ui.bossId ? 0 : -1}" data-enemy="${e.id}" data-key="e${e.id}" aria-selected="${e.id === ui.bossId}">${enemyFace(e.id, 'sm')}<span>${h(e.name)}${variantDetails.has(e.id) ? `<small>${h(variantDetails.get(e.id))}</small>` : ''}</span>${dots ? `<span class="boss-dots">${dots}</span>` : ''}<small>Lv ${e.level}</small></li>`;
+        const weak = weakOf(e), tags = weak.length ? `<span class="boss-weak"><span class="visually-hidden">, weak to </span>${weak.map(x => `<span class="el mini ${h(x)}">${h(x)}</span>`).join('<span class="visually-hidden"> and </span>')}<span class="visually-hidden">,</span></span>` : '';
+        return `<li role="option" tabindex="${e.id === ui.bossId ? 0 : -1}" data-enemy="${e.id}" data-key="e${e.id}" aria-selected="${e.id === ui.bossId}">${enemyFace(e.id, 'sm')}<span>${h(e.name)}${variantDetails.has(e.id) ? `<small>${h(variantDetails.get(e.id))}</small>` : ''}${tags}</span><small>Lv ${e.level}</small></li>`;
       }).join('') || '<li class="dim">No enemies match.</li>'}</ul>
     </section>
     ${enemy ? `<div class="stack" id="selection-detail">
@@ -714,7 +723,6 @@ function characters() {
     <label class="compact-roster">Character<select id="build-character" data-key="build-character"${busy ? ' disabled' : ''}>${people.map(c=>opt(c.id,name('characters',c.id),c.id===ui.charId)).join('')}</select></label>
     <ul class="pick" role="listbox" aria-label="Characters">${people.map(c => `<li role="option" tabindex="${c.id === ui.charId ? 0 : -1}" data-char="${c.id}" data-key="c${c.id}" aria-selected="${c.id === ui.charId}"${busy && c.id !== ui.charId ? ' aria-disabled="true" title="Stop the search to switch characters"' : ''}>${charFace(c.id, 'sm')}<span>${h(name('characters', c.id))}${snapshot.party.includes(c.id) ? '<small>Party</small>' : ''}</span>
       ${plans[c.id] ? '<i class="plan-dot" title="Has a gear plan"></i>' : ''}</li>`).join('')}</ul>
-    ${Object.keys(plans).length && saveFile ? '<button type="button" class="primary" id="apply-plans">Equip plans in my save</button>' : ''}
     ${workspacePanel()}
     <details class="roster-options" data-keep="roster-options"><summary>Gear sharing & export</summary>
     ${Object.keys(plans).length ? '<p class="dim small"><i class="plan-dot"></i> has a gear plan</p>' : ''}
@@ -779,6 +787,9 @@ function characters() {
   const changed = !sameDraft(draft,plans[ui.charId] || saved.equipment,saved);
   // One main action at a time: Build until the draft holds changes worth keeping, then Keep as plan.
   const keepReady = !isPlan && !warning && changed;
+  const planCount = Object.keys(plans).length;
+  const step = keepReady ? 'keep' : isPlan ? 'equip' : 'build';
+  const guide = journeyGuide({step, planCount, built: planCount > 0 || keepReady || !!ui.deep?.results?.length});
 
   const equip = `<section class="window equip" id="character-loadout" tabindex="-1">
     <div class="loadout-head"><div><h3>Loadout</h3><p class="dim small">Edit a piece, or lock it to keep it when building.</p></div>
@@ -806,10 +817,27 @@ function characters() {
     loadout:{vision:draft.visionId>0?name('visions',draft.visionId):'No Resonance',weapon:draft.weaponId>0?name('equipment',draft.weaponId):'No weapon',
       abilityCount:draft.equippedSkillIds.filter(id=>id>0).length,action:!problem && selectedBuild.actionId>0?
         selectedBuild.actionRoute?.turn?.recipeLabel || name('skills',selectedBuild.actionId):''}});
-  return `<div class="chars">${roster}<div class="character-workspace"><section class="window character-overview">${card}${setup}</section><section class="window build-controls">${deepPanel(native, keepReady)}</section>
+  return `<div class="chars">${roster}<div class="character-workspace">${guide}<section class="window character-overview">${card}${setup}</section><section class="window build-controls">${deepPanel(native, step === 'build')}</section>
     ${result ? `<details class="window build-analysis" data-keep="build-analysis" open><summary data-key="build-analysis">${h(resultSummary)}</summary>${result}</details>` : ''}
     <div class="loadout-grid">${equip}<section class="window ability-panel" aria-labelledby="ability-panel-title">${abilityPanel()}</section></div>
     <details class="window unlock-wrap" data-keep="unlock-wrap"${unlockOpen ? ' open' : ''}><summary>Next useful Sync unlocks <span class="dim small">— preview upcoming Resonance milestones</span></summary>${renderUnlockRecommendations({state: ui.unlocks, indexes: index, parameterNames: globalThis.CompanionStats.parameterNames, buildBusy: !!ui.deep?.busy})}</details></div></div>${picker}`;
+}
+
+// The way through the site, ticked off as the player goes. The next step's action is the page's main button.
+function journeyGuide({step, planCount, built}) {
+  const steps = [['load', 'Load your save', true], ['build', 'Build or edit a loadout', built],
+    ['keep', planCount ? `Keep as plan · ${planCount} kept` : 'Keep as plan', planCount > 0], ['equip', 'Equip in your save', !!ui.saveDownloaded]];
+  const hint = {
+    build: 'Choose goals and a fight, then press Build, or change pieces in the loadout yourself.',
+    keep: 'Press Keep as plan to keep this loadout, then move on to the next character.',
+    equip: !saveFile ? 'Load the save file itself to write your plans into it.'
+      : ui.saveDownloaded ? 'New save downloaded. Replace the old file in your save folder with it, then start the game.'
+      : 'Equip plans in my save writes every kept plan into a copy of your save. Replace the old save file with the download.',
+  }[step];
+  return `<nav class="journey" aria-label="Steps">
+    <ol>${steps.map(([id, label, done], i) => `<li class="${[done && 'done', id === step && 'current'].filter(Boolean).join(' ')}"${id === step ? ' aria-current="step"' : ''}><span class="journey-mark" aria-hidden="true">${done ? '✓' : i + 1}</span>${h(label)}${done ? '<span class="visually-hidden"> (done)</span>' : ''}</li>`).join('')}</ol>
+    <div class="journey-next"><p>${h(hint)}</p>${planCount && saveFile ? `<button type="button"${step === 'equip' ? ' class="primary"' : ''} data-apply-plans>Equip plans in my save</button>` : ''}</div>
+  </nav>`;
 }
 
 // The one build tool: Resonance (or the one you locked), gear, attack, abilities and passives, searched together.
@@ -823,7 +851,7 @@ function knownBuildActions(visionIds,exhaustive) {
     isAttack:C.isOrdinaryAttack,learnedFor:id=>globalThis.CompanionStats.learned(catalog,snapshot,ui.charId,id)});
   cache.set(ui.charId,{key,actions});return actions;
 }
-function deepPanel(native, keepReady = false) {
+function deepPanel(native, buildIsNext = true) {
   const g = goalFor(ui.charId), d = ui.deep || {}, busy = !!d.busy, locked = draft.locks.vision && Number(draft.visionId) > 0;
   const exhaustive=ui.characterSearchMethod==='exhaustive';
   const excluded=takenVisions();
@@ -847,7 +875,7 @@ function deepPanel(native, keepReady = false) {
       ${targetWeak.length ? `<button type="button" class="ghost small" data-find-elements="${h(targetWeak.join(','))}">Find ${h(targetWeak.join('/'))} gear</button>` : ''}</div>` : ''}
     <div class="toolbar">
       ${busy ? `<button type="button" id="deep-cancel" data-key="deep-cancel">${d.results?.length?'Stop and keep best':'Stop'}</button>`
-      : `<button type="button"${keepReady ? '' : ' class="primary"'} id="deep" data-key="deep-cancel" ${unavailableAction?'disabled':''}>Build</button><button type="button" id="saved-gear">Reset</button>${d.before && d.results?.length ? `<button type="button" id="restore-build" ${d.restored ? 'disabled' : ''}>Restore pre-Build draft</button>${d.restored ? '<button type="button" id="retry-build">Try selected result</button>' : ''}` : ''}`}</div>
+      : `<button type="button"${buildIsNext ? ' class="primary"' : ''} id="deep" data-key="deep-cancel" ${unavailableAction?'disabled':''}>Build</button><button type="button" id="saved-gear">Reset</button>${d.before && d.results?.length ? `<button type="button" id="restore-build" ${d.restored ? 'disabled' : ''}>Restore pre-Build draft</button>${d.restored ? '<button type="button" id="retry-build">Try selected result</button>' : ''}` : ''}`}</div>
     ${busy ? `<p class="dim small deep-status"><span id="deep-progress" role="status">${h(d.progress)}</span> · <span id="deep-search-time">${h(buildTimeText(d))}</span></p>` : ''}
     ${locked ? `<p class="dim small deep-pin-note">Builds around <b>${h(name('visions', draft.visionId))}</b> (locked below).</p>` : ''}
     <div class="deep-options">
@@ -1247,6 +1275,34 @@ function sameControl({selector, className}) {
   return matches.find(e => e.className === className) || matches[0] || null;
 }
 
+// Each page has its own address, so Back and Forward move between pages and a boss or Resonance can be linked.
+const PAGE_NAMES = Object.fromEntries(VIEWS);
+const pageAddress = () => '#' + view + (view === 'bosses' && ui.bossId ? '/' + ui.bossId : view === 'resonances' && ui.kitId ? '/' + ui.kitId : '');
+let addressedView = null;
+function syncAddress() {
+  const subject = view === 'bosses' && index.enemies?.has(ui.bossId) ? fightName(ui.bossId)
+    : view === 'resonances' && index.visions?.has(ui.kitId) ? name('visions', ui.kitId)
+    : view === 'characters' && hasSave() && index.characters?.has(ui.charId) ? name('characters', ui.charId) : '';
+  document.title = [subject, PAGE_NAMES[view], 'Resonance Battle Companion'].filter(Boolean).join(' · ');
+  const address = pageAddress();
+  // A new page is a history entry; a new selection on the same page only updates the address.
+  if (location.hash !== address) try { history[addressedView && addressedView !== view ? 'pushState' : 'replaceState'](null, '', address); } catch {}
+  addressedView = view;
+}
+function openAddress(hash) {
+  const [page, id] = String(hash || '').replace(/^#/, '').split('/');
+  if (!PAGE_NAMES[page]) return false;
+  if (page === 'bosses' && index.enemies.has(Number(id))) inspectBoss(Number(id));
+  else if (page === 'resonances' && index.visions.has(Number(id))) showResonance(Number(id));
+  else view = page;
+  return true;
+}
+addEventListener('popstate', () => { if (catalog) go(() => { ui.openSlot = null; if (!openAddress(location.hash)) view = 'characters'; }); });
+// Leaving the page drops the loaded save, so warn while work would be lost with it.
+addEventListener('beforeunload', e => {
+  if (ui.deep?.busy || ui.unlocks?.busy || optimizerController.isBusy() || ui.plansSessionOnly) { e.preventDefault(); e.returnValue = ''; }
+});
+
 function render() {
   renderCatalogPanel();
   renderSession();
@@ -1279,6 +1335,7 @@ function render() {
   if (!target && signature && !active.isConnected) target = sameControl(signature);
   if (target) { target.focus({ preventScroll: true }); if (sel != null && target.type === 'search') target.setSelectionRange(sel, sel); }
   if (!picker) revealSelectedRow();
+  syncAddress();
   if (ui.revealDetail) {
     ui.revealDetail = false;
     if (matchMedia('(max-width: 880px)').matches) $('#selection-detail')?.scrollIntoView({block: 'start'});
@@ -1377,7 +1434,10 @@ document.addEventListener('click', e => {
   if (t.id === 'catalog-reset') { changeCatalog(null); return; }
   if (t.dataset.download) {
     const [bytes, fileName] = pending?.[t.dataset.download] || [];
-    if (bytes) { download(bytes, fileName); t.textContent = t.dataset.download === 'backup' ? 'Backup downloaded ✓' : 'New save downloaded ✓'; }
+    if (bytes) {
+      download(bytes, fileName); t.textContent = t.dataset.download === 'backup' ? 'Backup downloaded ✓' : 'New save downloaded ✓';
+      if (t.dataset.download === 'save') { ui.saveDownloaded = true; render(); }
+    }
     return;
   }
   if (t.dataset.picture) { setPicture(t.dataset.picture); render(); return; }
@@ -1713,6 +1773,7 @@ const ready = (async () => {
       record = null;
     }
     activateCatalog(next, record);
+    openAddress(location.hash);
     document.body.classList.add('entering');
     render();
     setTimeout(() => document.body.classList.remove('entering'), 900);

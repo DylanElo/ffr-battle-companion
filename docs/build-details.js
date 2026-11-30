@@ -42,7 +42,10 @@ export function supportMoves(member,policies,indexes,supportTurns=[]) {
   }
   return [...moves.values()];
 }
+// Unfinished game text such as "[TEMP] Stab desc." tells a player nothing, so it reads as no description.
+const PLACEHOLDER = /^\s*\[TEMP\]/i;
 export function description(item, indexes) {
+  if (PLACEHOLDER.test(item?.desc || '')) return '';
   const effectOf = effect => lookup(indexes, 'effects', item.effectBundles?.[Number(effect) - 1]?.effectId);
   // "{Effect1Turn} {Effect1Turn}|plural(one=turn, other=turns)" is the effect's duration with its unit.
   return String(item?.desc || '').replace(/\{Effect(\d+)Turn\} \{Effect\d+Turn\}\|plural\(one=([^,]+), other=([^)]+)\)/g, (_, effect, one, other) => {
@@ -86,7 +89,7 @@ export function moveDetails(ev, indexes) {
   const roleCommand=standby && [...list(ev.roleActions),...list(ev.supportActions)].find(a=>a.skillId===ev.skillId);
   const costLabel=standby?`${whole(roleCommand?.mpCost ?? skill?.cost)} MP when cast`:`${whole(ev.turnMp ?? skill?.cost)} MP`;
   const label = h(commandPlan(ev, indexes) || skill?.name || 'No attack') + (skill ? ` <small>${costLabel}</small>` : '');
-  const skills = moveSkillIds(ev).map(id => lookup(indexes, 'skills', id)).filter(s => s?.desc);
+  const skills = moveSkillIds(ev).map(id => lookup(indexes, 'skills', id)).filter(s => s && description(s, indexes));
   if (!skills.length) return `<span class="move">${label}</span>`;
   // A one-skill move is already named in the summary; a sequence names each of its skills.
   const lines = skills.length === 1 ? [h(description(skills[0], indexes))] : skills.map(s => `<b>${h(s.name)}</b> — ${h(description(s, indexes))}`);
@@ -144,7 +147,7 @@ export function gearExplanation(member, indexes) {
     const uncounted = new Set(list(reason?.unmodeledEffects).map(t => Number(t.passiveId)));
     return `<details class="gear-choice"><summary><span class="dim">${label}</span><b>${h(title)}</b></summary>
       ${item ? `${gainText(reason) ? `<p>${h(gainText(reason))}</p>` : ''}${stats ? `<p class="dim">${h(stats)}</p>` : ''}
-      ${effects.map(p => `<p><b>${h(p.name)}</b>${uncounted.has(p.id) ? ' <span class="dim">(not counted)</span>' : ''}${p.desc ? ` — ${h(description(p, indexes))}` : ''}</p>`).join('')}`
+      ${effects.map(p => `<p><b>${h(p.name)}</b>${uncounted.has(p.id) ? ' <span class="dim">(not counted)</span>' : ''}${description(p, indexes) ? ` — ${h(description(p, indexes))}` : ''}</p>`).join('')}`
       : `<p>${h(emptyReasons[reason?.reason] || 'Empty.')}</p>`}
     </details>`;
   }).join('')}</div>`;
@@ -159,7 +162,7 @@ export function abilityList(member, indexes, moves = []) {
     const grants = a?.grants ? [...list(a.grants.activeIds), ...list(a.grants.passiveIds)].map(g => ability(indexes, g)?.name).filter(Boolean) : [];
     const value = roleOf(Number(id), ev, moves) || gainText(reason);
     return `<details class="gear-choice ability"><summary><b>${h(a?.name || `New ability #${id}`)}</b><span class="dim">${n(reason?.cost ?? a?.equipCost)} AP</span></summary>
-      ${value ? `<p>${h(value)}</p>` : ''}${a?.desc ? `<p class="dim">${h(description(a, indexes))}</p>` : ''}
+      ${value ? `<p>${h(value)}</p>` : ''}${a && description(a, indexes) ? `<p class="dim">${h(description(a, indexes))}</p>` : ''}
       ${grants.length ? `<p class="dim">Includes ${h(grants.join(', '))}.</p>` : ''}
     </details>`;
   }).join('')}</div>`;
@@ -172,5 +175,5 @@ export function alwaysOnList(member, indexes) {
   const effects = list(ev.alwaysPassiveIds).map(Number).filter(id => !fromGear.has(id)).map(id => lookup(indexes, 'passives', id)).filter(Boolean);
   if (!effects.length) return '';
   return `<div class="build-gear" aria-label="Always on">${effects.map(p => `<details class="gear-choice ability"><summary><b>${h(p.name)}</b></summary>
-    ${p.desc ? `<p class="dim">${h(description(p, indexes))}</p>` : ''}</details>`).join('')}</div>`;
+    ${description(p, indexes) ? `<p class="dim">${h(description(p, indexes))}</p>` : ''}</details>`).join('')}</div>`;
 }
