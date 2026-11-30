@@ -4,7 +4,10 @@ import { h } from './build-details.js?v=15';
 const para = (cls, text) => text ? `<p class="${cls}">${h(text)}</p>` : '';
 const effects = list => (list || []).map(e => `<p class="dim small"><b>${h(e.name)}</b>${e.text ? ` — ${h(e.text)}` : ''}</p>`).join('');
 
-export function renderSlot({ key, label, current, locked, open, changed = false }) {
+// While a Build runs, its best result is still pending; editing the loadout would discard it.
+const BUSY_TITLE = 'Stop the search to edit this loadout';
+
+export function renderSlot({ key, label, current, locked, open, changed = false, busy = false }) {
   const k = h(key), canLock = Number(current.id) > 0;
   locked = canLock && locked;
   const effectBadges = (current.effects || []).length
@@ -12,8 +15,8 @@ export function renderSlot({ key, label, current, locked, open, changed = false 
     : '';
   return `<section class="slot${changed ? ' changed' : ''}">
     <div class="slot-head"><span class="dim small">${h(label)}</span>
-      <button type="button" class="ghost" data-lock="${k}" aria-label="${locked ? 'Unlock' : 'Lock'} ${h(label)}" aria-pressed="${locked ? 'true' : 'false'}" title="${canLock ? 'Keep this when building' : 'Choose a piece before locking this slot'}"${canLock ? '' : ' disabled'}>${locked ? 'Locked' : 'Lock'}</button>
-      <button type="button" class="ghost" data-open-slot="${k}" data-key="slot-${k}" aria-label="Change ${h(label)}" aria-haspopup="dialog" aria-expanded="${open ? 'true' : 'false'}">Change</button></div>
+      <button type="button" class="ghost" data-lock="${k}" aria-label="${locked ? 'Unlock' : 'Lock'} ${h(label)}" aria-pressed="${locked ? 'true' : 'false'}" title="${busy ? BUSY_TITLE : canLock ? 'Keep this when building' : 'Choose a piece before locking this slot'}"${canLock && !busy ? '' : ' disabled'}>${locked ? 'Locked' : 'Lock'}</button>
+      <button type="button" class="ghost" data-open-slot="${k}" data-key="slot-${k}" aria-label="Change ${h(label)}" aria-haspopup="dialog" aria-expanded="${open ? 'true' : 'false'}"${busy ? ` disabled title="${BUSY_TITLE}"` : ''}>Change</button></div>
     <div class="slot-current"><strong>${h(current.name)}</strong>${para('dim small', current.statsText)}${effectBadges}
       ${current.text || current.effects?.length ? `<details data-keep="piece-${k}"><summary>Details</summary>${para('dim small', current.text)}${effects(current.effects)}</details>` : ''}</div>
   </section>`;
@@ -40,7 +43,7 @@ export function filterAvailableAbilities(abilities, equippedIds, reasons = {}, f
 }
 
 /** Equipped abilities use the same Change interaction as gear; the catalog appears only in the picker. */
-export function renderAbilityList({ abilities, equippedIds, load, lockedIds = [], openSlot = null }) {
+export function renderAbilityList({ abilities, equippedIds, load, lockedIds = [], openSlot = null, busy = false }) {
   const byId = new Map(abilities.map(a => [a.id, a])), ids = equippedIds, pinned = new Set(lockedIds);
   const count = Number.isInteger(load.maxSlots) && load.maxSlots >= 0 ? load.maxSlots : 0;
   const cards = Array.from({ length: count }, (_, slotIndex) => {
@@ -48,8 +51,8 @@ export function renderAbilityList({ abilities, equippedIds, load, lockedIds = []
     const name = a?.name || (id ? `Ability #${id}` : 'Empty'), locked = pinned.has(id);
     return `<section class="slot ability-slot${id ? '' : ' is-empty'}">
       <div class="slot-head"><span class="dim small">${label}</span>
-        ${id ? `<button type="button" class="ghost" data-lock="skill:${h(id)}" aria-label="${locked ? 'Unlock' : 'Lock'} ${h(name)}" aria-pressed="${locked}" title="Keep this when building">${locked ? 'Locked' : 'Lock'}</button>` : '<button type="button" class="ghost" disabled title="Choose an ability before locking this slot">Lock</button>'}
-        <button type="button" class="ghost" data-open-slot="${key}" data-key="slot-${key}" aria-label="Change ${label}${id ? ` (${h(name)})` : ''}" aria-haspopup="dialog" aria-expanded="${openSlot === key}">Change</button></div>
+        ${id ? `<button type="button" class="ghost" data-lock="skill:${h(id)}" aria-label="${locked ? 'Unlock' : 'Lock'} ${h(name)}" aria-pressed="${locked}" title="${busy ? BUSY_TITLE : 'Keep this when building'}"${busy ? ' disabled' : ''}>${locked ? 'Locked' : 'Lock'}</button>` : '<button type="button" class="ghost" disabled title="Choose an ability before locking this slot">Lock</button>'}
+        <button type="button" class="ghost" data-open-slot="${key}" data-key="slot-${key}" aria-label="Change ${label}${id ? ` (${h(name)})` : ''}" aria-haspopup="dialog" aria-expanded="${openSlot === key}"${busy ? ` disabled title="${BUSY_TITLE}"` : ''}>Change</button></div>
       <div class="slot-current"><strong>${h(name)}</strong>${a ? para('dim small', `${a.cost} AP`) : ''}
         ${a?.text ? `<details data-keep="piece-${key}"><summary>Details</summary>${para('dim small', a.text)}</details>` : ''}</div>
     </section>`;

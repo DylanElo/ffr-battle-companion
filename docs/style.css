@@ -70,6 +70,9 @@ input[type=checkbox] { accent-color: var(--gold); width: 18px; height: 18px; }
 label.check { display: flex; gap: 8px; align-items: center; color: var(--dim); }
 .load input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .load:focus-within span { outline: 2px solid var(--gold); outline-offset: 2px; }
+.load input:disabled + span { opacity: .4; cursor: default; }
+.load.quiet-load span { background: none; color: var(--gold); font-weight: 400; border-color: transparent; padding: 4px 8px; }
+.load.quiet-load:hover span { background: none; border-color: var(--line); }
 
 /* portraits: the game's own 128px pixel-art icons, already framed (blue allies, red enemies); shown as-is */
 .face { width: 44px; height: 44px; flex: none; filter: drop-shadow(0 2px 4px rgba(3, 6, 25, .5)); }
@@ -115,6 +118,8 @@ h3:first-child { margin-top: 0; }
 .pick li > span { flex: 1; min-width: 0; }
 .pick li:hover { background: rgba(255, 255, 255, .06); }
 .pick li[aria-selected=true] { background: var(--teal-soft); font-weight: 700; }
+.pick li[aria-disabled=true] { opacity: .5; cursor: default; }
+.pick li[aria-disabled=true]:hover { background: none; }
 .pick li[aria-selected=true]::before { content: ""; position: absolute; left: 6px; top: 50%; margin-top: -8px; width: 26px; height: 16px; background: var(--hand); }
 .pick small { color: var(--dim); white-space: nowrap; font-weight: 400; }
 

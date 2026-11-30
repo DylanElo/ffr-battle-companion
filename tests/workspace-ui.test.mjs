@@ -101,3 +101,26 @@ test('copy retains protected plans and accepts a compatible incoming plan beside
   assert.equal(context.plans[1],original);assert.equal(context.plans[2],undefined);
   assert.equal(context.plans[3].weaponId,-1);assert.equal(context.ui.transferIssues[0].characterId,2);
 });
+
+test('imported plans fill characters without a plan, keep existing plans and skip characters missing from this save', async () => {
+  const {context, data} = fixture();
+  const plan = weaponId => ({weaponId, armorId: -1, visionId: -1, accessoryIds: [], equippedSkillIds: []});
+  context.name = (_, id) => ({1: 'Rain', 2: 'Lasswell'})[id] ?? 'Unknown';
+  const exported = {plans: [{characterId: 1, character: 'Rain', ids: plan(20)}, {character: 'Lasswell', ids: plan(20)}, {characterId: 9, character: 'Nobody', ids: plan(10)}]};
+  await context.importPlans({name: 'ffr-gear-plans.json', text: async () => JSON.stringify(exported)});
+  assert.equal(context.plans[1].weaponId, 10);
+  assert.equal(context.plans[2].weaponId, 20);
+  assert.equal(JSON.parse(data.get('ffr-companion-plans:current'))[2].weaponId, 20);
+  assert.match(context.message, /Imported plans from ffr-gear-plans\.json\. 1 plan was for characters not in this save\./);
+});
+
+test('a plans file with nothing usable leaves the workspace unchanged', async () => {
+  const {context} = fixture();
+  context.name = () => 'Unknown';
+  const before = JSON.stringify(context.plans);
+  await context.importPlans({name: 'notes.json', text: async () => '{"plans": "none"}'});
+  assert.match(context.message, /no exported plans/);
+  await context.importPlans({name: 'broken.json', text: async () => '{'});
+  assert.match(context.message, /exported from this site/);
+  assert.equal(JSON.stringify(context.plans), before);
+});

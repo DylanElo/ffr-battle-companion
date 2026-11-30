@@ -165,5 +165,5 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       result=null;rerender();
     }
   });
-  return {render,cancel,invalidate,includeCharacter,getFixedBuild,heldGear,setEnemy,setAgainst,teamScenario,against:()=>state.against};
+  return {render,cancel,invalidate,includeCharacter,getFixedBuild,heldGear,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy};
 }

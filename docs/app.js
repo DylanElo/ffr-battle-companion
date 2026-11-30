@@ -1,10 +1,10 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=8';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=3';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=82';
+import {createOptimizerController} from './optimizer-controller.js?v=83';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=15';
 import {shareCard, partyImage} from './share-image.js?v=8';
-import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=10';
+import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=11';
 import {equippableAbilities, abilityLoad, canEquip, validateAbilities, validatePlannedAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft, candidateActionRoute} from './abilities.js?v=8';
 import {describeItem, describeAbility} from './piece-details.js?v=4';
 import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=5';
@@ -138,7 +138,7 @@ function storePlans() {
     return true;
   } catch {
     ui.plansSessionOnly = true;
-    toast('Plan changes are held for this session. Export them before closing or retry saving.');
+    toast('Plan changes are held for this session. Export them (Gear sharing & export) before closing, or retry saving.');
     return false;
   }
 }
@@ -147,7 +147,32 @@ function browserStorage() { try { return localStorage; } catch { return null; } 
 function transferWorkspace() {
   const source = workspaceChoices(browserStorage(), snapshot.source.sha256).find(w => w.hash === ui.transferHash);
   if (!source) { toast('Choose an earlier save workspace.'); return; }
-  const incoming = readWorkspace(browserStorage(), source.hash);
+  mergeWorkspace(readWorkspace(browserStorage(), source.hash), `Carried plans from ${source.fileName}.`);
+}
+
+// Exported plans name each character; newer exports also record its id. Plans are checked against this save
+// exactly like a carried workspace, and plans already kept here win.
+async function importPlans(file) {
+  let content;
+  try { content = JSON.parse(await file.text()); }
+  catch { toast('Choose a plans file exported from this site.'); return; }
+  const entries = Array.isArray(content?.plans) ? content.plans : [], people = recruited(), incoming = {};
+  let skipped = 0;
+  for (const entry of entries) {
+    const byId = Number(entry?.characterId);
+    const person = people.find(c => byId ? c.id === byId : name('characters', c.id) === entry?.character);
+    if (person && entry.ids && typeof entry.ids === 'object' && !Array.isArray(entry.ids)) incoming[person.id] = entry.ids;
+    else skipped++;
+  }
+  if (!Object.keys(incoming).length) {
+    toast(entries.length ? 'None of the plans in that file are for characters in this save.' : 'That file has no exported plans.');
+    return;
+  }
+  const note = skipped ? ` ${skipped} ${skipped === 1 ? 'plan was' : 'plans were'} for characters not in this save.` : '';
+  mergeWorkspace({plans: incoming, goals: {}}, `Imported plans from ${file.name}.${note}`);
+}
+
+function mergeWorkspace(incoming, done) {
   const saved = snapshot.characters.find(c => c.id === ui.charId);
   const kept = plans[ui.charId] || saved?.equipment;
   const dirtyDraft = draft && kept && !sameDraft(draft, kept, saved);
@@ -158,7 +183,7 @@ function transferWorkspace() {
   ui.transferIssues = merged.issues;
   const hasNew=Object.keys(merged.plans).some(id=>!Object.hasOwn(plans,id)) || Object.keys(merged.goals).some(id=>!Object.hasOwn(goals,id));
   if (Object.keys(plans).some(id=>!Object.hasOwn(merged.plans,id)) || (merged.issues.length && !hasNew)) {
-    render(); toast('Copy would conflict with a current plan. Your workspace is unchanged.'); return;
+    render(); toast('These plans would conflict with a current plan. Your workspace is unchanged.'); return;
   }
   cancelDeep(); ui.deep = null;
   plans = {...merged.plans,...plans}; goals = {...merged.goals,...goals};
@@ -166,7 +191,7 @@ function transferWorkspace() {
   const storedPlans = storePlans(); let storedGoals = true;
   try { localStorage.setItem(goalsKey(), JSON.stringify(goals)); } catch { storedGoals = false; }
   setDraft(); if (edited) draft = edited; render();
-  toast(storedPlans && storedGoals ? `Carried plans from ${source.fileName}. ${ui.transferIssues.length ? 'Review the conflicts below.' : 'All plans fit this save.'}`
+  toast(storedPlans && storedGoals ? `${done} ${ui.transferIssues.length ? 'Review the conflicts below.' : 'All plans fit this save.'}`
     : 'Plans copied for this session. Browser storage failed; export plans to keep them.');
 }
 
@@ -177,7 +202,7 @@ function workspacePanel() {
     <p class="dim small">Choose a workspace from the same playthrough. Valid plans and goals are copied into this save’s workspace; the original stays available.</p>
     <label>Earlier workspace<select id="workspace-source">${choices.map(w => opt(w.hash, `${w.fileName}${w.updatedAt ? ' · ' + new Date(w.updatedAt).toLocaleString() : ''}`, w.hash === ui.transferHash)).join('')}</select></label>
     <p class="dim small">Current character plans and goals are kept. Gear, Resonances and abilities are checked against this save before use.</p>
-    <button type="button" id="workspace-transfer">Copy valid plans and goals</button>
+    <button type="button" id="workspace-transfer"${ui.deep?.busy ? ' disabled' : ''}>Copy valid plans and goals</button>
   </details>` : ''}${ui.transferIssues.length ? `<section class="transfer-issues" role="status"><h3>Plans needing review</h3><ul>${ui.transferIssues.map(issue => `<li>${h(name('characters', issue.characterId))}: ${h(issue.reason)}</li>`).join('')}</ul><p class="dim small">Rejected plans remain in their original workspace.</p></section>` : ''}`;
 }
 function setDraft(explicitBuild) {
@@ -277,7 +302,7 @@ function party() {
     <header class="team-heading"><h1>Team Builder</h1><div class="team-target">
       ${enemy ? enemyFace(enemy.id, 'sm') : ''}
       <label for="next-enemy">Encounter</label>
-      <select id="next-enemy" data-key="next-enemy">${opt('general', 'Any fight (party level ' + partyLevel() + ')', general)}${bosses.map(e => opt(e.id, `${e.name} (${encounterLevel(e)})${e.id === suggested?.id && e.id !== ui.enemyId ? ' · Suggested' : ''}`, !general && e.id === ui.enemyId)).join('')}</select>
+      <select id="next-enemy" data-key="next-enemy"${optimizerController.isBusy() ? ' disabled' : ''}>${opt('general', 'Any fight (party level ' + partyLevel() + ')', general)}${bosses.map(e => opt(e.id, `${e.name} (${encounterLevel(e)})${e.id === suggested?.id && e.id !== ui.enemyId ? ' · Suggested' : ''}`, !general && e.id === ui.enemyId)).join('')}</select>
       ${enemy ? `<button type="button" class="ghost" data-inspect-boss="${enemy.id}">Boss info</button>` : ''}
     </div></header>
     ${notice?`<p class="note">${h(name('characters',ui.handoff.characterId))}’s kept build. ${h(notice)}</p>`:''}
@@ -491,6 +516,7 @@ function handoffProblem(id,build) {
 }
 function switchBuildCharacter(id,from) {
   if (id===ui.charId) return;
+  if (blockedByBuild()) { render(); return; }
   go(() => { cancelDeep(); ui.deep=null; ui.charId=ui.perspective=id; setDraft(); },from);
 }
 let unlockWorker = null, unlockRun = 0;
@@ -498,6 +524,17 @@ function cancelUnlockSearch() { unlockRun++; unlockWorker?.terminate(); unlockWo
 function cancelDeep() {
   deepRun++; deepStop = null; clearTimeout(deepDeadline); clearTimeout(deepClock);
   deepDeadline = null; deepClock = null; deepWorker?.terminate(); deepWorker = null; cancelUnlockSearch();
+}
+// A running search holds the best result found so far. Edits that would restart it wait until the player stops it.
+function blockedByBuild() {
+  if (!ui.deep?.busy) return false;
+  toast(`${name('characters', ui.charId)}’s Build is still running. Stop the search first to change the loadout or character.`);
+  return true;
+}
+function blockedByPartySearch() {
+  if (!optimizerController.isBusy()) return false;
+  toast('A party search is still running. Stop it in Team Builder first to change the encounter or party members.');
+  return true;
 }
 
 function findUnlocks() {
@@ -668,16 +705,18 @@ function totals(equipment) {
 function characters() {
   if (!hasSave()) return welcome();
   const people = recruited(), saved = snapshot.characters.find(c => c.id === ui.charId), native = index.characters.get(ui.charId);
+  const busy = !!ui.deep?.busy;
   const roster = `<section class="window roster" aria-label="Characters">
-    <label class="compact-roster">Character<select id="build-character" data-key="build-character">${people.map(c=>opt(c.id,name('characters',c.id),c.id===ui.charId)).join('')}</select></label>
-    <ul class="pick" role="listbox" aria-label="Characters">${people.map(c => `<li role="option" tabindex="0" data-char="${c.id}" data-key="c${c.id}" aria-selected="${c.id === ui.charId}">${charFace(c.id, 'sm')}<span>${h(name('characters', c.id))}${snapshot.party.includes(c.id) ? '<small>Party</small>' : ''}</span>
+    <label class="compact-roster">Character<select id="build-character" data-key="build-character"${busy ? ' disabled' : ''}>${people.map(c=>opt(c.id,name('characters',c.id),c.id===ui.charId)).join('')}</select></label>
+    <ul class="pick" role="listbox" aria-label="Characters">${people.map(c => `<li role="option" tabindex="0" data-char="${c.id}" data-key="c${c.id}" aria-selected="${c.id === ui.charId}"${busy && c.id !== ui.charId ? ' aria-disabled="true" title="Stop the search to switch characters"' : ''}>${charFace(c.id, 'sm')}<span>${h(name('characters', c.id))}${snapshot.party.includes(c.id) ? '<small>Party</small>' : ''}</span>
       ${plans[c.id] ? '<i class="plan-dot" title="Has a gear plan"></i>' : ''}</li>`).join('')}</ul>
     ${Object.keys(plans).length && saveFile ? '<button type="button" class="primary" id="apply-plans">Equip plans in my save</button>' : ''}
     ${workspacePanel()}
     <details class="roster-options" data-keep="roster-options"><summary>Gear sharing & export</summary>
     ${Object.keys(plans).length ? '<p class="dim small"><i class="plan-dot"></i> has a gear plan</p>' : ''}
-    <label class="check"><input type="checkbox" id="reserve" ${ui.reserve ? 'checked' : ''}> Don’t take others’ gear</label>
-    ${Object.keys(plans).length ? '<button type="button" class="ghost" id="export">Export plans</button>' : ''}</details>
+    <label class="check"><input type="checkbox" id="reserve" ${ui.reserve ? 'checked' : ''}${busy ? ' disabled' : ''}> Don’t take others’ gear</label>
+    <div class="toolbar">${Object.keys(plans).length ? '<button type="button" class="ghost" id="export">Export plans</button>' : ''}
+      <label class="load quiet-load"><input type="file" id="import-plans" accept=".json,application/json"${busy ? ' disabled' : ''}><span>Import plans</span></label></div></details>
     ${ui.plansSessionOnly ? '<p class="note" role="status">This browser could not save the latest plan changes. <button type="button" id="retry-plans">Retry saving</button></p>' : ''}
   </section>`;
   if (!saved || !native || !draft) return `<div class="chars">${roster}<section class="window"><p class="dim">Nobody in this save can equip gear yet.</p></section></div>`;
@@ -719,7 +758,7 @@ function characters() {
         const ids = [-1, ...(cur > 0 && !list.some(x => x.id === cur) ? [cur] : []), ...list.map(x => x.id)];
         choices = ids.map(x => itemView(x, x === cur ? '' : deltaText(draftWith(slot, i, x))));
       }
-      return slotView({ key, label, current: itemView(cur), locked: slotLocked(key), open, choices, changed: cur !== Number(savedIds[n]) });
+      return slotView({ key, label, current: itemView(cur), locked: slotLocked(key), open, choices, changed: cur !== Number(savedIds[n]), busy });
     }).join('');
   const v = index.visions.get(Number(draft.visionId));
   const visionView = (r, delta = '') => r ? { id: r.id, name: r.name, statsText: '', delta, text: r.description || '', effects: [] } : { id: -1, name: 'None', statsText: '', delta, text: '', effects: [] };
@@ -728,7 +767,7 @@ function characters() {
     : visionView(v);
   const visionSlot = slotView({ key: 'vision', label: 'Resonance', current: currentVision, locked: lk.vision, open: ui.openSlot === 'vision',
     choices: ui.openSlot === 'vision' ? [visionView(null), ...snapshot.resonances.map(r => index.visions.get(r.id)).filter(Boolean).map(r => visionView(r))] : [],
-    changed: Number(draft.visionId) !== Number(saved.equipment.visionId) });
+    changed: Number(draft.visionId) !== Number(saved.equipment.visionId), busy });
   const warning = C.validPlan(catalog, snapshot, ui.charId, draft, plans, ui.reserve)
     || draftAbilityIssue();
   const isPlan = plans[ui.charId] && sameDraft(draft,plans[ui.charId],saved);
@@ -738,7 +777,7 @@ function characters() {
     <div class="loadout-head"><div><h3>Loadout</h3><p class="dim small">Edit a piece, or lock it to keep it when building.</p></div>
     <div class="toolbar">
       <button type="button" class="ghost" data-find-for="${ui.charId}">Find gear & effects</button>
-      ${isPlan ? `<span class="planned">${ui.plansSessionOnly ? 'Held for this session' : 'Plan saved'}</span><button type="button" class="ghost" data-release="${ui.charId}">Remove plan</button>`
+      ${isPlan ? `<span class="planned">${ui.plansSessionOnly ? 'Held for this session' : 'Plan saved'}</span><button type="button" class="ghost" data-release="${ui.charId}"${busy ? ' disabled' : ''}>Remove plan</button>`
         : `<button type="button" class="primary" id="keep" ${warning || !changed ? 'disabled' : ''}>Keep as plan</button>`}
     </div></div>
     <div class="vision-slot">${v ? visionFace(v.id, 'md') : '<span class="face md empty"></span>'}${visionSlot}</div>
@@ -800,8 +839,9 @@ function deepPanel(native) {
       <button type="button" class="ghost small" data-inspect-boss="${h(targetBoss.id)}">Boss info</button>
       ${targetWeak.length ? `<button type="button" class="ghost small" data-find-elements="${h(targetWeak.join(','))}">Find ${h(targetWeak.join('/'))} gear</button>` : ''}</div>` : ''}
     <div class="toolbar">
-      ${busy ? `<span class="dim small"><span id="deep-progress" role="status">${h(d.progress)}</span> · <span id="deep-search-time">${h(buildTimeText(d))}</span></span><button type="button" id="deep-cancel" data-key="deep-cancel">${d.results?.length?'Stop and keep best':'Stop'}</button>`
+      ${busy ? `<button type="button" id="deep-cancel" data-key="deep-cancel">${d.results?.length?'Stop and keep best':'Stop'}</button>`
       : `<button type="button" class="primary" id="deep" data-key="deep-cancel" ${unavailableAction?'disabled':''}>Build</button><button type="button" id="saved-gear">Reset</button>${d.before && d.results?.length ? `<button type="button" id="restore-build" ${d.restored ? 'disabled' : ''}>Restore pre-Build draft</button>${d.restored ? '<button type="button" id="retry-build">Try selected result</button>' : ''}` : ''}`}</div>
+    ${busy ? `<p class="dim small deep-status"><span id="deep-progress" role="status">${h(d.progress)}</span> · <span id="deep-search-time">${h(buildTimeText(d))}</span></p>` : ''}
     ${locked ? `<p class="dim small deep-pin-note">Builds around <b>${h(name('visions', draft.visionId))}</b> (locked below).</p>` : ''}
     <div class="deep-options">
       ${renderBuildRequest({goal:g,actions,busy,selectedName:index.skills.get(g.actionId)?.name})}
@@ -910,7 +950,7 @@ function equipTabs(native, v, available) {
   let body;
   if (ui.charTab === 'abilities') {
     const options = learned && { abilities, equippedIds: ids, load: abilityLoad(ids, learned, index), lockedIds: draft.locks.skillIds };
-    body = options ? renderAbilityList({...options, openSlot: ui.openSlot}) : '<p class="dim">Abilities unavailable.</p>';
+    body = options ? renderAbilityList({...options, openSlot: ui.openSlot, busy: !!ui.deep?.busy}) : '<p class="dim">Abilities unavailable.</p>';
     if (options && ui.openSlot?.startsWith('skill:')) {
       const slotIndex = +ui.openSlot.slice(6), remaining = ids.filter((_, n) => n !== slotIndex);
       body += renderAbilityPicker({...options, slotIndex, filters: ui.abilityFilters,
@@ -1068,7 +1108,7 @@ function about() {
   const tiers = ['S', 'A', 'B', 'C'].map(t => [t, catalog.legacyTiers.filter(v => v.impact === t)]);
   const doc = file => `https://github.com/DylanElo/ffr-battle-companion/blob/main/docs/${file}`;
   return `<section>
-    <h2>How it works</h2>
+    <h2 id="about-title">How it works</h2>
     <ul class="plain">
       <li>Your save is read in this browser tab and never uploaded. It only changes when you press Equip, as a new file you download.</li>
       <li><b>Best party</b> tries the parties of four you can field, with your Resonances, gear and abilities, and estimates their damage over a five-round boss fight.</li>
@@ -1266,10 +1306,26 @@ function revealSelectedRow() {
   }
 }
 
+// Chips, tabs and checkboxes drawn from data carry no id. After a redraw, find the same control by the attributes
+// it was drawn with, so keyboard users keep their place instead of starting over at the top of the page.
+const VOLATILE_ATTRIBUTES = new Set(['data-initial-open', 'data-committed-value']);
+function focusSignature(el) {
+  const app = $('#app');
+  if (!el || el === app || !app.contains(el)) return null;
+  const kept = [...el.attributes].filter(a => a.name.startsWith('data-') ? !VOLATILE_ATTRIBUTES.has(a.name)
+    : a.name === 'name' || (a.name === 'value' && ['checkbox', 'radio'].includes(el.type)));
+  return kept.length ? {selector: el.localName + kept.map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join(''), className: el.className} : null;
+}
+function sameControl({selector, className}) {
+  const matches = [...$('#app').querySelectorAll(selector)];
+  return matches.find(e => e.className === className) || matches[0] || null;
+}
+
 function render() {
   renderCatalogPanel();
   renderSession();
   const active = document.activeElement, key = active?.dataset?.key, activeId = active?.id, sel = active?.selectionStart;
+  const signature = key || activeId ? null : focusSignature(active);
   const pickerScroll = $('#slot-picker')?.scrollTop || 0;
   // Keep the player's disclosure choices when only the contents change.
   const panels='details[data-keep], [data-party-member] details';
@@ -1294,6 +1350,7 @@ function render() {
   let target = key ? [...document.querySelectorAll('[data-key]')].find(e => e.dataset.key === key)
     : activeId && document.getElementById(activeId);
   if (key === 'party-build-action' && target?.closest('details:not([open])')) target = $('#party-result-title');
+  if (!target && signature && !active.isConnected) target = sameControl(signature);
   if (target) { target.focus({ preventScroll: true }); if (sel != null && target.type === 'search') target.setSelectionRange(sel, sel); }
   if (!picker) revealSelectedRow();
 }
@@ -1355,7 +1412,7 @@ async function applyPlans(toWrite = plans) {
     const file = source.name, base = file.replace(/\.sav$/i, '');
     pending = { backup: [original, `${base} (backup).sav`], save: [bytes, file] };
     const swapIn = new Intl.ListFormat('en').format(Object.keys(toWrite).map(Number).filter(id => !snapshot.party.includes(id)).map(id => name('characters', id)));
-    $('#about-body').innerHTML = `<h2>Equip in your save</h2>
+    $('#about-body').innerHTML = `<h2 id="about-title">Equip in your save</h2>
       <ol class="checklist">
         <li>Close the game.</li>
         <li><button type="button" data-download="backup">Download a backup</button></li>
@@ -1371,7 +1428,7 @@ async function applyPlans(toWrite = plans) {
 }
 function exportPlans() {
   const content = { created: new Date().toISOString(), save: snapshot.source.fileName, note: 'Gear plans from Resonance Battle Companion. Not a game save.',
-    plans: Object.entries(plans).map(([id, p]) => ({ character: name('characters', id), weapon: name('equipment', p.weaponId), armor: name('equipment', p.armorId),
+    plans: Object.entries(plans).map(([id, p]) => ({ characterId: Number(id), character: name('characters', id), weapon: name('equipment', p.weaponId), armor: name('equipment', p.armorId),
       accessories: p.accessoryIds.map(a => name('equipment', a)), resonance: name('visions', p.visionId), ids: p })) };
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }));
@@ -1396,7 +1453,7 @@ document.addEventListener('click', e => {
   if (t.dataset.picture) { setPicture(t.dataset.picture); render(); return; }
   if (t.dataset.planEffects) {
     const id = Number(t.dataset.planEffects), goal = goalFor(id);
-    if (!draft || id!==ui.charId || ui.deep?.busy) return;
+    if (!draft || id!==ui.charId || ui.deep?.busy || blockedByPartySearch()) return;
     const build=selectedPartyBuild(id,goal),problem=handoffProblem(id,build);
     if (problem) { toast(problem); return; }
     if (!optimizerController.includeCharacter(id,build,goal)) { toast('Four characters are already locked. Free a slot in Team Builder to include this character.'); return; }
@@ -1408,8 +1465,14 @@ document.addEventListener('click', e => {
     });
     return;
   }
-  if (t.dataset.partyFor) { go(() => { ui.enemyId = +t.dataset.partyFor; optimizerController.setAgainst('enemy'); view = 'party'; scrollTo({ top: 0 }); }); return; }
+  if (t.dataset.partyFor) {
+    // A running party search keeps its encounter; show it instead of silently starting over.
+    if (optimizerController.isBusy() && (+t.dataset.partyFor !== ui.enemyId || optimizerController.against() !== 'enemy')) {
+      blockedByPartySearch(); go(() => { view = 'party'; scrollTo({top: 0}); }); return;
+    }
+    go(() => { ui.enemyId = +t.dataset.partyFor; optimizerController.setAgainst('enemy'); view = 'party'; scrollTo({ top: 0 }); }); return; }
   if (t.dataset.characterFor) {
+    if (blockedByBuild()) return;
     go(() => {
       cancelDeep(); ui.deep = null;
       if (ui.charId !== ui.perspective) { ui.charId = ui.perspective; setDraft(); }
@@ -1441,6 +1504,7 @@ document.addEventListener('click', e => {
     }); return;
   }
   if (t.hasAttribute('data-close-picker')) { closePicker(); return; }
+  if ((t.dataset.openSlot || t.dataset.pickAbility || t.dataset.pickSlot || t.dataset.lock) && blockedByBuild()) return;
   if (t.dataset.openSlot) { ui.openSlot = t.dataset.openSlot; ui.slotQ = ''; render(); return; }
   if (t.dataset.pickAbility) {
     const slotIndex = +ui.openSlot?.slice(6), ids = [...(draft.equippedSkillIds || [])], id = +t.dataset.pickAbility;
@@ -1491,7 +1555,7 @@ document.addEventListener('click', e => {
   if (t.dataset.unlockVision) {
     go(() => { ui.perspective = ui.charId; ui.ownedOnly = true; showResonance(+t.dataset.unlockVision); }); return;
   }
-  if (t.id === 'workspace-transfer') { transferWorkspace(); return; }
+  if (t.id === 'workspace-transfer') { if (!blockedByBuild()) transferWorkspace(); return; }
   if (t.id === 'restore-build' && ui.deep?.before) {
     cancelDeep(); draft = structuredClone(ui.deep.before); ui.deep.restored = true; ui.openSlot = null; render(); return;
   }
@@ -1500,6 +1564,7 @@ document.addEventListener('click', e => {
   if (t.id === 'deep-cancel') { if(deepStop)deepStop(); else {cancelDeep();ui.deep=null;render();} return; }
   if (t.dataset.deepPick) { applyDeep(+t.dataset.deepPick); render(); return; }
   if (t.dataset.plan) {
+    if (blockedByBuild()) return;
     const v = index.visions.get(+t.dataset.plan);
     go(() => {
       ui.charId = ui.perspective;
@@ -1552,7 +1617,7 @@ document.addEventListener('click', e => {
   if ('finderMore' in t.dataset) { ui.finder.limit = (Number(ui.finder.limit) || 60) + 60; render(); return; }
   if (t.dataset.finderEquip) {
     const itemId = +t.dataset.finderEquip, slot = t.dataset.finderSlot, targetChar = +t.dataset.finderChar;
-    if (!hasSave() || !recruited().some(c => c.id === targetChar)) return;
+    if (!hasSave() || !recruited().some(c => c.id === targetChar) || blockedByBuild()) return;
     cancelDeep(); ui.deep = null;
     if (ui.charId !== targetChar) { ui.charId = targetChar; setDraft(); }
     if (!draft) return;
@@ -1633,6 +1698,7 @@ document.addEventListener('change', e => {
   }
   if (t.id === 'build-character') { switchBuildCharacter(Number(t.value)); return; }
   if (t.id === 'catalog-file') { if (t.files[0]) changeCatalog(t.files[0]); return; }
+  if (t.id === 'import-plans') { const file = t.files[0]; t.value = ''; if (file && !blockedByBuild()) importPlans(file); return; }
   if (t.matches('[data-pick], #pick')) { if (t.files[0]) loadSave(t.files[0]); return; }
   if (t.id === 'workspace-source') { ui.transferHash = t.value; return; }
   if (t.id === 'ability-kind' || t.id === 'ability-affordable') {
@@ -1647,7 +1713,9 @@ document.addEventListener('change', e => {
   else if (t.id === 'perspective' || t.id === 'kit-perspective' || t.id === 'rf-perspective') ui.perspective = +t.value;
   else if (t.id === 'reserve') { cancelDeep(); ui.deep = null; ui.reserve = t.checked; }
   else if (t.name === 'deep-goal') { cancelDeep(); ui.deep = null; const cur = goalFor(ui.charId).goals; setGoal(ui.charId, { goals: t.checked ? [...cur, t.value] : cur.filter(x => x !== t.value) }); }
-  else if (t.id === 'next-enemy') { if (t.value !== 'general') ui.enemyId = +t.value; optimizerController.setAgainst(t.value === 'general' ? 'general' : 'enemy'); }
+  else if (t.id === 'next-enemy') {
+    if (!blockedByPartySearch()) { if (t.value !== 'general') ui.enemyId = +t.value; optimizerController.setAgainst(t.value === 'general' ? 'general' : 'enemy'); }
+  }
   else if (t.id === 'deep-search-limit') { if(!ui.deep?.busy && characterSearchLimits.has(Number(t.value))) ui.characterSearchMs=Number(t.value); }
   else if (t.id === 'deep-search-method') {
     if(!ui.deep?.busy && ['standard','exhaustive'].includes(t.value) && ui.characterSearchMethod!==t.value){
@@ -1661,6 +1729,7 @@ document.addEventListener('change', e => {
     optimizerController.invalidate();
   }
   else if (t.id === 'edit-character-effects' && recruited().some(member => member.id === Number(t.value))) {
+    if (blockedByBuild()) { t.value = ''; return; }
     cancelDeep(); ui.deep=null;
     const id=Number(t.value);
     if (ui.charId !== id || optimizerController.getFixedBuild(id)) {
