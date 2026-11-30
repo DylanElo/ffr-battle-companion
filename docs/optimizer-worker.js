@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=32', 'passives.js?v=34', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=5', 'battle.js?v=59', 'search.js?v=45', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=32', 'passives.js?v=35', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=5', 'battle.js?v=60', 'search.js?v=46', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress){
@@ -22,10 +22,147 @@ function describeParties(result,model,explain=false,onExplainProgress,quickSearc
       evaluation:{...member.evaluation,...party.evaluation?.actionOverrides?.[member.characterId],...state}};
   })}))};
 }
+// Find the paid sources needed to cast a support sequence. An assigned Resonance can make
+// a whole set free; a Spirit can cover several children and the selector with a single slot.
+function supportLoadouts(catalog,model,goals=['damage']){
+  const sources=new Map([...(catalog.skills || []),...(catalog.masterSkills || [])].map(row=>[row.id,row]));
+  const effects=new Map((catalog.effects || []).map(row=>[row.id,row]));
+  const values=new Map();
+  function effectPriority(row){
+    if(!values.has(row.effectId)){
+      const effect=effects.get(row.effectId);
+      const term=effect && typeof CompanionPassives!=='undefined'?CompanionPassives.decode(effect):null;
+      const offense=['damagePercent','critRatePercent','breakPercent','statPercent'].includes(term?.kind);
+      const defense=['allReductionPercent','physicalReductionPercent','magicReductionPercent'].includes(term?.kind);
+      const relevant=offense && goals.some(goal=>['damage','break','support'].includes(goal)) ||
+        defense && goals.some(goal=>['durability','protection'].includes(goal));
+      values.set(row.effectId,relevant?Math.abs(term.value) || 1:0);
+    }
+    return values.get(row.effectId);
+  }
+  const selectorIds=Object.values(catalog.skillRules?.selectors || {}).map(rule=>rule.skillId);
+  const cache=new Map();
+  return (characterId,visionId)=>{
+    const key=characterId+'/'+visionId;
+    if(cache.has(key))return cache.get(key);
+    const prep=model.prep(characterId,visionId);
+    const requested=(prep.requestedProviders || []).filter(row=>!row.blockedReason);
+    const requestedIds=new Set(requested.map(row=>row.skillId));
+    const requestedStatuses=new Set(requested.map(row=>row.status));
+    const offensive=new Set((prep.offensiveSupport || []).map(row=>row.skillId));
+    const commands=new Map();
+    for(const row of [...requested,...(prep.supportProviders || [])]){
+      if(row.blockedReason || !requestedIds.has(row.skillId) &&
+        !offensive.has(row.skillId) && (row.side!=='ally' || !['Group','All'].includes(row.rootTarget)))continue;
+      if(!commands.has(row.skillId))commands.set(row.skillId,{id:row.skillId,statuses:new Set(),group:['Group','All'].includes(row.rootTarget),ally:row.side==='ally',value:0});
+      commands.get(row.skillId).statuses.add(row.status);
+      commands.get(row.skillId).value=Math.max(commands.get(row.skillId).value,effectPriority(row));
+    }
+    const learned=[...prep.learn.learnedActiveIds,...prep.learn.masterSkillIds].map(id=>sources.get(id)).filter(Boolean)
+      .map(row=>({id:row.id,cost:Number(row.equipCost) || 0,grants:row.grants?.activeIds || [row.id]}));
+    function paidFor(ids,preferSlots){
+      const missing=new Set(ids.filter(id=>!prep.free.has(id))),paid=[];
+      while(missing.size){
+        let best=null,bestValue=-Infinity;
+        for(const source of learned){
+          const covers=source.grants.filter(id=>missing.has(id)).length;
+          if(!covers)continue;
+          const value=preferSlots?covers:covers/Math.max(1,source.cost);
+          if(value>bestValue || value===bestValue && source.cost<best.cost){best=source;bestValue=value;}
+        }
+        if(!best)return null;
+        paid.push(best.id);
+        for(const id of best.grants)missing.delete(id);
+      }
+      return paid;
+    }
+    const rows=[...commands.values()].sort((a,b)=>Number(requestedIds.has(b.id))-Number(requestedIds.has(a.id)) ||
+      Number(b.group)-Number(a.group) || b.statuses.size-a.statuses.size || b.value-a.value || Number(prep.free.has(b.id))-Number(prep.free.has(a.id)) ||
+      (sources.get(a.id)?.cost || 0)-(sources.get(b.id)?.cost || 0) || a.id-b.id);
+    const plans=[],seen=new Set();
+    function add(selectors,ordered,bonus=false,grant=null,limit=4,attackId=null){
+      const chosen=[],statuses=new Set();
+      for(const row of ordered){
+        if(![...row.statuses].some(status=>!statuses.has(status)))continue;
+        chosen.push(row.id);for(const status of row.statuses)statuses.add(status);
+        if(chosen.length===limit)break;
+      }
+      if(!chosen.length && !bonus || selectors.length && chosen.length<2 && !attackId)return;
+      if(grant && !chosen.some(id=>grant.triggerSkillIds.includes(id)))return;
+      const targets=[...selectors,...chosen,...(bonus?[401140]:[]),...(grant?[grant.skillId]:[]),...(attackId?[attackId]:[])];
+      // Costly multi-grant Spirits can be the only fit with one open slot. The same
+      // commands can sometimes be equipped separately for less AP when slots are free.
+      for(const preferSlots of [false,true]){
+        const ids=paidFor(targets,preferSlots);
+        if(!ids)return;
+        const signature=[...ids].sort((a,b)=>a-b).join(',');
+        if(seen.has(signature))continue;
+        seen.add(signature);
+        plans.push({ids,selectors,bonus,grantSkillId:grant?.skillId,attackId,skills:chosen,value:chosen.reduce((sum,id)=>sum+commands.get(id).value,0),
+          coverage:[...statuses].filter(s=>requestedStatuses.has(s)).length,
+          group:chosen.filter(id=>commands.get(id).group).length,statuses:[...statuses].sort()});
+      }
+    }
+    const wrappers=selectorIds.filter(id=>prep.legal?.has(id));
+    const grants=typeof CompanionPassives==='undefined'?[]:CompanionPassives.actionGrantSources?.(catalog,{skillIds:[...(prep.legal || [])]}) || [];
+    for(const wrapper of wrappers){
+      const fits=rows.filter(row=>model.supportSelectorAllows?.(wrapper,row.id));
+      // One variant reserves room for group buffs even when a host also knows many single breaks.
+      const preferred=fits.find(row=>requestedIds.has(row.id) && requested.some(s=>s.skillId===row.id && s.side==='ally' && s.rootTarget==='Single')) ||
+        fits.find(row=>row.ally && !row.group && offensive.has(row.id)) || fits.find(row=>requestedIds.has(row.id));
+      const groupFirst=[...(preferred?[preferred]:[]),...fits.filter(row=>row.group),...fits];
+      add([wrapper],groupFirst);
+      for(const grant of grants){
+        const family=fits.filter(row=>grant.triggerSkillIds.includes(row.id));
+        if(family.length){
+          const packageRows=[...(preferred?[preferred]:[]),...family];
+          add([wrapper],packageRows,false,null,5);
+          add([wrapper],packageRows,false,grant,5);
+        }
+      }
+      add([wrapper],fits);
+      add([wrapper],fits.filter(row=>offensive.has(row.id)));
+      add([wrapper],groupFirst.filter((row,index,all)=>all.findIndex(x=>x.id===row.id)===index).slice(0,2));
+      const attacks=(prep.active || []).filter(skill=>model.supportSelectorAllows(wrapper,skill.id))
+        .sort((a,b)=>(b.mag || 0)-(a.mag || 0) || (a.cost || 0)-(b.cost || 0));
+      if(fits.length)for(const attack of new Set([attacks[0],attacks.find(skill=>prep.free.has(skill.id))])){
+        if(attack)add([wrapper],[preferred || fits[0]],false,null,1,attack.id);
+      }
+      for(const inner of wrappers.filter(inner=>model.supportSelectorAllows?.(wrapper,inner))){
+        if(groupFirst.filter(row=>model.supportSelectorAllows?.(inner,row.id,[wrapper])).length>=2)add([wrapper,inner],groupFirst);
+      }
+    }
+    if(prep.legal?.has(401140))add([],[],true);
+    add([],rows.filter(row=>requestedIds.has(row.id)));
+    for(const row of rows.filter(row=>requestedIds.has(row.id)))add([],[row]);
+    add([],rows.filter(row=>row.group));
+    for(const grant of grants)add([],rows.filter(row=>row.group),false,grant);
+    for(const row of rows.filter(row=>row.group))add([],[row]);
+    add([],rows.filter(row=>offensive.has(row.id)));
+    cache.set(key,plans);
+    return plans;
+  };
+}
+// Match the opening extra-action passive to commands this particular host can learn.
+function supportGrantGear(catalog,model){
+  const grants=new Map();
+  if(typeof CompanionPassives!=='undefined')for(const item of catalog.equipment || []){
+    const rows=CompanionPassives.actionGrantSources?.(catalog,{passiveIds:item.passiveIds}) || [];
+    if(rows.length)grants.set(item.id,rows);
+  }
+  return (characterId,visionId)=>{
+    const matching=new Set();
+    if(!grants.size)return matching;
+    const prep=model.prep(characterId,visionId),legal=new Set((prep.supportProviders || []).map(row=>row.skillId));
+    for(const [id,rows] of grants)if(rows.some(row=>row.triggerSkillIds.some(skill=>legal.has(skill))))matching.add(id);
+    return matching;
+  };
+}
 // A kept recipient needs legal providers across the roster before an expensive damage-gear search.
 // Build a small stock-safe portfolio using actual unlocked commands, opening passives and initiative.
-function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssignments) {
+function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssignments,commandPlans,grantGear) {
   const hosts=new Map(catalog.characters.map(host=>[host.id,host]));
+  const items=new Map(catalog.equipment.map(item=>[item.id,item]));
   const paid=new Map([...catalog.skills,...catalog.passives,...catalog.masterSkills].map(source=>[source.id,source]));
   const roster=snapshot.characters.filter(c=>Companion.joined(c) && hosts.has(c.id) && !options.fixedBuilds[c.id]);
   const gearGoal=Companion.priorityGoal(catalog,['Agility','HitPoint','PhysicalDefense','MagicalDefense','MagicPoint','PhysicalAttack','MagicalAttack']);
@@ -33,16 +170,20 @@ function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssi
   function gearFor(id,stock) {
     const key=JSON.stringify([...stock]);
     if(!gearCache.has(key)){
-      const shared=new Map(stock),sets=new Map();
+      const shared=new Map(stock),sharedDamage=new Map(stock),sets=new Map();
       for(const host of roster){
         const native=hosts.get(host.id);
+        const magicFirst=(native.stats?.Intelligence || 0)>(native.stats?.Attack || 0);
+        const damageGoal=Companion.priorityGoal(catalog,magicFirst?['MagicalAttack','PhysicalAttack','Agility','MagicPoint']:
+          ['PhysicalAttack','MagicalAttack','Agility','MagicPoint']);
         const openers=new Map(catalog.equipment.map(item=>[item.id,model.requestedPassives(host.id,item.passiveIds || []).filter(s=>!s.blockedReason)]));
-        function chooseGear(available) {
+        function chooseGear(available,goal=gearGoal,extra=new Set()) {
           const gear={weaponId:-1,armorId:-1,accessoryIds:[]},covered=new Set();
           function take(slot) {
             const eligible=catalog.equipment.filter(item=>(available.get(item.id) || 0)>0 && Companion.eligible(item,native,slot));
             const newOpeners=item=>openers.get(item.id).filter(source=>!covered.has(source.status)).length;
-            eligible.sort((a,b)=>newOpeners(b)-newOpeners(a) || Companion.score(b,gearGoal)-Companion.score(a,gearGoal) || a.id-b.id);
+            eligible.sort((a,b)=>Number(extra.has(b.id))-Number(extra.has(a.id)) || newOpeners(b)-newOpeners(a) ||
+              Companion.score(b,goal)-Companion.score(a,goal) || a.id-b.id);
             const item=eligible[0];if(!item)return -1;
             available.set(item.id,available.get(item.id)-1);
             for(const source of openers.get(item.id))covered.add(source.status);
@@ -56,11 +197,15 @@ function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssi
         const allocated=chooseGear(shared),preferred=chooseGear(new Map(stock));
         const variants=[allocated];
         if(JSON.stringify(preferred)!==JSON.stringify(allocated))variants.push(preferred);
-        sets.set(host.id,variants);
+        const damageGear=chooseGear(new Map(stock),damageGoal);
+        if(!variants.some(gear=>JSON.stringify(gear)===JSON.stringify(damageGear)))variants.push(damageGear);
+        const allocatedDamage=chooseGear(sharedDamage,damageGoal);
+        if(!variants.some(gear=>JSON.stringify(gear)===JSON.stringify(allocatedDamage)))variants.push(allocatedDamage);
+        sets.set(host.id,{variants,withGrant:ids=>chooseGear(new Map(stock),gearGoal,ids)});
       }
       gearCache.set(key,sets);
     }
-    return gearCache.get(key).get(id) || [];
+    return gearCache.get(key).get(id);
   }
   return (characterId,stock,heldVisions,allowEvaluation=()=>true)=>{
     const optionsByVision=[];
@@ -102,12 +247,34 @@ function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssi
       const signature=[...opens].sort().join(',')+'|'+profiles.join(',');
       optionsByVision.push({visionId,sourceIds:[...new Set(sourceIds)],signature,openings:opens.size,coverage:coverage.size,
         multi:Math.max(0,...[...packets.values()].map(group=>group.length)),attack,saved:visionId===saved.equipment?.visionId});
+      for(const plan of commandPlans(characterId,visionId)){
+        if(!plan.selectors.length && !plan.group && !plan.bonus && !plan.value)continue;
+        const cost=plan.ids.reduce((total,id)=>total+(paid.get(id)?.equipCost || 0),0);
+        const coverage=new Set([...opens,...plan.statuses.filter(status=>commands.some(source=>source.status===status))]);
+        optionsByVision.push({visionId,sourceIds:[...new Set([...plan.ids,...sourceIds])],
+          signature:signature+'|'+plan.selectors.join(',')+'|'+plan.statuses.join(',')+'|'+plan.bonus+'|'+(plan.grantSkillId || ''),
+          openings:opens.size,coverage:coverage.size,multi:plan.selectors.length?plan.skills.length:1,
+          commandPlan:plan,cost,attack,saved:visionId===saved.equipment?.visionId});
+      }
     }
     optionsByVision.sort((a,b)=>b.coverage-a.coverage || b.openings-a.openings || b.multi-a.multi || b.attack-a.attack || a.visionId-b.visionId);
     const seen=new Set(),unique=optionsByVision.filter(plan=>{
       if(seen.has(plan.signature))return false;seen.add(plan.signature);return true;
     });
-    const plans=[...new Set([...unique.slice(0,7),optionsByVision.find(p=>p.visionId===-1),optionsByVision.find(p=>p.saved),...optionsByVision.slice(0,3)].filter(Boolean))];
+    const commandRank=(a,b)=>b.coverage-a.coverage || b.commandPlan.group-a.commandPlan.group ||
+      b.commandPlan.value-a.commandPlan.value || b.multi-a.multi || a.cost-b.cost || b.attack-a.attack || a.visionId-b.visionId;
+    const commandOptions=optionsByVision.filter(p=>p.commandPlan).sort(commandRank);
+    const classic=unique.filter(p=>!p.commandPlan);
+    const attacker=[...optionsByVision].filter(p=>!p.commandPlan).sort((a,b)=>b.attack-a.attack || a.visionId-b.visionId)[0];
+    const plans=[...new Set([classic[0],commandOptions.find(p=>p.commandPlan.selectors.length && p.commandPlan.group),
+      commandOptions.find(p=>p.commandPlan.selectors.length && p.commandPlan.skills.length<=4),
+      commandOptions.find(p=>p.commandPlan.attackId),
+      commandOptions.find(p=>p.commandPlan.bonus),commandOptions.find(p=>p.commandPlan.grantSkillId),
+      attacker && {...attacker,sourceIds:[]},
+      commandOptions.find(p=>p.commandPlan.group && !p.commandPlan.selectors.length),
+      commandOptions.find(p=>p.commandPlan.value && !p.commandPlan.group && !p.commandPlan.selectors.length),
+      ...classic.slice(0,7),...commandOptions.filter(p=>p.commandPlan.selectors.length).slice(0,3),
+      classic.find(p=>p.visionId===-1),optionsByVision.find(p=>p.saved),...classic.slice(0,3)].filter(Boolean))];
     const result=[];
     if(saved.equipment && !heldVisions.has(saved.equipment.visionId) &&
       !Companion.validPlan(catalog,snapshot,characterId,saved.equipment,options.fixedBuilds,false)){
@@ -120,18 +287,28 @@ function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssi
         if(evaluation.valid)result.push({...args,evaluation});
       }
     }
-    for(const gear of gearFor(characterId,stock))for(const plan of plans){
-      const {visionId}=plan,equipment={...gear,visionId};
-      const base=CompanionStats.characterStats(catalog,snapshot,characterId,equipment,[]);
-      const skills=[];let room=base.skillBudget;
-      for(const id of plan.sourceIds){
-        const cost=paid.get(id)?.equipCost;
-        if(Number.isFinite(cost) && cost<=room && skills.length<base.maxSkillSlots){skills.push(id);room-=cost;}
+    const gearOptions=gearFor(characterId,stock),tried=new Set();
+    for(const plan of plans){
+      const extra=grantGear(characterId,plan.visionId);
+      const gears=extra.size && plan.commandPlan?[gearOptions.withGrant(extra),...gearOptions.variants]:gearOptions.variants;
+      for(const gear of gears){
+        const {visionId}=plan,equipment={...gear,visionId};
+        const base=CompanionStats.characterStats(catalog,snapshot,characterId,equipment,[]);
+        const gearPassives=new Set(Companion.equipmentIds(equipment).flatMap(id=>items.get(id)?.passiveIds || []));
+        const skills=[];let room=base.skillBudget;
+        for(const id of plan.sourceIds){
+          if(gearPassives.has(id))continue;
+          const cost=paid.get(id)?.equipCost;
+          if(Number.isFinite(cost) && cost<=room && skills.length<base.maxSkillSlots){skills.push(id);room-=cost;}
+        }
+        if(plan.commandPlan && !plan.commandPlan.ids.every(id=>skills.includes(id)))continue;
+        const key=visionId+':'+JSON.stringify(gear)+':'+skills.join(',');
+        if(tried.has(key))continue;tried.add(key);
+        const args={characterId,visionId,equipment};
+        if(!allowEvaluation())return result;
+        const evaluation=evaluate({...args,lockedSkillIds:skills,quickSearch:true,jointAbilityBudget:4});
+        if(evaluation?.valid)result.push({...args,evaluation});
       }
-      const args={characterId,visionId,equipment};
-      if(!allowEvaluation())return result;
-      const evaluation=evaluate({...args,lockedSkillIds:skills,quickSearch:true,jointAbilityBudget:4});
-      if(evaluation?.valid)result.push({...args,evaluation});
     }
     return result;
   };
@@ -575,7 +752,40 @@ self.onmessage = async event => {
       if(bundle.length>1)trials.unshift(bundle);
       return trials.slice(0,6);
     };
-    const focused=Object.keys(options.fixedBuilds || {}).length>0 && Object.values(options.effectRequests || {}).some(rows=>rows?.length);
+    const commandPlans=supportLoadouts(catalog,model,options.goals || ['damage']);
+    const grantGear=supportGrantGear(catalog,model);
+    const supportAssignments=member=>{
+      if(!model.supportSelectorAllows)return [];
+      const plans=commandPlans(member.characterId,member.visionId);
+      const known=new Set(member.evaluation.equippedSkillIds || []);
+      const missing=plans.filter(p=>p.ids.some(id=>!known.has(id)) &&
+        p.ids.length<=(member.evaluation.maxSkillSlots ?? Infinity) &&
+        p.ids.reduce((total,id)=>total+(paidSources.get(id)?.equipCost || 0),0)<=(member.evaluation.skillBudget ?? Infinity));
+      const ranked=missing.sort((a,b)=>b.coverage-a.coverage || b.group-a.group || b.value-a.value || b.skills.length-a.skills.length);
+      return [...new Set([ranked.find(p=>p.selectors.length && p.group),ranked.find(p=>p.bonus),
+        ranked.find(p=>p.grantSkillId),ranked.find(p=>p.attackId),
+        ranked.find(p=>p.group && !p.selectors.length),ranked.find(p=>p.selectors.length && !p.group),ranked.find(p=>p.selectors.length),...ranked.slice(0,2)]
+        .filter(Boolean).map(p=>p.ids))];
+    };
+    const supportProfile=evaluation=>{
+      const sources=(evaluation.supportProviders || []).filter(row=>!row.blockedReason && row.rootTarget!=='Self');
+      const groups=new Set(sources.filter(source=>source.side==='ally' && ['Group','All'].includes(source.rootTarget)).map(s=>s.status));
+      let immediate=0;
+      for(const selector of evaluation.supportSelectorIds || []){
+        const compatible=sources.filter(row=>model.supportSelectorAllows(selector,row.skillId));
+        if(new Set(compatible.map(row=>row.skillId)).size<2 &&
+          !(compatible.length && model.supportSelectorAllows(selector,evaluation.skillId)))continue;
+        const statuses=new Set(compatible.map(row=>row.status));
+        immediate=Math.max(immediate,Math.min(2,statuses.size));
+      }
+      const passives=[...(evaluation.alwaysPassiveIds || []),...(evaluation.passiveIds || [])];
+      const extra=typeof CompanionPassives!=='undefined' && CompanionPassives.actionGrantSources?.(catalog,{passiveIds:passives})
+        .some(grant=>grant.triggerSkillIds.some(id=>sources.some(row=>row.skillId===id)));
+      return {group:Math.min(4,groups.size),immediate,extra:Number(!!extra),single:Number((evaluation.supportActions || []).some(a=>
+        a.rootTarget==='Single' && ['damagePercent','statPercent'].includes(a.kind))),enabler:Number((evaluation.supportActions || []).some(a=>a.kind==='bonusPhase'))};
+    };
+    const focused=Object.keys(options.fixedBuilds || {}).length>0 && typeof model.supportSelectorAllows==='function' &&
+      typeof Companion!=='undefined' && typeof CompanionStats!=='undefined';
     const preparedModels=new Map();
     const requestedLoadout=member=>{
       const {characterId,visionId,equipment}=member;
@@ -597,7 +807,7 @@ self.onmessage = async event => {
     };
     const scoreParty=(members,context={})=>{
       activity(null,{stage:'Scoring '+members.length+' party members'});
-      const result=model.evaluateParty(members,{...context,requestedOnly:focused && !context.finalist,onSearchProgress:part=>activity(null,part)});
+      const result=model.evaluateParty(members,{...context,onSearchProgress:part=>activity(null,part)});
       partyChecks++;return result;
     };
     announce(phase);
@@ -637,7 +847,9 @@ self.onmessage = async event => {
       evaluate:evaluateMember,
       requestedLoadout,
       providerAssignments,
-      ...(focused?{supportCandidates:providerCandidates(catalog,snapshot,model,options,evaluateMember,providerAssignments)}:{}),
+      supportAssignments,supportProfile,
+      supportGearIds:grantGear,
+      ...(focused?{supportCandidates:providerCandidates(catalog,snapshot,model,options,evaluateMember,providerAssignments,commandPlans,grantGear)}:{}),
       evaluateGear:(args,seed)=>evaluateMember({...args,equippedSkillIds:seed.equippedSkillIds,fixedRoute:seed}),
       refine:evaluateMember,evaluateParty:scoreParty,
       enemy,options

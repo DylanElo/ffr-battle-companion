@@ -1,6 +1,6 @@
-import {h} from './build-details.js?v=15';
-import {describeAbility} from './piece-details.js?v=4';
-import {renderResultExplanations} from './result-explanations.js?v=10';
+import {h} from './build-details.js?v=17';
+import {describeAbility} from './piece-details.js?v=6';
+import {renderResultExplanations} from './result-explanations.js?v=11';
 
 const n = value => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits: 1}) : '—';
 const score = value => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumSignificantDigits: 4}) : '—';

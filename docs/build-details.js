@@ -6,28 +6,38 @@ const number = value => Number.isFinite(Number(value)) ? Number(value) : 0;
 const n = value => number(value).toLocaleString(undefined, { maximumFractionDigits: 1 });
 const whole = value => Math.round(number(value)).toLocaleString();
 const labels = { PhysicalAttack: 'ATK', MagicalAttack: 'MAG', PhysicalDefense: 'DEF', MagicalDefense: 'MDEF',
-  HitPoint: 'HP', MaxHitPoint: 'HP', MagicPoint: 'MP', MaxMagicPoint: 'MP', Strength: 'STR', Defence: 'STA',
-  Intelligence: 'INT', Mind: 'SPR', Agility: 'SPD', Divine: 'Divine' };
+  HitPoint: 'HP', MaxHitPoint: 'HP', MagicPoint: 'MP', MaxMagicPoint: 'MP', Attack: 'ATK', Defence: 'DEF',
+  Intelligence: 'MAG', Mind: 'MDEF', Agility: 'SPD', Divine: 'Divine' };
 const lookup = (indexes, kind, id) => indexes[kind]?.get(Number(id));
 const ability = (indexes, id) => lookup(indexes, 'skills', id) || lookup(indexes, 'passives', id) || lookup(indexes, 'masterSkills', id);
 export function partySupportPolicies(evaluated) {
   return Array.isArray(evaluated.supportPolicies) ? evaluated.supportPolicies : evaluated.supportUsed ? [evaluated.supportUsed] : [];
 }
-export function supportMoves(member,policies,indexes) {
+export function supportMoves(member,policies,indexes,supportTurns=[]) {
   const ev=member.evaluation || {}, recorded=list(ev.resourceEvents), moves=new Map();
+  const turnActions=supportTurns.filter(turn=>Number(turn.characterId)===Number(member.characterId))
+    .flatMap(turn=>turn.actions.filter(action=>action.support!==false));
+  const options=[...list(ev.rolePolicy),...list(ev.roleActions),...list(ev.supportActions)];
+  function add(cast,role,conditional) {
+    const id=Number(cast.skillId),skill=lookup(indexes,'skills',id);
+    const mp=cast.mpCost ?? options.find(a=>a.skillId===id)?.mpCost ?? skill?.cost;
+    const key=String(id)+'/'+role;
+    const move=moves.get(key) || {id,name:skill?.name || `Skill #${id}`,role,conditional,mpCosts:[]};
+    if(mp!=null && Number.isFinite(Number(mp)) && !move.mpCosts.includes(Number(mp)))move.mpCosts.push(Number(mp));
+    moves.set(key,move);
+  }
+  for(const cast of turnActions)add(cast,'Support',true);
   for(const policy of policies.filter(p=>Number(p.characterId)===Number(member.characterId))){
+    if(policy.kind==='opener')continue;
     const kinds={healer:['ally-heal'],protector:['ally-protection'],combined:['ally-heal','ally-protection'],buff:['ally-buff']}[policy.kind];
-    const casts=kinds?recorded.filter(e=>kinds.includes(e.kind) && (e.kind!=='ally-buff' || e.skillId===policy.skillId)):[];
+    const requested=policy.kind==='requested';
+    const casts=requested?recorded.filter(e=>e.requested && e.skillId===policy.skillId):
+      kinds?recorded.filter(e=>kinds.includes(e.kind) && (e.kind!=='ally-buff' || e.skillId===policy.skillId)):[];
+    if(requested && !casts.length && turnActions.some(cast=>cast.skillId===policy.skillId))continue;
     for(const cast of casts.length?casts:[policy]){
-      const id=Number(cast.skillId),skill=lookup(indexes,'skills',id);
-      const options=[...list(ev.rolePolicy),...list(ev.roleActions),...list(ev.supportActions)];
-      const mp=cast.mpCost ?? options.find(a=>a.skillId===id)?.mpCost ?? skill?.cost;
-      const role={'ally-heal':'Healing','ally-protection':'Protection','ally-buff':'Buff'}[cast.kind] ||
+      const role=requested?'Support':{'ally-heal':'Healing','ally-protection':'Protection','ally-buff':'Buff'}[cast.kind] ||
         {healer:'Healing',protector:'Protection',combined:'Healing / protection',buff:'Buff'}[policy.kind] || 'Support';
-      const key=String(id)+'/'+role;
-      const move=moves.get(key) || {id,name:skill?.name || `Skill #${id}`,role,conditional:!!kinds,mpCosts:[]};
-      if(mp!=null && Number.isFinite(Number(mp)) && !move.mpCosts.includes(Number(mp)))move.mpCosts.push(Number(mp));
-      moves.set(key,move);
+      add(cast,role,requested || !!kinds);
     }
   }
   return [...moves.values()];

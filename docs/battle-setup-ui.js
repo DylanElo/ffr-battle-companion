@@ -1,4 +1,4 @@
-import {h} from './build-details.js?v=15';
+import {h} from './build-details.js?v=17';
 
 export function scenarioDifference(character,team,enemyName,saveDifficulty) {
   if (!character || !team) return '';
@@ -61,7 +61,36 @@ export function partyBattleSetup({people, characters, choices, plans, fixed, bus
   </details>`;
 }
 
-export function effectCoverageDetails(rows, indexes, choices, debuffOutcome, policies = []) {
+export function supportTurnDetails(turns, indexes, enemy) {
+  if (!turns?.length) return '';
+  const actorName = id => indexes.characters.get(Number(id))?.name || `Character #${id}`;
+  const skillName = id => indexes.skills.get(Number(id))?.name || `Ability #${id}`;
+  const nameList = new Intl.ListFormat('en', {style:'long', type:'conjunction'});
+  function renderTurn(turn) {
+    const wrappers = turn.wrappers?.length ? turn.wrappers.map(wrapper =>
+      skillName(wrapper.skillId) + (wrapper.mpCost > 0 ? ` (${wrapper.mpCost} MP)` : '')) : turn.wrapperIds.map(skillName);
+    const before = turn.beforeCharacterIds.map(actorName);
+    const timing = before.length ? `Before ${nameList.format(before)} ${before.length === 1 ? 'acts' : 'act'}`
+      : 'No other living ally had a normal turn left this round';
+    return `<article class="support-turn"><header><h4>Round ${h(turn.round)} · ${h(actorName(turn.characterId))}${wrappers.length ? ' · '+h(wrappers.join(' → ')) : ''}</h4>
+      ${Number.isFinite(turn.mpSpent) ? `<span>${h(turn.mpSpent)} MP total</span>` : ''}</header>
+      ${turn.grantSkillId > 0 ? `<p>Extra action after ${h(skillName(turn.grantSkillId))}</p>` : ''}
+      <p>${h(timing)}</p><ol>${turn.actions.map(action => {
+        const targets = action.targetIds.map(id => action.side === 'enemy'
+          ? (enemy?.name && String(enemy.id) === String(id) ? enemy.name : `Enemy #${id}`) : actorName(id));
+        return `<li><b>${h(skillName(action.skillId))}</b> ${targets.length ? 'on '+h(nameList.format(targets)) : '· No recipient'}${action.landed === false ? ' · Missed' : ''}
+          ${Number.isFinite(action.mpCost) ? `<span class="support-cost">${h(action.mpCost)} MP</span>` : ''}</li>`;
+      }).join('')}</ol></article>`;
+  }
+  const openingRound = turns[0].round;
+  const later = turns.filter(turn => turn.round !== openingRound);
+  return `<section class="support-turns"><h3>Support action sequence</h3>
+    <p class="coverage-note">Cast order, targets and MP spent in one simulated fight.</p>
+    ${turns.filter(turn => turn.round === openingRound).map(renderTurn).join('')}
+    ${later.length ? `<details class="result-disclosure" data-keep="later-support-turns"><summary data-key="later-support-turns">Later support turns (${h(later.length)})</summary>${later.map(renderTurn).join('')}</details>` : ''}</section>`;
+}
+
+export function effectCoverageDetails(rows, indexes, choices, debuffOutcome, policies = [], completeSetupCoverage = {}) {
   if (!rows?.length) return '';
   const effects = new Map(choices.map(effect => [effect.status, effect]));
   const nameOf = row => effects.get(row.status)?.name || row.status;
@@ -85,6 +114,10 @@ export function effectCoverageDetails(rows, indexes, choices, debuffOutcome, pol
   function recipient(id, requests) {
     const name = indexes.characters.get(id)?.name || '#' + id;
     const active = requests.filter(row => row.state === 'covered' || row.state === 'partial');
+    const joint = completeSetupCoverage?.[id];
+    const showJoint = requests.length > 1 && Array.isArray(joint) && joint.length > 0 && joint.every(Number.isFinite);
+    const cell = value => `<td class="${value === 1 ? 'coverage-full' : 'coverage-partial'}">${percent(value)}</td>`;
+    const roundRates = rates => rates.map((share,i) => 'Round ' + (i+1) + ' · ' + percent(share)).join(' / ');
     const shortages = new Map();
     for (const row of requests.filter(row => !active.includes(row))) {
       const source = sources(row), key = JSON.stringify([row.state, row.reason, source]);
@@ -92,17 +125,18 @@ export function effectCoverageDetails(rows, indexes, choices, debuffOutcome, pol
       shortages.get(key).names.push(nameOf(row));
     }
     const partials = active.filter(row => row.state === 'partial' && row.roundCoverage?.length);
-    const casts = policies.filter(policy => policy.rounds?.length && active.some(row => row.providers?.some(provider =>
+    const casts = policies.filter(policy => policy.kind !== 'opener' && policy.rounds?.length && active.some(row => row.providers?.some(provider =>
       provider.supplied && provider.characterId === policy.characterId && provider.skillId === policy.skillId)));
     return `<section class="coverage-recipient"><header><h4>Before ${h(name)} acts</h4><span>${active.length} of ${requests.length} supplied</span></header>
-      ${active.length ? `<table class="coverage-table" aria-label="Effect timing before ${h(name)} acts"><thead><tr><th scope="col">Effect and source</th><th scope="col">First turn</th><th scope="col">All rounds</th></tr></thead><tbody>${active.map(row => {
+      ${active.length || showJoint ? `<table class="coverage-table" aria-label="Effect timing before ${h(name)} acts"><thead><tr><th scope="col">Effect and source</th><th scope="col">First turn</th><th scope="col">All rounds</th></tr></thead><tbody>
+        ${showJoint ? `<tr class="coverage-joint"><th scope="row">All requested effects together</th>${cell(joint[0])}${cell(joint.reduce((sum,rate)=>sum+rate,0)/joint.length)}</tr>` : ''}${active.map(row => {
         const first = row.roundCoverage?.[0], overall = row.totalActions > 0 ? row.coveredActions / row.totalActions : null;
-        const cell = value => `<td class="${value === 1 ? 'coverage-full' : 'coverage-partial'}">${percent(value)}</td>`;
         return `<tr><th scope="row">${h(nameOf(row))}<small>${h(sources(row))}</small></th>${cell(first)}${cell(overall)}</tr>`;
       }).join('')}</tbody></table>` : ''}
       ${[...shortages.values()].map(group => `<div class="coverage-shortage"><span>${h(({late:'Applied too late', unavailable:'Unavailable', unmet:'Unmet'})[group.state] || 'Unmet')}</span><div><strong>${h(group.names.join(', '))}</strong>${group.reason ? `<p>${h(group.reason)}</p>` : ''}${group.source ? `<small>${h(group.source)}</small>` : ''}</div></div>`).join('')}
-      ${partials.length || casts.length ? `<details class="coverage-rounds" data-keep="effect-rounds-${id}"><summary data-key="effect-rounds-${id}">Round-by-round timing</summary>
-        ${partials.map(row => `<p><b>${h(nameOf(row))}</b> · ${h(row.roundCoverage.map((share,i) => 'Round ' + (i+1) + ' · ' + percent(share)).join(' / '))}</p>`).join('')}
+      ${showJoint || partials.length || casts.length ? `<details class="coverage-rounds" data-keep="effect-rounds-${id}"><summary data-key="effect-rounds-${id}">Round-by-round timing</summary>
+        ${showJoint ? `<p><b>All requested effects together</b> · ${h(roundRates(joint))}</p>` : ''}
+        ${partials.map(row => `<p><b>${h(nameOf(row))}</b> · ${h(roundRates(row.roundCoverage))}</p>`).join('')}
         ${casts.length ? `<h5>Support casts in one sample</h5><ul>${casts.map(cast => {
           const actor = indexes.characters.get(Number(cast.characterId))?.name || '#' + cast.characterId;
           const move = indexes.skills.get(Number(cast.skillId))?.name || '#' + cast.skillId;

@@ -1,5 +1,5 @@
-import {h} from './build-details.js?v=15';
-import {encounterSummary} from './encounter-ui.js?v=4';
+import {h} from './build-details.js?v=17';
+import {encounterSummary} from './encounter-ui.js?v=6';
 
 const list = value => Array.isArray(value) ? value : [];
 const numeric = value => typeof value === 'number' && Number.isFinite(value);

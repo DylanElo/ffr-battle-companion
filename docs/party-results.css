@@ -44,6 +44,7 @@
 .coverage-table small { display: block; color: var(--dim); font-weight: 400; font-size: .8rem; line-height: 1.35; }
 .coverage-table td { font-weight: 650; }
 .coverage-full { color: var(--good); }
+.coverage-joint { background: var(--panel-tint); }
 .coverage-partial { color: var(--gold); }
 .coverage-shortage { display: flex; align-items: baseline; gap: .3rem .8rem; margin: 0 .85rem; padding: .65rem 0; border-top: 1px solid var(--line); font-size: .9rem; }
 .coverage-shortage > span { color: var(--warn); font-size: .78rem; font-weight: 650; }
@@ -53,6 +54,16 @@
 .coverage-rounds p { margin: 0 0 .6rem; font-size: .85rem; }
 .coverage-rounds h5 { margin: .3rem 0; font-size: .85rem; }
 .coverage-rounds ul { padding-left: 1.2rem; font-size: .85rem; }
+.party-result .support-turns { margin: 1.4rem 0 .85rem; }
+.support-turns h3 { font-size: 1.18rem; }
+.support-turn { margin: .6rem 0; padding: .65rem .85rem; border-left: 2px solid var(--gold); background: var(--panel); }
+.support-turn header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .2rem .8rem; }
+.support-turn h4 { font-size: 1rem; }
+.support-turn header span, .support-turn p, .support-cost { font-size: .82rem; color: var(--dim); }
+.support-turn p { margin: .2rem 0; }
+.support-turn ol { margin: .5rem 0 0; padding-inline-start: 1.5rem; font-size: .9rem; }
+.support-turn li + li { margin-top: .2rem; }
+.support-cost { white-space: nowrap; margin-inline-start: .35rem; }
 .party-result .member { margin: .5rem 0 1rem; padding: .85rem 1rem; }
 .party-result .member[hidden] { display: none; }
 .party-result .member-who { border-bottom: 1px solid var(--line); padding-bottom: .5rem; }

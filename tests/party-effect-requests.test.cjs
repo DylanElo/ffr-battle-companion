@@ -152,6 +152,31 @@ test('Nichol’s group formations occupy different normal turns and a paid forma
   assert.equal(party.supportPolicies.filter(policy => policy.kind === 'requested').length, 2);
 });
 
+test('a complete setup counts only samples where both providers beat the same recipient', () => {
+  const units = [{ speed: 100, equipped: [assail] }, { speed: 100, equipped: [charge] }, { speed: 100 }];
+  const fight = forecast(units, { 3: ['OffensiveFormation', 'ChargeFormation'] }, { rounds: 2 });
+  const [first, second] = fight.completeSetupCoverage[3];
+  const individual = fight.effectCoverage.map(row => row.roundCoverage[0]);
+  assert.ok(first > 0 && first < Math.min(...individual), JSON.stringify({ first, individual }));
+  assert.equal(second, 1);
+  assert.deepEqual(Object.keys(fight.completeSetupCoverage), ['3']);
+});
+
+test('a restored normal selection competes with the ally who just received Haste', () => {
+  const requested = { 2: ['Haste', 'BreathRecoveryFormation', 'IronWallFormation'] };
+  const run = speed => forecast([
+    { speed, mp: 700, innate: [1509], equipped: [400650, 405080, 405110, 230130] }, { speed: 100 },
+  ], requested, { rounds: 1, initiativeJitter: false });
+  for (const [speed, expected] of [[115, 0], [500, 1]]) {
+    const fight = run(speed), [initial, refund] = fight.supportOpeners;
+    assert.deepEqual(initial.beforeCharacterIds, [2]);
+    assert.ok(initial.actions.some(action => action.skillId === 230130));
+    assert.equal(refund.grantSkillId, 405080);
+    assert.equal(refund.beforeCharacterIds.includes(2), Boolean(expected));
+    assert.deepEqual(fight.completeSetupCoverage[2], [expected]);
+  }
+});
+
 test('a slower provider misses the opening window and covers the following rounds', () => {
   const party = forecast([{ speed: 1, equipped: [faith] }, { speed: 2000 }], { 2: ['IntelligenceUp'] }, { rounds: 3 });
   const [row] = party.effectCoverage;
