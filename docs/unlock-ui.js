@@ -6,11 +6,14 @@ const n = value => Number.isFinite(value) ? value.toLocaleString(undefined, {max
 const score = value => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumSignificantDigits: 4}) : '—';
 const labels = {HitPoint: 'HP', MagicPoint: 'MP', MaxHitPoint: 'HP', MaxMagicPoint: 'MP', Attack: 'ATK', Defence: 'DEF', Intelligence: 'MAG', Mind: 'MDEF', Agility: 'SPD', Divine: 'Divine', EquipCost: 'AP budget'};
 
+/** A permanent stat reward in player terms, e.g. "+10 MDEF (permanent)". `parameterNames` is CompanionStats.parameterNames. */
+export function parameterReward(reward, parameterNames = {}) {
+  const key = parameterNames[reward.id];
+  return `${reward.value > 0 ? '+' : ''}${n(reward.value)} ${labels[key] || key || `parameter #${reward.id}`} (permanent)`;
+}
+
 function rewardText(reward, indexes, parameterNames) {
-  if (reward.type === 'BaseParameter') {
-    const key = parameterNames[reward.id];
-    return `${reward.value > 0 ? '+' : ''}${n(reward.value)} ${labels[key] || key || `parameter #${reward.id}`} (permanent)`;
-  }
+  if (reward.type === 'BaseParameter') return parameterReward(reward, parameterNames);
   const ability = describeAbility(reward.id, indexes);
   return ability ? `${ability.name}${ability.text ? ': ' + ability.text : ''}` : `${reward.type} #${reward.id}`;
 }

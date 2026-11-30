@@ -9,7 +9,7 @@ import {equippableAbilities, abilityLoad, canEquip, validateAbilities, validateP
 import {describeItem, describeAbility} from './piece-details.js?v=6';
 import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=7';
 import {renderResultExplanations} from './result-explanations.js?v=11';
-import {renderUnlockRecommendations} from './unlock-ui.js?v=11';
+import {renderUnlockRecommendations, parameterReward} from './unlock-ui.js?v=12';
 import {buildMetric,buildActionChoices,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=6';
 import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=6';
 import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=6';
@@ -239,8 +239,11 @@ function skillItem(s, got = false) {
   const meta = skillMeta(s);
   return `<li class="${got ? 'got' : ''}"><b>${h(s.name)}</b> ${meta ? `<span class="meta">${h(meta)}</span>` : ''}${s.desc ? `<p>${h(description(s,index))}</p>` : ''}</li>`;
 }
-const grantName = r => r.type === 'ActiveSkill' ? name('skills', r.id) : r.type === 'PassiveSkill' ? name('passives', r.id) : `${r.type} #${r.id}`;
-const grantDesc = r => description((r.type === 'ActiveSkill' ? index.skills : index.passives).get(r.id),index);
+// Awakening and Sync rewards: abilities, Spirits and permanent stat gains, named as the player sees them.
+const GRANT_TABLES = {ActiveSkill: 'skills', PassiveSkill: 'passives', MasterSkill: 'masterSkills'};
+const grantName = r => r.type === 'BaseParameter' ? parameterReward(r, globalThis.CompanionStats.parameterNames)
+  : GRANT_TABLES[r.type] ? name(GRANT_TABLES[r.type], r.id) : `${r.type} #${r.id}`;
+const grantDesc = r => GRANT_TABLES[r.type] ? description(index[GRANT_TABLES[r.type]].get(r.id), index) : '';
 const perspectivePicker = id => `<label class="check">Mastery for <select id="${id}">${recruited().map(c => opt(c.id, name('characters', c.id), c.id === ui.perspective)).join('')}</select></label>`;
 // Browsers can't open a folder by path, so show it with a Copy button. Keep the plain file input:
 // Chrome's showOpenFilePicker refuses AppData ("contains system files"), which is where saves live.

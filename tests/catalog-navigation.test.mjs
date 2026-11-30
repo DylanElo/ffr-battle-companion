@@ -64,3 +64,17 @@ test('Finder shows and searches the player-facing basis for ratio, resource and 
     assert.ok(entry.searchText.includes(basis.toLowerCase()));
   }
 });
+
+test('every Awakening and Sync reward reads as an ability, a Spirit or a permanent stat gain',async()=>{
+  const {parameterReward}=await import('../docs/unlock-ui.js');
+  const ctx=vm.createContext({index,description,parameterReward,globalThis:{CompanionStats:require('../docs/stats.js')},
+    name:(key,id)=>index[key].get(Number(id))?.name ?? `Unknown #${id}`});
+  vm.runInContext(app.slice(app.indexOf('const GRANT_TABLES'),app.indexOf('const perspectivePicker'))+';this.grantName=grantName;this.grantDesc=grantDesc;',ctx);
+  const rows=catalog.visions.flatMap(v=>core.mastery(v,null,1001).rows);
+  for(const row of rows)assert.doesNotMatch(ctx.grantName(row),/BaseParameter|MasterSkill|#\d/,JSON.stringify(row));
+  assert.equal(ctx.grantName({type:'BaseParameter',id:8,value:10}),'+10 MDEF (permanent)');
+  assert.equal(ctx.grantName({type:'BaseParameter',id:11,value:8}),'+8 AP budget (permanent)');
+  const spirit=rows.find(row=>row.type==='MasterSkill');
+  assert.match(ctx.grantName(spirit),/^Spirit of /); assert.ok(ctx.grantDesc(spirit).length>0);
+  assert.equal(ctx.grantDesc({type:'BaseParameter',id:8,value:10}),'');
+});
