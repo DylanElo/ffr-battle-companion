@@ -125,7 +125,16 @@ export function mergeInstalledCatalog(base, overlay) {
   for (const key of rowTables) {
     const index = records(base[key], 'Base ' + key);
     const replacements = records(tables[key], key);
-    for (const [id, row] of replacements) index.set(id, key === 'visions' && slots.has(id) ? {...row,portraitAvailable:false} : row);
+    for (const [id, row] of replacements) {
+      const stock = index.get(id);
+      const merged = {...row};
+      // An older export may carry the game's untranslated wording alongside edited stats.
+      for (const [field, original] of Object.entries(stock?.nativeText || {})) {
+        if (row[field] === original) merged[field] = stock[field];
+      }
+      if (key === 'visions' && slots.has(id)) merged.portraitAvailable = false;
+      index.set(id, merged);
+    }
     indexes[key] = index;
     catalog[key] = [...index.values()];
   }

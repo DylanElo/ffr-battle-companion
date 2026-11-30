@@ -45,8 +45,19 @@ test('a turn-count placeholder becomes the effect duration with its unit',()=>{
   assert.equal(describeAbility(11,indexes).text,'Lasts 3 turns.');
 });
 
-// Untranslated passives whose effect rows are absent from the catalog: nothing to fill from.
-const missingEffectData = ['passives:1495','passives:1496','passives:1497','passives:1500'];
+test('stock names and player-facing descriptions are in English',()=>{
+  const catalog = JSON.parse(fs.readFileSync(new URL('../docs/data/catalog.json',import.meta.url)));
+  const japanese = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+  const issues = [];
+  for (const [table, rows] of Object.entries(catalog)) {
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) for (const field of ['name','desc','description','traitDescriptions']) {
+      if (japanese.test(row[field] ?? '')) issues.push(`${table}[${row.id}].${field}`);
+    }
+  }
+  assert.equal(issues.length, 0, issues.slice(0,10).join(', '));
+});
+
 test('every catalog ability description is fully filled in',()=>{
   const catalog = JSON.parse(fs.readFileSync(new URL('../docs/data/catalog.json',import.meta.url)));
   const real = Object.fromEntries(['equipment','skills','passives','masterSkills','effects'].map(k => [k,new Map(catalog[k].map(x => [x.id,x]))]));
@@ -54,7 +65,7 @@ test('every catalog ability description is fully filled in',()=>{
   for (const kind of ['skills','passives','masterSkills']) for (const a of catalog[kind]) {
     if (!a.desc) continue;
     const text = describeAbility(a.id,real)?.text || '';
-    if (/unknown|\{Effect/.test(text)) !missingEffectData.includes(`${kind}:${a.id}`) && bad.push(`${kind}:${a.id}`);
+    if (/unknown|\{Effect/.test(text)) bad.push(`${kind}:${a.id}`);
   }
   assert.deepEqual(bad,[],`unfilled descriptions: ${bad.join(', ')}`);
 });

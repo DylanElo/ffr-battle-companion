@@ -1,8 +1,8 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=7';
-import {mergeInstalledCatalog} from './catalog-installed.js?v=2';
+import {mergeInstalledCatalog} from './catalog-installed.js?v=3';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
 import {createOptimizerController} from './optimizer-controller.js?v=81';
-import {abilityList, alwaysOnList, moveDetails, gearExplanation} from './build-details.js?v=15';
+import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=15';
 import {shareCard, partyImage} from './share-image.js?v=8';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=10';
 import {equippableAbilities, abilityLoad, canEquip, validateAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft} from './abilities.js?v=7';
@@ -188,10 +188,10 @@ function setDraft() {
 function skillItem(s, got = false) {
   if (!s) return '';
   const meta = [s.dmgType !== 'None' && s.dmgType, C.clean(s.element) !== 'None' && C.clean(s.element), s.target, s.cost && `${s.cost} MP`, s.mag && `power ${s.mag}`].filter(Boolean).join(', ');
-  return `<li class="${got ? 'got' : ''}"><b>${h(s.name)}</b> ${meta ? `<span class="meta">${h(meta)}</span>` : ''}${s.desc ? `<p>${h(s.desc)}</p>` : ''}</li>`;
+  return `<li class="${got ? 'got' : ''}"><b>${h(s.name)}</b> ${meta ? `<span class="meta">${h(meta)}</span>` : ''}${s.desc ? `<p>${h(description(s,index))}</p>` : ''}</li>`;
 }
 const grantName = r => r.type === 'ActiveSkill' ? name('skills', r.id) : r.type === 'PassiveSkill' ? name('passives', r.id) : `${r.type} #${r.id}`;
-const grantDesc = r => (r.type === 'ActiveSkill' ? index.skills : index.passives).get(r.id)?.desc ?? '';
+const grantDesc = r => description((r.type === 'ActiveSkill' ? index.skills : index.passives).get(r.id),index);
 const perspectivePicker = id => `<label class="check">Mastery for <select id="${id}">${recruited().map(c => opt(c.id, name('characters', c.id), c.id === ui.perspective)).join('')}</select></label>`;
 // Browsers can't open a folder by path, so show it with a Copy button. Keep the plain file input:
 // Chrome's showOpenFilePicker refuses AppData ("contains system files"), which is where saves live.
@@ -850,7 +850,7 @@ function equipTabs(native, v, available) {
     <table><thead><tr><th>Item</th><th>Free</th><th>Stats</th></tr></thead><tbody>
     ${inv.map(([o, e]) => `<tr class="${['weapon', 'armor', 'accessory'].some(s => C.eligible(e, native, s)) ? '' : 'dim'}"><td>${h(e.name)}</td><td>${available.get(e.id) || 0}/${o.quantity}</td><td>${h(statsText(e))}</td></tr>`).join('')}
     </tbody></table>`;
-  else body = `<ul class="skills">${passiveIds.map(id => `<li><b>${h(name('passives', id))}</b><p>${h(index.passives.get(id)?.desc ?? '')}</p></li>`).join('') || '<li class="dim">This gear has no special effects.</li>'}</ul>
+  else body = `<ul class="skills">${passiveIds.map(id => `<li><b>${h(name('passives', id))}</b><p>${h(description(index.passives.get(id),index))}</p></li>`).join('') || '<li class="dim">This gear has no special effects.</li>'}</ul>
 `;
   return `${tabs('charTab', [['abilities', `Abilities (${ids.filter(id => id > 0).length})`], ['effects', `Gear effects (${passiveIds.length})`], ['skills', v ? `${h(v.name)} skills (${unlocked.length})` : 'Resonance skills'], ['items', `All equipment (${inv.length})`]])}${body}`;
 }
@@ -1549,7 +1549,7 @@ const ready = (async () => {
       return response.json();
     };
     const [base, rules, portraits] = await Promise.all([
-      fetch('data/catalog.json?v=3').then(data),
+      fetch('data/catalog.json?v=4').then(data),
       fetch('skill-rules.json?v=1').then(data),
       fetch('data/faces.json?v=2').then(x => x.ok ? x.json() : {}, () => ({}))
     ]);

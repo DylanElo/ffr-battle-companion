@@ -52,6 +52,23 @@ test('rejects a stale base, missing native slot, duplicate local slot, and dupli
   }
 });
 
+test('old Studio overlays inherit matched English fields and keep custom names, descriptions and mechanics', () => {
+  const data = fixture(), original = stock.passives.find(p => p.id === 1530);
+  const nativeText = {name:'魔法回避・中', desc:'元の説明'};
+  const translated = {...original, name:'Magic Evasion', desc:'Chance to evade magic.', nativeText};
+  const english = {...base, passives:stock.passives.map(p => p.id === original.id ? translated : p)};
+  const imported = {...original, name:nativeText.name, desc:'An edited description.', equipCost:7};
+  data.tables.passives = [imported];
+  const read = () => mergeInstalledCatalog(english,data).passives.find(p=>p.id === original.id);
+  assert.equal(read().name, translated.name);
+  assert.equal(read().desc, imported.desc);
+  assert.equal(read().equipCost, 7);
+  imported.name = '改造名'; imported.desc = nativeText.desc;
+  assert.equal(read().name, '改造名');
+  assert.equal(read().desc, translated.desc);
+  assert.equal(imported.desc, nativeText.desc);
+});
+
 test('rejects a missing effect, broken level unlock, malformed mastery and an unknown battle-rule key', () => {
   for (const mutate of [
     data => {data.tables.skills=[{...stock.skills[0],effects:[999999999]}];},

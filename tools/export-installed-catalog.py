@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,7 @@ PATHS = {
 STATS = ("MaxHitPoint", "MaxMagicPoint", "Attack", "Defence", "Intelligence", "Mind", "Divine", "Agility", "MaxBreakPoint")
 GROWTH = ("MaxHitPoint", "MaxMagicPoint", "Attack", "Defence", "Intelligence", "Mind", "Agility", "SkillEquipCost")
 ARRAYS = ("visions", "skills", "passives", "effects", "masterSkills", "equipment")
+JAPANESE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff66-\uff9f]")
 
 
 def load(path):
@@ -62,6 +64,22 @@ def positive(values):
 
 def enum(value):
     return value.rsplit("::", 1)[-1]
+
+
+def ability_fields(name, row, native, bundled, resolve):
+    def display(field, catalog_field, fallback=""):
+        value = resolve(row[field], fallback)
+        translated = bundled.get(catalog_field)
+        # Compare the native FText reference or literal before substituting its stock translation.
+        if row[field] == native.get(field) and JAPANESE.search(value):
+            if translated and not JAPANESE.search(translated):
+                return translated
+            if translated == "" and bundled.get("nativeText", {}).get(catalog_field) == value:
+                return ""  # The release explicitly removed this stock placeholder.
+        return value
+
+    return {"id": row["ID"], "row": name, "name": display("Name", "name", name),
+            "desc": display("Description", "desc"), "equipCost": row["equipCost"]}
 
 
 def extract_tables(engine, directory, state):
@@ -181,20 +199,17 @@ def make_overlay(engine, base, default_rules, work):
     native_dir = engine / "extracted/rows"
     def changes(k):
         # Keep the richer public annotations and historical translations on untouched native rows.
-        native = load((native_dir / PATHS[k]).with_suffix(".json"))["rows"]
+        native = by_id(load((native_dir / PATHS[k]).with_suffix(".json"))["rows"])
         for name, row in raw[k].items():
-            if stock[k].get(row["ID"]) is None or native.get(name) != row:
-                yield name, row
-
-    def base_fields(name, r):
-        return {"id": r["ID"], "row": name, "name": text(r["Name"], name), "desc": text(r["Description"]),
-                "equipCost": r["equipCost"]}
+            native_name, native_row = native.get(row["ID"], (None, {}))
+            if row["ID"] not in stock[k] or name != native_name or row != native_row:
+                yield name, row, native_row
 
     def bundles(r):
         items = r["effectBundleList"]
         return {"effects": [s["effectId"] for s in items if s["effectId"] > 0], "effectBundles": items}
 
-    for name, r in changes("skills"):
+    for name, r, native in changes("skills"):
         rename = {"attr":"skillAttrType","effectType":"skillEffectType","dmgType":"DamageType","calcType":"damageCalcType",
                   "target":"TargetType","relation":"defaultTargetRelation","cost":"Cost","mag":"magnification",
                   "breakDmg":"breakDamageValue","hits":"hitCount","ratios":"hitDamageRatioList",
@@ -203,17 +218,19 @@ def make_overlay(engine, base, default_rules, work):
                 "criticalHitRate","parameterVariationType","parameterType","statusCondition","defaultTargetState",
                 "isReverseDamageToUndead","isReflectPenetration","isAliveOnly","isRemovable")
         _, seq = indexed["assets"].get(r["playSequencerId"], ("", {}))
-        tables["skills"].append({**base_fields(name,r), **bundles(r), **{a:r[b] for a,b in rename.items()},
+        fields = ability_fields(name, r, native, stock["skills"].get(r["ID"], {}), text)
+        tables["skills"].append({**fields, **bundles(r), **{a:r[b] for a,b in rename.items()},
             **{k:r[k] for k in same}, "icon":r["SkillIcon"]["TagName"], "commandIds":positive(r["belongCommandList"]),
             "seqPath":seq.get("LevelSequence"), "seq":[], "hit":None})
-    for name, r in changes("passives"):
-        tables["passives"].append({**base_fields(name,r), **bundles(r)})
-    for name, r in changes("effects"):
+    for name, r, native in changes("passives"):
+        fields = ability_fields(name, r, native, stock["passives"].get(r["ID"], {}), text)
+        tables["passives"].append({**fields, **bundles(r)})
+    for name, r, _ in changes("effects"):
         tables["effects"].append({"id":r["ID"],"row":name,"type":enum(r["EffectType"]),"params":r["ParamList"],
              "status":r["statusCondition"],"prob":r["addProbability"],"activationProbability":r["activationProbability"],
              "duration":r["effectEndActionNum"],"applyTiming":r["applyTiming"],"proceedTiming":r["proceedTiming"],
              "condition":r["activationCondition"]})
-    for name, r in changes("equipment"):
+    for name, r, _ in changes("equipment"):
         tables["equipment"].append({"id":r["ID"],"name":text(r["Name"], name),"description":text(r["Description"]),
             "type":enum(r["EquipmentType"]),"detailType":enum(r["equipmentDetailType"]),"sexLimit":enum(r["equipmentLimitSex"]),
             "stats":{enum(k):v for k,v in r["params"].items()},"passiveIds":positive(r["passiveList"]),
