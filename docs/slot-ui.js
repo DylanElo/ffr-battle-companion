@@ -10,6 +10,7 @@ const BUSY_TITLE = 'Stop the search to edit this loadout';
 export function renderSlot({ key, label, current, locked, open, changed = false, busy = false }) {
   const k = h(key), canLock = Number(current.id) > 0;
   locked = canLock && locked;
+  const skills = current.skills || [];
   const effectBadges = (current.effects || []).length
     ? `<div class="slot-effects">${current.effects.map(e => `<span class="slot-effect-pill">${h(e.name)}</span>`).join('')}</div>`
     : '';
@@ -18,7 +19,7 @@ export function renderSlot({ key, label, current, locked, open, changed = false,
       <button type="button" class="ghost" data-lock="${k}" aria-label="${locked ? 'Unlock' : 'Lock'} ${h(label)}" aria-pressed="${locked ? 'true' : 'false'}" title="${busy ? BUSY_TITLE : canLock ? 'Keep this when building' : 'Choose a piece before locking this slot'}"${canLock && !busy ? '' : ' disabled'}>${locked ? 'Locked' : 'Lock'}</button>
       <button type="button" class="ghost" data-open-slot="${k}" data-key="slot-${k}" aria-label="Change ${h(label)}" aria-haspopup="dialog" aria-expanded="${open ? 'true' : 'false'}"${busy ? ` disabled title="${BUSY_TITLE}"` : ''}>Change</button></div>
     <div class="slot-current"><strong>${h(current.name)}</strong>${para('dim small', current.statsText)}${effectBadges}
-      ${current.text || current.effects?.length ? `<details data-keep="piece-${k}"><summary>Details</summary>${para('dim small', current.text)}${effects(current.effects)}</details>` : ''}</div>
+      ${current.text || current.effects?.length || skills.length ? `<details data-keep="piece-${k}"><summary>Details${skills.length ? ` · ${skills.length} unlocked ${skills.length === 1 ? 'skill' : 'skills'}` : ''}</summary>${para('dim small', current.text)}${effects(current.effects)}${skills.length ? `<p class="small slot-list-title">Unlocked skills</p>${effects(skills)}` : ''}</details>` : ''}</div>
   </section>`;
 }
 
