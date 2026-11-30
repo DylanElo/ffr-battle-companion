@@ -44,3 +44,21 @@ class InstalledExportTextTest(unittest.TestCase):
         self.assertEqual(self.project({**native, 'Description': '個別説明'}, bundled=bundled)['desc'], '個別説明')
         bundled['nativeText'] = {'desc': '別の説明'}
         self.assertEqual(self.project(native, bundled=bundled)['desc'], native['Description'])
+
+    def test_namespace_ftext_uses_localization_then_the_literal_source(self):
+        ref = {'ns': 'DT_SkillData', 'key': 'Example_description', 'text': 'Inline custom description'}
+        loc = {'DT_SkillData': {'Example_description': 'Localized description'}}
+        self.assertEqual(exporter['localized_text'](loc, set(), ref), 'Localized description')
+        self.assertEqual(exporter['localized_text']({}, set(), ref), 'Inline custom description')
+        loc['DT_SkillData']['Example_description'] = ''
+        self.assertEqual(exporter['localized_text'](loc, set(), ref), '')
+
+    def test_unchanged_native_description_token_uses_its_bundled_blank(self):
+        for ident in (501620, 900000):
+            ref = {'ns': 'DT_SkillData', 'key': 'Example_description', 'text': f'SkillDescription{ident}'}
+            original = {**native, 'ID': ident, 'Description': ref}
+            resolve_local = lambda value, fallback='': exporter['localized_text']({}, set(), value, fallback)
+            def description(row):
+                return exporter['ability_fields']('Example', row, original, {'desc': ''}, resolve_local)['desc']
+            self.assertEqual(description({**original, 'equipCost': 4}), '')
+            self.assertEqual(description({**original, 'Description': {**ref, 'text': '独自の説明'}}), '独自の説明')

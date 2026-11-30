@@ -1,5 +1,6 @@
 """Export a private Companion overlay from the tables physically installed by FFR Vision Studio v2."""
 import argparse
+from functools import partial
 import hashlib
 import json
 import os
@@ -66,16 +67,33 @@ def enum(value):
     return value.rsplit("::", 1)[-1]
 
 
+def localized_text(strings, warnings, value, fallback=""):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        if "ns" in value:
+            return strings.get(value["ns"], {}).get(value["key"], value["text"])
+        result = strings.get(value["table"].rsplit(".", 1)[-1], {}).get(value["key"])
+        if result is not None:
+            return result
+        warnings.add(f"Missing English localization for {value['key']}.")
+    return fallback
+
+
 def ability_fields(name, row, native, bundled, resolve):
     def display(field, catalog_field, fallback=""):
         value = resolve(row[field], fallback)
-        translated = bundled.get(catalog_field)
         # Compare the native FText reference or literal before substituting its stock translation.
-        if row[field] == native.get(field) and JAPANESE.search(value):
+        if row[field] != native.get(field):
+            return value
+        translated = bundled.get(catalog_field)
+        if JAPANESE.search(value):
             if translated and not JAPANESE.search(translated):
                 return translated
             if translated == "" and bundled.get("nativeText", {}).get(catalog_field) == value:
                 return ""  # The release explicitly removed this stock placeholder.
+        if field == "Description" and translated == "" and value == f"SkillDescription{row['ID']}":
+            return ""  # Some native inline descriptions are bare localization tokens.
         return value
 
     return {"id": row["ID"], "row": name, "name": display("Name", "name", name),
@@ -144,16 +162,7 @@ def make_overlay(engine, base, default_rules, work):
         baseline_tables[name] = expected
     loc = load(engine / "extracted/locres_en.json")
     warnings = set()
-
-    def text(value, fallback=""):
-        if isinstance(value, str):
-            return value
-        if isinstance(value, dict):
-            result = loc.get(value["table"].rsplit(".", 1)[-1], {}).get(value["key"])
-            if result is not None:
-                return result
-            warnings.add(f"Missing English localization for {value['key']}.")
-        return fallback
+    text = partial(localized_text, loc, warnings)
 
     # Standard recipe rows embed their catalog key. Resolve it from the installed package even when
     # Studio has staged a different roster. Custom rows carry their display name instead.
