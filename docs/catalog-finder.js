@@ -4,6 +4,13 @@ import { description, h } from './build-details.js?v=15';
 const ELEMENTS = ['Fire', 'Ice', 'Wind', 'Earth', 'Thunder', 'Water', 'Light', 'Dark'];
 const ELEMENT_BY_INDEX = ['None', ...ELEMENTS];
 const RESISTANCE_BY_INDEX = ['None', 'Weakness', 'Halved', 'Nullify', 'Absorb', 'Reflect'];
+const calculationLabels = {
+  Physic: 'Physical', Magic: 'Magic', Fixed: 'Fixed', ThrowMoney: 'Gil spent', GoodLuck: 'Good Luck',
+  TargetMaxHPRatio: 'Percentage of target’s max HP', TargetCurHPRatio: 'Percentage of target’s current HP',
+  MPAbsorb: 'MP drain', EscapeNum: 'Successful escapes', SameLevel: 'Matching levels',
+  InvokerCurrentHP: 'User’s current HP', Level3Flare: 'Level 3 Flare', DefeatUnitNum: 'Enemies defeated',
+  ForceHP: 'Set HP', LowerHP: 'Missing HP',
+};
 const STATUS_BY_INDEX = [
   'None', 'Poison', 'Blind', 'Sleep', 'Silence', 'Paralysis', 'Confusion', 'Petrify',
   'Charm', 'Stop', 'Berserk', 'Doom', 'Slow', 'Instant Death', 'Gravity',
@@ -328,10 +335,23 @@ function classifyEffect(effect, bundle, owner, passive, indexes, out, seen, dept
     }
   } else if (type === 'DmgMulElement') {
     const val = Number(p[0]), elem = ELEMENT_BY_INDEX[Number(p[1])];
-    if (elem && elem !== 'None') {
-      out.elements.add(elem);
-      addTag('dmg-up', `${elem} +${val}%`);
+    if (elem && val > 0) {
+      if (elem !== 'None') out.elements.add(elem);
+      const stagger = clean(effect.applyTiming) === 'BreakDmgCalculation';
+      addTag(stagger ? 'stagger-up' : 'dmg-up', `${elem === 'None' ? 'Non-elemental' : elem} ${stagger ? 'stagger' : 'damage'} +${val}%`);
     }
+  } else if (type === 'DmgMulBuffNum' || type === 'DmgMulTargetlNum') {
+    if (Number(p[0]) > 0) addTag('dmg-up', `+${p[0]}% damage per ${type === 'DmgMulBuffNum' ? 'active buff' : 'target of a group attack'}`);
+  } else if (type.startsWith('DmgMul') || ['BreakDmgMulStealNum','HoningSense'].includes(type)) {
+    const timing = clean(effect.applyTiming);
+    if (Number(p[0]) > 0 && ['DamageCalculation','DamageCalculationOnBreak','BreakDmgCalculation'].includes(timing))
+      addTag(timing === 'BreakDmgCalculation' ? 'stagger-up' : 'dmg-up');
+    if (type === 'DmgMulSkillNumUp' && Number(p[0]) > 100) addTag('dmg-up');
+  } else if (['AddSkillBaseMag','AddSkillBaseMagGoodLuck','MulBaseSkillByLevel','MulBaseSkillByNlAtk'].includes(type) && Number(p[0]) > 0 ||
+    type === 'MulBaseSkillBySkill' && Number(p[0]) > 100 || type === 'ResistMagVariation' && Number(p[1]) > 100) {
+    addTag('dmg-up');
+  } else if (['AddBaseBreakDmg','BreakDmgByProtect','Crusher'].includes(type) && Number(p[0]) > 0) {
+    addTag('stagger-up');
   } else if (type === 'AddElementWhenNoneElement' || type === 'AddElement') {
     const elem = ELEMENT_BY_INDEX[Number(p[0])];
     if (elem && elem !== 'None') {
@@ -353,6 +373,7 @@ function classifyEffect(effect, bundle, owner, passive, indexes, out, seen, dept
   } else if (type === 'CriticalRateVariation' || type === 'CritMul') {
     const val = Number(p[0]);
     if (val > 0) addTag('crit-up', type === 'CritMul' ? `Crit damage +${val}%` : `Crit rate +${val}%`);
+    if (type === 'CritMul' && val > 0) out.tags.add('dmg-up');
   } else if (type === 'DamageLimitBreak') {
     addTag('cap-break', 'Damage cap 99,999');
   } else if (type === 'CostVariation') {
@@ -419,6 +440,21 @@ export function extractItemEffects(owner, kind, indexes) {
 }
 
 const indexCache = new WeakMap();
+
+export function commandCosts(skill, rules) {
+  const attr = clean(skill.attr);
+  const native = Object.values(rules?.attributeDetail || {}).find(row => clean(row.skillAttrType) === attr);
+  const general = rules?.general;
+  const primary = general?.costOverrideData?.find(row => Number(row.SkillId) === skill.id)
+    || {costType:native?.costType || ({LimitBurst:'LB',ThrowMoney:'ThrowMoney',Item:'Item',Throw:'ThrowItem'})[attr] || 'MP', Cost:skill.cost};
+  const payments = [primary,...(general?.additionalCostData || []).filter(row => Number(row.SkillId) === skill.id)];
+  return payments.filter(row => Number(row.Cost) > 0).map(row => {
+    const type = clean(row.costType), amount = Number(row.Cost);
+    if (type === 'HPRatio') return amount + '% of max HP';
+    const unit = {GoodLuck:'luck',ThrowMoney:'gil',Item:amount === 1 ? 'item' : 'items',ThrowItem:amount === 1 ? 'item' : 'items'}[type] || type;
+    return amount + ' ' + unit;
+  });
+}
 
 export function buildFinderIndex(catalog, core = globalThis.Companion) {
   if (indexCache.has(catalog)) return indexCache.get(catalog);
@@ -537,9 +573,10 @@ export function buildFinderIndex(catalog, core = globalThis.Companion) {
     const extracted = extractItemEffects(skill, 'ability', indexes);
     const desc = description(skill, indexes);
     const calc = clean(skill.calcType);
+    const calcLabel = calc && calc !== 'None' ? calculationLabels[calc] || pretty(calc) : '';
     const elem = clean(skill.element);
     const searchText = [
-      skill.name, desc, calc, elem !== 'None' ? elem : '',
+      skill.name, desc, calcLabel, elem !== 'None' ? elem : '',
       ...sources.map(s => s.label),
       ...[...extracted.tags].map(t => FINDER_TAG_LABELS[t] || t),
     ].join(' ').toLowerCase();
@@ -549,11 +586,11 @@ export function buildFinderIndex(catalog, core = globalThis.Companion) {
       id: Number(skill.id),
       kind: 'ability',
       slot: 'Ability',
-      subLabel: `Ability${calc && calc !== 'None' ? ` · ${calc === 'Physic' ? 'Physical' : calc}` : ''}`,
+      subLabel: calcLabel ? `Ability · ${calcLabel}` : 'Ability',
       name: skill.name,
       item: skill,
       desc,
-      mpCost: Number(skill.cost) || 0,
+      costs: commandCosts(skill, catalog.skillRules),
       equipCost: Number(skill.equipCost) || 0,
       tags: extracted.tags,
       elements: extracted.elements,
@@ -638,51 +675,60 @@ export function buildFinderIndex(catalog, core = globalThis.Companion) {
   return built;
 }
 
-function ownershipContext(catalog, snapshot, characterId, core, stats) {
+function ownershipContext(catalog, indexes, characterId, core, stats, {snapshot, available, plans = {}, reserve = true}) {
   const hasSave = Boolean(snapshot && ((snapshot.characters || []).length || (snapshot.inventory || []).length || (snapshot.resonances || []).length));
   if (!hasSave) return { hasSave: false, ownedStock: new Map(), unlockedSkills: new Set(), unlockedPassives: new Set(), unlockedSpirits: new Set() };
   const ownedStock = core ? core.ownedStock(snapshot) : new Map();
   const unlockedSkills = new Set();
   const unlockedPassives = new Set();
   const unlockedSpirits = new Set();
-  const chars = characterId > 0
-    ? (snapshot.characters || []).filter(c => Number(c.id) === Number(characterId))
-    : (snapshot.characters || []).filter(c => !core || core.joined(c));
+  const freeCounts = new Map();
+  const chars = (snapshot.characters || []).filter(c => (!core || core.joined(c)) && (!characterId || Number(c.id) === characterId));
 
   for (const ch of chars) {
-    for (const id of ch.activeSkillIds || []) if (Number(id) > 0) unlockedSkills.add(Number(id));
-    if (stats) {
-      const native = (catalog.characters || []).find(c => Number(c.id) === Number(ch.id));
-      if (native) {
-        try {
-          for (const id of stats.growth(catalog, native, ch.experience).skillIds || []) {
-            unlockedSkills.add(Number(id));
-            unlockedPassives.add(Number(id));
-          }
-        } catch {}
-      }
+    const native = indexes.characters.get(Number(ch.id));
+    if (!native) continue;
+    for (const id of ch.activeSkillIds || []) unlockedSkills.add(Number(id));
+    for (const id of native.passiveIds || []) unlockedPassives.add(Number(id));
+    const personalSkills = [...(ch.equippedSkillIds || [])];
+    if (stats?.growth) {
+      try { personalSkills.push(...stats.growth(catalog, native, ch.experience).skillIds); }
+      catch { /* A partial save can still prove equipped skills and gear without experience. */ }
     }
+    for (const id of personalSkills.map(Number)) {
+      if (indexes.skills.has(id)) unlockedSkills.add(id);
+      if (indexes.passives.has(id)) unlockedPassives.add(id);
+      if (indexes.masterSkills.has(id)) unlockedSpirits.add(id);
+    }
+    const taken = core?.takenVisions(snapshot, ch.id, plans, reserve) || new Set();
     for (const own of snapshot.resonances || []) {
-      const v = (catalog.visions || []).find(row => Number(row.id) === Number(own.id));
+      const v = indexes.visions.get(Number(own.id));
       if (!v || !core) continue;
-      if (Number(v.finishBlow) > 0) unlockedSkills.add(Number(v.finishBlow));
+      const canWear = !taken.has(Number(v.id));
+      if (canWear && Number(v.finishBlow) > 0) unlockedSkills.add(Number(v.finishBlow));
       for (const row of core.mastery(v, own, ch.id).rows) {
-        if (!row.reached) continue;
+        if (!row.reached || row.kind === 'Awakening' && !canWear) continue;
         if (row.type === 'ActiveSkill') unlockedSkills.add(Number(row.id));
         else if (row.type === 'PassiveSkill') unlockedPassives.add(Number(row.id));
         else if (row.type === 'MasterSkill') unlockedSpirits.add(Number(row.id));
       }
     }
-  }
-  const targetNative = characterId > 0 ? (catalog.characters || []).find(c => Number(c.id) === Number(characterId)) : null;
-  for (const eq of catalog.equipment || []) {
-    if ((ownedStock.get(Number(eq.id)) || 0) > 0) {
+    const stock = characterId && available ? available : core?.stock(snapshot, ch.id, plans, reserve) || ownedStock;
+    for (const [id,count] of stock) {
+      const eq = indexes.equipment.get(id);
+      if (!eq || count <= 0) continue;
       const slotKey = eq.type === 'Weapon' ? 'weapon' : eq.type === 'Armor' ? 'armor' : 'accessory';
-      if (targetNative && core && !core.eligible(eq, targetNative, slotKey)) continue;
+      if (core && !core.eligible(eq, native, slotKey)) continue;
+      freeCounts.set(id,Math.max(freeCounts.get(id) || 0,count));
       for (const pid of eq.passiveIds || []) unlockedPassives.add(Number(pid));
     }
   }
-  return { hasSave: true, ownedStock, unlockedSkills, unlockedPassives, unlockedSpirits };
+  for (const id of unlockedSpirits) {
+    const grants = indexes.masterSkills.get(id)?.grants;
+    for (const skill of grants?.activeIds || []) unlockedSkills.add(Number(skill));
+    for (const passive of grants?.passiveIds || []) unlockedPassives.add(Number(passive));
+  }
+  return { hasSave: true, ownedStock, freeCounts, unlockedSkills, unlockedPassives, unlockedSpirits };
 }
 
 export function queryFinder(catalog, rawState = {}, options = {}) {
@@ -692,7 +738,7 @@ export function queryFinder(catalog, rawState = {}, options = {}) {
   // Back-compat with legacy kind/slot filter fields if passed by callers/tests.
   const category = rawState.category ?? (rawState.kind === 'equipment' && rawState.slot && rawState.slot !== 'all' ? rawState.slot : rawState.kind || 'all');
   const built = buildFinderIndex(catalog, core);
-  const ctx = ownershipContext(catalog, options.snapshot, Number(state.characterId) || 0, core, stats);
+  const ctx = ownershipContext(catalog, built.indexes, Number(state.characterId) || 0, core, stats, options);
   const terms = String(state.q || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
   const tags = state.tags || [];
   const elements = state.elements || [];
@@ -711,7 +757,7 @@ export function queryFinder(catalog, rawState = {}, options = {}) {
     if (ctx.hasSave) {
       if (entry.kind === 'equipment') {
         ownedCount = ctx.ownedStock.get(entry.id) || 0;
-        unlocked = ownedCount > 0;
+        unlocked = ctx.freeCounts.has(entry.id);
       } else if (entry.kind === 'ability') {
         unlocked = ctx.unlockedSkills.has(entry.id);
       } else if (entry.isSpirit) {
@@ -724,22 +770,11 @@ export function queryFinder(catalog, rawState = {}, options = {}) {
 
     if (terms.length && !terms.every(t => entry.searchText.includes(t))) continue;
 
-    let matchedTagCount = 0;
-    if (tags.length) {
-      const hits = tags.filter(t => entry.tags.has(t));
-      matchedTagCount = hits.length;
-      if (anyMode ? !hits.length : hits.length !== tags.length) continue;
-    }
-    if (elements.length) {
-      const hits = elements.filter(e => entry.elements.has(e));
-      if (anyMode ? !hits.length : hits.length !== elements.length) continue;
-      matchedTagCount += hits.length;
-    }
-    if (statFilters.length) {
-      if (entry.kind !== 'equipment') continue;
-      const hits = statFilters.filter(s => entry.statKeys.has(s));
-      if (anyMode ? !hits.length : hits.length !== statFilters.length) continue;
-    }
+    const matchedTagCount = tags.filter(t => entry.tags.has(t)).length
+      + elements.filter(e => entry.elements.has(e)).length
+      + statFilters.filter(s => entry.statKeys?.has(s)).length;
+    const filterCount = tags.length + elements.length + statFilters.length;
+    if (filterCount && (anyMode ? matchedTagCount === 0 : matchedTagCount !== filterCount)) continue;
 
     // Count across categories before applying the active category tab so tabs show live hit counts!
     counts.all++;
@@ -760,7 +795,7 @@ export function queryFinder(catalog, rawState = {}, options = {}) {
     // Slightly prioritize entries that actually have effects/passives when browsing unfiltered.
     const richness = entry.kind === 'equipment' ? entry.passives.length : entry.notes.length;
 
-    matches.push({ entry, ownedCount, unlocked, matchedTagCount, statRank, richness });
+    matches.push({ entry, ownedCount, freeCount:ctx.freeCounts?.get(entry.id) || 0, unlocked, matchedTagCount, statRank, richness });
   }
 
   matches.sort((a, b) => {
@@ -785,7 +820,7 @@ function noteMeta(note) {
 }
 
 function renderCard(row, { catalog, indexes, snapshot, available, state, charId, core }) {
-  const { entry, ownedCount, unlocked } = row;
+  const { entry, ownedCount, freeCount, unlocked } = row;
   const activeTags = new Set(state.tags || []);
   const tagMatched = tag => activeTags.has(tag)
     || (activeTags.has('any-debuff') && (tag.startsWith('down:') || tag.startsWith('status:') || tag === 'instant-death'));
@@ -796,7 +831,7 @@ function renderCard(row, { catalog, indexes, snapshot, available, state, charId,
     : '';
   const hasSave = Boolean(snapshot && (snapshot.characters || []).length);
   const statusPill = !hasSave ? '' : entry.kind === 'equipment'
-    ? `<span class="finder-own ${ownedCount > 0 ? 'owned' : 'dim'}">${ownedCount > 0 ? `Owned ×${ownedCount}${available ? ` · ${available.get(entry.id) || 0} free` : ''}` : 'Not owned'}</span>`
+    ? `<span class="finder-own ${unlocked ? 'owned' : 'dim'}">${ownedCount > 0 ? `Owned ×${ownedCount} · ${freeCount} free` : 'Not owned'}</span>`
     : `<span class="finder-own ${unlocked ? 'owned' : 'dim'}">${unlocked ? 'Unlocked ✓' : 'Locked'}</span>`;
 
   let body = '';
@@ -865,7 +900,7 @@ function renderCard(row, { catalog, indexes, snapshot, available, state, charId,
         ${elChips}
       </div>
       <div class="finder-card-meta">
-        ${entry.mpCost ? `<span class="dim small">${entry.mpCost} MP</span>` : ''}
+        ${(entry.costs || []).map(cost => `<span class="dim small">${h(cost)}</span>`).join('')}
         ${entry.equipCost ? `<span class="dim small">${entry.equipCost} AP</span>` : ''}
         ${statusPill}
       </div>
@@ -875,8 +910,8 @@ function renderCard(row, { catalog, indexes, snapshot, available, state, charId,
   </article>`;
 }
 
-export function renderFinder({ catalog, snapshot, state, available, charId = 0, charFace, core = globalThis.Companion, stats = globalThis.CompanionStats }) {
-  const { matches, counts, hasSave, indexes } = queryFinder(catalog, state, { snapshot, core, stats });
+export function renderFinder({ catalog, snapshot, state, available, plans, reserve, charId = 0, charFace, core = globalThis.Companion, stats = globalThis.CompanionStats }) {
+  const { matches, counts, hasSave, indexes } = queryFinder(catalog, state, { snapshot, available, plans, reserve, core, stats });
   const characters = catalog.characters || [];
   const selectedChar = Number(state.characterId) ? indexes.characters.get(Number(state.characterId)) : null;
   const activeFilterCount = (state.tags?.length || 0) + (state.elements?.length || 0) + (state.stats?.length || 0);

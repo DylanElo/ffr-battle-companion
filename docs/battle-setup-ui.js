@@ -1,15 +1,29 @@
 import {h} from './build-details.js?v=15';
 
-export function characterBattleSetup({character, choices, opening, selected, busy, loadout}) {
+export function scenarioDifference(character,team,enemyName,saveDifficulty) {
+  if (!character || !team) return '';
+  const describe=s=>[(s.enemyId==='general'?'Any fight':enemyName(s.enemyId)),
+    s.difficulty && s.difficulty!=='save'?s.difficulty:saveDifficulty,
+    (s.mpPercent ?? 100)+'% MP',s.broken?'starts staggered':'starts unbroken',
+    s.critical?'forced critical hits':'normal critical hits',
+    s.debuffOutcome==='landed'?'resistible debuffs land':'guaranteed debuffs',
+    s.incomingMode==='fixed'?`fixed ${s.incomingType==='Magic'?'magic':'physical'} hit of ${Number(s.incomingDamage || 0).toLocaleString()}`:'enemy move forecast'].join(' · ');
+  const before=describe(character),after=describe(team);
+  return before===after?'':`Character forecast uses ${before}. Team Builder uses ${after}.`;
+}
+
+export function characterBattleSetup({character, choices, opening, selected, busy, loadout, heldLabel, problem, scenarioNote}) {
   const checked = new Set(selected);
   const selectedNames = choices.filter(item => checked.has(item.status)).map(item => item.name);
   const openingBuffs = opening.filter(effect => effect.side !== 'enemy');
   const enemyOpeners = opening.filter(effect => effect.side === 'enemy');
   const groups = [['ally', 'Buffs on ' + character.name], ['enemy', 'Debuffs on the enemy']];
   return `<section class="character-team-build" aria-label="${h(character.name)}’s selected build">
-    <div class="character-team-heading"><div><h3>Selected build</h3>
+    <div class="character-team-heading"><div><h3>Selected build</h3>${heldLabel?`<p class="small">${h(heldLabel)}</p>`:''}
       ${loadout ? `<p class="selected-loadout">${h(loadout.vision)} · ${h(loadout.weapon)} · ${h(loadout.abilityCount)} equipped ${loadout.abilityCount === 1 ? 'ability' : 'abilities'}${loadout.action ? ' · ' + h(loadout.action) : ''}</p><a class="small" href="#character-loadout">View gear and abilities</a>` : ''}
-    </div><button type="button" class="primary" data-plan-effects="${h(character.id)}" data-key="handoff-${h(character.id)}" title="Keep this loadout and choose teammates for the selected effects" ${busy ? 'disabled' : ''}>Use in Team Builder</button></div>
+    </div><button type="button" class="primary" data-plan-effects="${h(character.id)}" data-key="handoff-${h(character.id)}" title="Keep this loadout and choose teammates for the selected effects" ${problem?'aria-describedby="handoff-problem"':''} ${busy || problem ? 'disabled' : ''}>Use in Team Builder</button></div>
+    ${problem?`<p id="handoff-problem" class="note">${h(problem)}</p>`:''}
+    ${scenarioNote?`<p class="small">${h(scenarioNote)}</p>`:''}
     <details class="battle-setup" data-keep="battle-setup-${h(character.id)}">
     <summary><strong>Buffs and debuffs</strong><span class="assumption-summary">${selectedNames.length ? h(selectedNames.join(', ')) : 'No assumed effects'}</span></summary>
     ${openingBuffs.length ? `<p><strong>Active at the start</strong> · ${openingBuffs.map(effect => h(effect.name) + (effect.duration > 0 ? ' (' + h(effect.duration) + ' turns)' : ' (continuous)')).join(', ')}</p>` : ''}

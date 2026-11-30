@@ -97,7 +97,7 @@
     yield* next();
   }
 
-  function* abilityAssignments(pool,pins,preferred,budget,slots,progress) {
+  function* abilityAssignments(pool,pins,preferred,savedSkills,budget,slots,progress) {
     const byId=new Map(pool.map(row=>[row.id,row]));
     if(pins.some(id=>!byId.has(id)) || pins.length>slots)return;
     // Physical active command positions are read as membership/count. Passive-bearing source order
@@ -116,7 +116,8 @@
       order.filter(id=>byId.get(id).source).join(','):order.join(',');
     const seed=preferred.filter(positive).map(Number);
     const seedKey=fits(seed)?orderKey(seed):null;
-    if(seedKey!==null)yield seed;
+    const saved=savedSkills.filter(positive).map(Number),savedKey=fits(saved)?orderKey(saved):null;
+    if(seedKey!==null)yield {ids:seed,matchesSavedSkills:seedKey===savedKey};
     const pinned=new Set(pins),optional=pool.filter(row=>!pinned.has(row.id)),selected=pins.slice();
     function* visit(start,spent) {
       progress();
@@ -126,7 +127,9 @@
         if(!simpleCosts)progress();
         let index=0;
         const order=simpleCosts?selected.map(id=>byId.get(id).source?permutation[index++]:id):permutation;
-        if((simpleCosts || fits(order)) && (seedKey===null || orderKey(order)!==seedKey))yield order;
+        if(!simpleCosts && !fits(order))continue;
+        const key=orderKey(order);
+        if(key!==seedKey)yield {ids:order,matchesSavedSkills:key===savedKey};
       }
       if(selected.length===slots)return;
       for(let i=start;i<optional.length;i++){
@@ -237,8 +240,8 @@
             if(++statsLookups>128){statSnapshot={...snapshot};statsLookups=1;}
             const {skillBudget,maxSkillSlots}=S.characterStats(catalog,statSnapshot,characterId,equipment);
             gear++;
-            for(const assignment of abilityAssignments(pool,pins,preferredSkills,skillBudget,maxSkillSlots,()=>report('Ability assignments'))){
-              const evaluation=evaluateFixed({characterId,visionId,equipment,equippedSkillIds:assignment,lockedSkillIds:pins,exhaustiveActions:true,
+            for(const {ids:assignment,matchesSavedSkills} of abilityAssignments(pool,pins,preferredSkills,saved.equippedSkillIds || [],skillBudget,maxSkillSlots,()=>report('Ability assignments'))){
+              const evaluation=evaluateFixed({characterId,visionId,equipment,equippedSkillIds:assignment,matchesSavedSkills,lockedSkillIds:pins,exhaustiveActions:true,
                 assignmentProgress:detail=>status('Action policies',detail),
                 onSearchProgress:part=>{
                   // A first fixed assignment can itself take hours. Establish the gear denominator

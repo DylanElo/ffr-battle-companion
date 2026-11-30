@@ -1,6 +1,6 @@
 // Reading a save into a snapshot, and writing plans back into a copy of it. No DOM: runs in the browser and Node.
-import * as S from './save.js?v=21';
-import { validateAbilities, learnedForBuild } from './abilities.js?v=7';
+import * as S from './save.js?v=22';
+import { validatePlannedAbilities, learnedForBuild } from './abilities.js?v=8';
 
 export const SAVE_CHANGED = 'Your save changed after you loaded it (the game probably saved again). '
   + 'Load it again so your newer progress isn’t overwritten.';
@@ -57,7 +57,7 @@ export async function readSave(file) {
 
 /**
  * Writes every plan's gear, Resonance and abilities into a copy of the save the snapshot was read from.
- * Only fixed-size ints change, so the file layout stays exactly the game's own.
+ * Equipped-only items gain a native inventory row when a copy leaves its wearer's slots.
  * `core` is Companion (core.js) and `stats` is CompanionStats (stats.js).
  */
 export async function savedWithPlans(bytes, snap, plans, { catalog, core: C, stats }) {
@@ -95,7 +95,7 @@ export async function savedWithPlans(bytes, snap, plans, { catalog, core: C, sta
     if (why) throw new Error(`${name('characters', id)}: ${why}`);
     if (plan.visionId > 0 && !index.visions.has(plan.visionId)) throw new Error('Unknown Resonance.');
     if (Array.isArray(plan.equippedSkillIds)) {
-      const why = validateAbilities(plan.equippedSkillIds, learnedForBuild(stats, catalog, snap, Number(id), plan), index);
+      const why = validatePlannedAbilities(stats, catalog, snap, Number(id), plan, index);
       if (why) throw new Error(`${name('characters', id)}'s planned abilities don't fit: ${why}`);
     }
   }
@@ -115,9 +115,15 @@ export async function savedWithPlans(bytes, snap, plans, { catalog, core: C, sta
       next.accessoryIds.some((a,i)=>a!==e.accessoryIds[i]))changes[c.id]=next;
   }
   const row = new Map(fields.filter(f => /^unitParameterList\[\d+\]\.UnitId$/.test(f.path)).map(f => [Number(f.value), f.path.slice(0, -'UnitId'.length)]));
+  const recorded = new Set(snap.inventory.map(item => item.id)), wornDelta = new Map();
+  function countEquippedOnly(gear, delta) {
+    for (const id of C.equipmentIds(gear)) if (!recorded.has(id)) wornDelta.set(id, (wornDelta.get(id) || 0) + delta);
+  }
   for (const [id, plan] of Object.entries(changes)) {
     const p = row.get(Number(id)), saved = people.find(c => c.id === Number(id));
     if (!p || !saved) throw new Error(`Character ${id} is missing from the save.`);
+    countEquippedOnly(saved.equipment, -1);
+    countEquippedOnly(plan, 1);
     set(p + 'EquipWeaponId', plan.weaponId); set(p + 'EquipArmorId', plan.armorId); set(p + 'equipVisionId', plan.visionId);
     if (plan.accessoryIds.length !== saved.equipment.accessoryIds.length) throw new Error(`${name('characters', id)}'s plan has the wrong number of accessories.`);
     plan.accessoryIds.forEach((a, i) => set(`${p}EquipAccessoryIdList[${i}]`, a));
@@ -132,6 +138,11 @@ export async function savedWithPlans(bytes, snap, plans, { catalog, core: C, sta
       saved.equipment.visionId===plan.visionId && saved.equipment.accessoryIds.every((item,i)=>item===plan.accessoryIds[i])))continue;
     // A gear-only plan has no instruction to change abilities. Keep their exact saved slots,
     // including unknown mod IDs, unless this change demonstrably takes away AP or a learned skill.
+    if(savedSkills.some(skill=>skill>0 && !index.skills.has(skill) && !index.passives.has(skill) && !index.masterSkills.has(skill))){
+      const why=validatePlannedAbilities(stats,catalog,snap,saved.id,plan,index);
+      if(why)throw new Error(`${name('characters',id)}: ${why}`);
+      continue;
+    }
     const old=learnedForBuild(stats,catalog,snap,saved.id,saved.equipment);
     const next=learnedForBuild(stats,catalog,snap,saved.id,plan);
     const learned=l=>new Set([...(l.learnedActiveIds || []),...(l.learnedPassiveIds || []),...(l.masterSkillIds || [])]);
@@ -142,7 +153,6 @@ export async function savedWithPlans(bytes, snap, plans, { catalog, core: C, sta
       const skill=savedSkills[i];
       if(!(skill>0))continue;
       const ability=index.skills.get(skill) || index.passives.get(skill) || index.masterSkills.get(skill);
-      if(!ability && lessAp)throw new Error(`Cannot verify ${name('characters',id)}'s ability #${skill} after reducing its AP budget. Load its installed catalog to keep this assignment.`);
       const cost=Number(ability?.equipCost)||0;
       if(before.has(skill) && !after.has(skill) || lessAp && spent+cost>next.skillBudget){
         set(`${p}equipSkillList[${i}]`,-1);
@@ -150,5 +160,7 @@ export async function savedWithPlans(bytes, snap, plans, { catalog, core: C, sta
       }else spent+=cost;
     }
   }
+  // Inventory quantities are total copies, including those still worn. Transfer-only changes cancel out.
+  for (const [id, delta] of wornDelta) if (delta < 0) data = S.appendInventoryItem(data, id, total.get(id));
   return { bytes: await S.encodeSave(save, data), removed };
 }

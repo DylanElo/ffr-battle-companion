@@ -44,3 +44,9 @@ test('completed build ties prefer lower AP before stable equipment identity',()=
   assert.ok(Search.compareCandidates({...expensive,score:11},cheap)<0);
   assert.ok(Search.compareCandidates({...cheap,key:'a'},cheap)<0);
 });
+test('unselected damage breaks exact goal ties between completed builds',()=>{
+  const low={score:.4,evaluation:{tieBreakDamage:100,skillCost:0}};
+  const high={score:.4,evaluation:{tieBreakDamage:400,skillCost:15}};
+  assert.ok(Search.compareCandidates(high,low)<0);
+  assert.ok(Search.compareCandidates({...low,score:.400001},high)<0);
+});

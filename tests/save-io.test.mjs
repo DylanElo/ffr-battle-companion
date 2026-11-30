@@ -47,14 +47,14 @@ function unit(id, { weaponId = -1, accessoryIds = [-1, -1], visionId = -1,joinSt
     intList('equipSkillList', skills), intList('activeSkillIdList', [])];
 }
 
-async function gameSave(money = 1000, secondUnit = {}) {
+async function gameSave(money = 1000, secondUnit = {}, inventory = [[sword, 1], [otherSword, 1], [katana, 1], [ring, 1], [charm, 1]]) {
   const body = cat(
     struct('Player', 'SaveData_Player', intProp('currentMoney', money), enumProp('GameDifficulty', 'EGameDifficulty::Normal')),
     struct('Party', 'SaveData_Party', intList('partyList', [1001, 1002, -1, -1])),
     structList('unitParameterList', 'SaveData_Unit', [
       unit(1001, { weaponId: sword, visionId: amelia }),
       unit(1002, { weaponId: katana, accessoryIds: [ring, -1], visionId: second,...secondUnit })]),
-    structList('inventory', 'SaveData_Inventory', [[sword, 1], [otherSword, 1], [katana, 1], [ring, 1], [charm, 1]]
+    inventory === null ? new Uint8Array() : structList('inventory', 'SaveData_Inventory', inventory
       .map(([id, n]) => [intProp('ItemId', id), intProp('Num', n)])),
     structList('visionList', 'SaveData_Vision', [amelia, second]
       .map(id => [intProp('ID', id), intProp('awakeningPoint', 0), intMap('synchroPoints', [[1001, 0], [1002, 0]])])),
@@ -136,6 +136,43 @@ test('an unavailable recruited holder keeps scarce gear and unique Resonances',a
     await assert.rejects(savedWithPlans(file,snapshot,{1001:planFor(snapshot,1001,change)},deps),/reserved|unreserved|own/);
     assert.deepEqual(file,original);
   }
+});
+
+test('removing one of two equipped-only copies creates a native inventory row for the total stock', async () => {
+  const file = await gameSave(1000, {accessoryIds:[ring, ring]}, [[charm, 1]]);
+  const snap = await load(file), plan = planFor(snap, 1002, {accessoryIds:[ring, charm]});
+  const output = await savedWithPlans(file, snap, {1002:plan}, deps), result = await load(output.bytes);
+  assert.deepEqual(result.inventory, [...snap.inventory, {id:ring, quantity:2}]);
+  assert.equal(core.ownedStock(result).get(ring), 2);
+  assert.deepEqual(character(result, 1002).equipment.accessoryIds, [ring, charm]);
+  const repeated = await savedWithPlans(output.bytes, result, {1002:plan}, deps);
+  assert.deepEqual(repeated.bytes, output.bytes);
+  const moved = await savedWithPlans(file, snap, {1001:planFor(snap, 1001, {accessoryIds:[ring, -1]})}, deps);
+  assert.deepEqual((await load(moved.bytes)).inventory, snap.inventory);
+});
+
+test('removing an equipped-only item preserves it when the save has no inventory collection yet', async () => {
+  const file=await gameSave(1000,{},null), snap=await load(file);
+  const result=await savedWithPlans(file,snap,{1002:planFor(snap,1002,{accessoryIds:[-1,-1]})},deps);
+  const after=await load(result.bytes);
+  assert.deepEqual(after.inventory,[{id:ring,quantity:1}]);
+  assert.deepEqual(core.ownedStock(after).get(ring),core.ownedStock(snap).get(ring));
+  assert.deepEqual(character(after,1002).equipment.accessoryIds,[-1,-1]);
+});
+
+test('a gear edit preserves exact unknown ability slots only with the same Vision and sufficient AP', async () => {
+  const skills=[-1,999999,...Array(6).fill(-1)], file=await gameSave(1000,{skills}), snap=await load(file);
+  const plan=planFor(snap,1002,{accessoryIds:[charm,-1],equippedSkillIds:skills});
+  const result=await savedWithPlans(file,snap,{1002:plan},deps);
+  assert.deepEqual(character(await load(result.bytes),1002).equippedSkillIds,skills);
+  for (const change of [{visionId:-1},{equippedSkillIds:[999999,-1]},{equippedSkillIds:[-1,999999,999998]}]) {
+    await assert.rejects(savedWithPlans(file,snap,{1002:{...plan,...change}},deps),/ability|abilities/i);
+  }
+  const lower={...deps,stats:{...stats,characterStats(c,s,id,gear){
+    return {...stats.characterStats(c,s,id,gear),skillBudget:gear.accessoryIds.includes(ring)?100:99};
+  }}};
+  await assert.rejects(savedWithPlans(file,snap,{1002:plan},lower),/AP budget/i);
+  await assert.rejects(savedWithPlans(file,snap,{1001:planFor(snap,1001,{visionId:second})},deps),/ability.*Resonance|Resonance.*ability/i);
 });
 
 test('exporting gear leaves unmapped abilities and original slot positions intact on an unplanned unit',async()=>{

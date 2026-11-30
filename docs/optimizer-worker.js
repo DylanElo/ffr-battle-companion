@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=31', 'passives.js?v=33', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=4', 'battle.js?v=58', 'search.js?v=44', 'exhaustive-search.js?v=2', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=31', 'passives.js?v=34', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=5', 'battle.js?v=59', 'search.js?v=45', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress){
@@ -202,13 +202,13 @@ function exhaustiveSingle(request,makeModel,start){
     best=member(candidate);
     self.postMessage({id,type:'checkpoint',result:payload([best],{...coverage},true)});
   }
-  // Equipment and ability order can affect the model. Capture comparisons only for the actual paid setup.
+  // Gear and passive-bearing ability order can affect the model. The exhaustive traversal identifies equivalent active command orders.
   const paid=ids=>(ids || []).filter(id=>id>0);
   const sameIds=(a,b)=>a.length===b.length && a.every((id,i)=>id===b[i]);
-  function matches(equipment,skillIds,args){
+  function matches(equipment,skillIds,args,equivalentSkills=false){
     return equipment && equipment.visionId===args.visionId && equipment.weaponId===args.equipment.weaponId &&
       equipment.armorId===args.equipment.armorId && sameIds(equipment.accessoryIds || [],args.equipment.accessoryIds || []) &&
-      sameIds(paid(skillIds),args.equippedSkillIds);
+      (equivalentSkills || sameIds(paid(skillIds),args.equippedSkillIds));
   }
   function evaluateFixed(args){
     if(assignmentsOnModel===32){
@@ -216,14 +216,16 @@ function exhaustiveSingle(request,makeModel,start){
       assignmentsOnModel=0;
     }
     assignmentsOnModel++;
-    const {assignmentProgress,...modelArgs}=args;
+    const {assignmentProgress,matchesSavedSkills,...modelArgs}=args;
     const isDraft=matches(baseline,baseline?.equippedSkillIds,args);
-    const isSaved=matches(saved?.equipment,saved?.equippedSkillIds,args);
+    const isSaved=matches(saved?.equipment,saved?.equippedSkillIds,args,matchesSavedSkills);
     const recordPolicy=policy=>{
       // One complete, scored policy can be kept even while this assignment's other policies are pending.
       if(!policy?.valid || !Number.isFinite(policy.score))return;
-      if(isDraft && (!before || policy.score>before.score)){before=policy;beforeStatus='policy-scored';}
-      if(isSaved && (!current || policy.score>current.score))current=policy;
+      const betterThan=previous=>!previous || policy.score>previous.score ||
+        policy.score===previous.score && (policy.tieBreakDamage || 0)>(previous.tieBreakDamage || 0);
+      if(isDraft && betterThan(before)){before=policy;beforeStatus='policy-scored';}
+      if(isSaved && betterThan(current))current={...policy,equippedSkillIds:paid(saved.equippedSkillIds)};
       if(best && policy.score<best.score)return;
       const {visionId,equipment,equippedSkillIds}=args;
       const key=[characterId,visionId,equipment.weaponId,equipment.armorId,...equipment.accessoryIds,'skills',...equippedSkillIds].join(':');
@@ -254,7 +256,7 @@ function exhaustiveSingle(request,makeModel,start){
     if(evaluation.valid){
       if(!Number.isFinite(evaluation.score))throw new Error('The completed action search produced an invalid score.');
       if(isDraft){before=evaluation;beforeStatus='scored';}
-      if(isSaved)current=evaluation;
+      if(isSaved)current={...evaluation,equippedSkillIds:paid(saved.equippedSkillIds)};
     }else if(isDraft && !before){
       beforeStatus='unavailable';
     }
@@ -460,16 +462,16 @@ self.onmessage = async event => {
           if(improved.has(key))continue;
           const evaluation=model.evaluate({characterId:member.characterId,visionId:member.visionId,equipment:member.equipment,
             equippedSkillIds:member.evaluation.equippedSkillIds,lockedSkillIds:locks.skillIds});
-          if(!evaluation?.valid || !Array.isArray(evaluation.equippedSkillIds) || !Number.isFinite(evaluation.score) || evaluation.score<=member.score)continue;
+          if(!evaluation?.valid || !Array.isArray(evaluation.equippedSkillIds) || !Number.isFinite(evaluation.score))continue;
           // Deltas on the previous sequence are stale. Rebuild them for the retained finalists below.
           const candidate={...member,score:evaluation.score,evaluation,gearReasons:undefined};
-          if(buildKey(candidate)!==key)continue;
+          if(buildKey(candidate)!==key || CompanionSearch.compareCandidates(candidate,member)>=0)continue;
           improved.set(key,candidate);checkpoint(candidate);
         }
         if(improved.size){
           results=leadingAttacks(completed.map(member=>{
             const candidate=improved.get(buildKey(member));
-            return candidate && candidate.score>member.score?candidate:member;
+            return candidate && CompanionSearch.compareCandidates(candidate,member)<0?candidate:member;
           }));
           for(const member of results){
             if(improved.get(buildKey(member))!==member)continue;

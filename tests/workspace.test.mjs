@@ -35,6 +35,22 @@ test('kept plans retain empty ability slots when reloaded or copied', () => {
   assert.deepEqual(workspace.plans[1].equippedSkillIds, [-1, 5]);
 });
 
+test('copy rejects a populated slot beyond the target slot count, preserving the source plan', () => {
+  const f=fixture(), source=plan(10,{equippedSkillIds:[-1,-1,5]});
+  const result=revalidateWorkspace({plans:{1:source}},f);
+  assert.deepEqual(result.plans, {});
+  assert.match(result.issues[0].reason, /slot/i);
+  assert.deepEqual(source.equippedSkillIds, [-1,-1,5]);
+  assert.deepEqual(revalidateWorkspace({plans:{1:plan(10,{equippedSkillIds:[5,-1,-1]})}},f).issues, []);
+});
+
+test('restoring gear edits keeps the save’s unknown ability only in its original slot', () => {
+  const f=fixture(); f.snapshot.characters[0].equippedSkillIds=[-1,999999];
+  const source=plan(10,{equippedSkillIds:[-1,999999],locks:undefined});
+  assert.deepEqual(revalidateWorkspace({plans:{1:source}},f).plans[1].equippedSkillIds,[-1,999999]);
+  assert.equal(revalidateWorkspace({plans:{1:{...source,equippedSkillIds:[999999,-1]}}},f).issues.length,1);
+});
+
 test('valid swaps are checked together rather than against old equipped reservations', () => {
   const result = revalidateWorkspace({plans: {1: plan(20), 2: plan(10)}}, fixture());
   assert.deepEqual(Object.keys(result.plans), ['1', '2']);

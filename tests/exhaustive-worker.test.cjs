@@ -233,3 +233,26 @@ test('a Standard trace outside the enumerated policy grammar cannot replace or i
   assert.equal(messages.at(-1).result.exhaustive.completed,true);
   assert.deepEqual(messages.filter(m=>m.type==='checkpoint').map(m=>m.result.results[0].score),[12]);
 });
+
+
+test('swapping Cure and Cura preserves the saved and draft comparisons without a second exhaustive traversal',async()=>{
+  const catalog={...require('../docs/data/catalog.json'),skillRules:require('../docs/skill-rules.json')};
+  const paid=[210010,210020,210030,210120,210140,210150,210160,403210];
+  const equipped={visionId:-1,weaponId:-1,armorId:-1,accessoryIds:[-1,-1]};
+  const saved={id:1003,joinStatus:'Join',usable:true,experience:15848325,baseParameters:Array(20).fill(0),activeSkillIds:[403010],equippedSkillIds:paid,equipment:equipped};
+  const snapshot={characters:[saved],resonances:[],party:[1003],inventory:[],player:{difficulty:'Normal'}};
+  const reordered=[paid[1],paid[0],...paid.slice(2)],messages=[];
+  const context={importScripts(){},performance,self:{postMessage:m=>messages.push(m)},Companion:require('../docs/core.js'),CompanionBattle:require('../docs/battle.js'),
+    CompanionExhaustive:require('../docs/exhaustive-search.js'),CompanionSearch:require('../docs/search.js')};
+  vm.runInNewContext(source,context);
+  await context.self.onmessage({data:{id:1,mode:'single',characterId:1003,enemyId:4023,catalog,snapshot,available:[],taken:[],
+    baseline:{...equipped,equippedSkillIds:reordered},options:{goals:['damage'],difficulty:'Normal',incomingMode:'boss',exhaustive:true,locks:{skillIds:paid}}}});
+  const final=messages.at(-1);
+  assert.equal(final.type,'result',final.message);
+  assert.equal(final.result.exhaustive.loadoutEvaluations,'1');
+  assert.equal(final.result.exhaustive.coverageComplete,true);
+  assert.equal(final.result.beforeStatus,'scored');
+  assert.ok(final.result.current?.valid);
+  assert.equal(final.result.current.score,final.result.before.score);
+  assert.deepEqual([...final.result.current.equippedSkillIds],paid);
+});

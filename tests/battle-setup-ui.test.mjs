@@ -1,12 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {characterBattleSetup,characterEffectResult,partyBattleSetup,effectCoverageDetails} from '../docs/battle-setup-ui.js';
+import {characterBattleSetup,characterEffectResult,partyBattleSetup,effectCoverageDetails,scenarioDifference} from '../docs/battle-setup-ui.js';
 import core from '../docs/core.js';
 
 const sakura={id:1005,name:'Sakura'};
 const nichol={id:1006,name:'Nichol'};
 const choices=[{status:'AttackUp',side:'ally',name:'Bravery'},{status:'MindDown',side:'enemy',name:'Deshell'}];
 const characters=new Map([sakura,nichol].map(member=>[member.id,member]));
+
+test('the handoff shows its blocking reason and distinguishes an existing team fight from the character forecast',()=>{
+  const solo={enemyId:4023},boss=id=>id===4023?'Omega':'Belmodar';
+  assert.equal(scenarioDifference(solo,{enemyId:4023,difficulty:'Expert',mpPercent:100},boss,'Expert'),'');
+  const note=scenarioDifference(solo,{enemyId:401,difficulty:'Easy',mpPercent:20,broken:true,critical:true,incomingMode:'fixed',incomingDamage:12345,incomingType:'Magic',debuffOutcome:'landed'},boss,'Expert');
+  assert.match(note,/Omega · Expert · 100% MP/);
+  assert.match(note,/Belmodar · Easy · 20% MP · starts staggered · forced critical hits · resistible debuffs land · fixed magic hit/);
+  const view=characterBattleSetup({character:nichol,choices,opening:[],selected:[],heldLabel:'Held in Team Builder',problem:'Not enough AP',scenarioNote:note});
+  assert.match(view,/aria-describedby="handoff-problem" disabled/);
+  assert.match(view,/id="handoff-problem"[^>]*>Not enough AP/);
+  assert.match(view,/Held in Team Builder/);assert.match(view,/Belmodar/);
+});
 
 test('saved character goals keep valid unique status keys and support older workspaces',()=>{
   assert.deepEqual(core.normalizeGoal({assumedEffects:['AttackUp','AttackUp',null,'<bad>','MindDown']}).assumedEffects,['AttackUp','MindDown']);

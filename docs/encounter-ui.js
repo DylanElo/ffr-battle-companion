@@ -1,5 +1,11 @@
 import {h} from './build-details.js?v=15';
 
+const statusNames = {
+  Paralyzation: 'Paralysis', Stoned: 'Petrify', Charme: 'Charm', Gravide: 'Gravity', InstantDeath: 'Instant Death',
+  AttackDown: 'Debrave', DeffenceDown: 'Deprotect', IntelligenceDown: 'Defaith', MindDown: 'Deshell',
+};
+export const statusName = status => statusNames[status] || status;
+
 export function incomingControls(prefix, state, namedEnemy, busy) {
   const fixed = state.incomingMode === 'fixed' || (!state.incomingMode && state.incomingDamage > 0);
   const disabled = busy ? ' disabled' : '';
@@ -19,10 +25,10 @@ export function encounterSummary(scenario) {
   const {summary, skills = [], scriptedSkills = [], statusThreats = [], statusGear = []} = scenario.bossThreat || {};
   const names = [...new Set(skills.map(skill => skill.name).filter(Boolean))];
   const scripted = scriptedSkills.map(skill => `${skill.name} (${skill.damageType === 'Magic' ? 'magic' : 'physical'})`);
-  const ailments = [...new Set(statusThreats.map(t => `${t.skillName} (${t.status})`))];
-  const gear = statusGear.map(item => `${item.name} (${item.statuses.join(', ')})`);
+  const ailments = [...new Set(statusThreats.map(t => `${t.skillName} (${statusName(t.status)})`))];
+  const gear = statusGear.map(item => `${item.name} (${item.statuses.map(statusName).join(', ')})`);
   const resistances = Object.entries(scenario.resistedDebuffs || {}).map(([status, resistance]) =>
-    `${status === 'MindDown' ? 'Mind Down' : 'Defense Down'} ${resistance}`);
+    `${statusName(status)} ${resistance}`);
   const assumptions = resistances.length ? `<p class="small">Status resistance · ${h(resistances.join(', '))}. ${scenario.debuffOutcome === 'landed' ? 'The forecast assumes partially resisted defense debuffs land. Immunity still applies.' : 'The forecast credits defense debuffs only against unresisted targets.'} The application rate for these effects is unverified.</p>` : '';
   if (scenario.incomingMode !== 'boss' || !scenario.bossThreat) return assumptions;
   return `<section class="encounter-summary"><h5>${h(scenario.enemyName || 'Enemy')} attacks</h5>

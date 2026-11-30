@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const P=require('../docs/passives.js'),B=require('../docs/battle.js'),D=require('../docs/damage.js'),native=require('../docs/data/catalog.json'),rules=require('../docs/skill-rules.json');
-function execute({rounds=1,enemyCount=1,enemyBreak=1,broken=false,finishIds=[440020],normalId=401010,mp=1000,atk=100,mag=100,mind=20,dead=false,party=1,unsupported=false,limits=[],mps=[],leadAgility=50,bravery=false,incomingDamage=0,goals=['damage'],maxHps=[],passives=[],normalIds=[],incomingType='Physic'}={}){
+function execute({rounds=1,enemyCount=1,enemyBreak=1,broken=false,finishIds=[440020],normalId=401010,mp=1000,atk=100,mag=100,mind=20,dead=false,party=1,unsupported=false,limits=[],mps=[],leadAgility=50,bravery=false,incomingDamage=0,goals=['damage'],maxHps=[],passives=[],normalIds=[],incomingType='Physic',effectRequests}={}){
  const equipment={weaponId:-1,armorId:-1,accessoryIds:[],visionId:-1};
  const characters=Array.from({length:party},(_,i)=>({id:i+1,name:'Finish tester '+i,levelParamId:1,stats:{HitPoint:maxHps[i]??1000,MagicPoint:1000,Attack:atk,Intelligence:mag,Mind:mind,Defence:20,Agility:i===0?leadAgility:50},baseSkillEquipCost:500,passiveIds:[]}));
  const catalog={...native,skillRules:rules,characters,statGrowth:{1:{rows:[{level:1,requiredExperience:0,adds:{},skillIds:[]}]}},visions:[],equipment:[],artifacts:[],masterSkills:[]};
@@ -10,9 +10,19 @@ function execute({rounds=1,enemyCount=1,enemyBreak=1,broken=false,finishIds=[440
   const actionId=normalIds[i]??normalId,normal=native.skills.find(skill=>skill.id===actionId),leaf={skillId:actionId,kind:normal.relation==='Enemies'?'attack':'support',actionIndex:0,context:{}},turn={leaves:[leaf],steps:[leaf],mp:normal.cost,...(actionId===400790?{reactionSkills:[401010,220010]}:{})};
   return {characterId:char.id,equipment,evaluation:{skillId:actionId,turn,damage:1,brokenDamage:1,breakDamage:0,availableMp:mps[i]??mp,turnMp:normal.cost,stats:{Agility:50,MaxHitPoint:maxHps[i]??1000,PhysicalDefense:20,MagicalDefense:20},limit:limits[i] || null,supportActions:bravery && i===0?P.supportActions(catalog,[230100]).buffs:[],finish:finishIds[i]?{skillId:finishIds[i],visionId:13000+i,name:native.skills.find(skill=>skill.id===finishIds[i]).name,kind:finishIds[i]===412620?'protection':[414100,412510,412600].includes(finishIds[i])?'healing':'damage',supported:!unsupported,mpCost:0,apCost:0,secondaryReasons:[]}:null,actionPlan:{turn,characterId:char.id,equipment,passiveIds:passives,maxHp:dead?0:maxHps[i]??1000,maxMp:1000}}};
  });
- return B.createModel(catalog,snapshot,enemy,{goals,rounds,enemyCount,broken,incomingDamage,incomingType}).evaluateParty(members);
+ return B.createModel(catalog,snapshot,enemy,{goals,rounds,enemyCount,broken,incomingDamage,incomingType,effectRequests}).evaluateParty(members);
 }
 const finishes=result=>Object.values(result.resourceEvents).flat().filter(event=>event.kind==='finish');
+test('Resolute Bastion delivers both group statuses after its earned healing Finish',()=>{
+ const setup={party:2,rounds:2,finishIds:[412600,null],effectRequests:{2:['MindUp']}};
+ const fight=execute(setup),row=fight.effectCoverage[0];
+ assert.deepEqual(row.roundCoverage,[0,1]);
+ assert.ok(row.providers.some(source=>source.characterId===1 && source.skillId===412600 && source.supplied));
+ const turn=fight.resourceEvents[2].find(event=>event.round===2 && event.phase==='normal' && event.skillId===401010);
+ assert.deepEqual(turn.context.battleEffects.map(source=>source.status).sort(),['DeffenceUp','MindUp']);
+ const noStagger=execute({...setup,enemyBreak:1e12});
+ assert.deepEqual(noStagger.effectCoverage[0].roundCoverage,[0,0]);
+});
 test('one direct Finish executes after Additional with owner resources and no AP or MP charge',()=>{
  const result=execute(),events=result.resourceEvents[1];assert.equal(result.finishUses[1].length,1);assert.equal(result.expectedFinishUses[1],1);assert.equal(finishes(result).length,1);
  assert.deepEqual(events.map(event=>event.phase),['normal','additional','finish']);const finish=finishes(result)[0];assert.equal(finish.mpCost,0);assert.equal(finish.hpCost,0);assert.ok(finish.mpAfter>0);assert.equal(finish.common.attackSource,'ATK');assert.equal(finish.context.extraPhase,true);assert.ok(finish.context.activeEffectIds.includes(12966));

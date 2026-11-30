@@ -128,6 +128,33 @@ test('character handoff keeps exact builds while ordinary party locks leave gear
   assert.deepEqual([...worker.message.options.fixedCharacterIds],[1005,1003]);
   assert.deepEqual(Object.keys(worker.message.options.fixedBuilds),[]);
 });
+
+test('first character seeds a fresh party fight and later characters and edits preserve it',()=>{
+  const f=fixture(),gear={weaponId:-1,armorId:-1,accessoryIds:[-1],visionId:-1,equippedSkillIds:[]};
+  f.controller.includeCharacter(1008,gear,{enemyId:4023,debuffOutcome:'landed',incomingMode:'fixed',incomingDamage:12345,incomingType:'Magic'});
+  f.controller.includeCharacter(1003,gear,{enemyId:'general',debuffOutcome:'guaranteed',incomingMode:'boss'});
+  assert.equal(f.start().message.enemyId,4023);
+  assert.equal(f.controller.teamScenario().incomingDamage,12345);
+  f.controller.setEnemy(401);
+  f.controller.setAgainst('enemy');
+  f.controller.includeCharacter(1008,gear,{enemyId:4023});
+  assert.equal(f.start().message.enemyId,401);
+  assert.equal(f.controller.teamScenario().debuffOutcome,'landed');
+});
+
+test('explicit team conditions survive the very first handoff and a different save starts fresh',()=>{
+  const f=fixture(),change=(id,value,type)=>f.handlers.change({target:{id,value,type,checked:true,dataset:{}}});
+  f.controller.setEnemy(451);
+  change('optimizer-difficulty','Easy'); change('optimizer-mp','20'); change('optimizer-critical','', 'checkbox'); change('optimizer-broken','','checkbox');
+  f.controller.includeCharacter(1003,{}, {enemyId:4023});
+  const scenario=f.controller.teamScenario();
+  assert.deepEqual([scenario.enemyId,scenario.difficulty,scenario.mpPercent,scenario.critical,scenario.broken],[451,'Easy',20,true,true]);
+  f.snapshot.source.sha256='save2';
+  assert.equal(f.controller.teamScenario(),null);
+  f.controller.includeCharacter(1004,{}, {enemyId:4023});
+  assert.equal(f.controller.teamScenario().mpPercent,100);
+  assert.equal(f.controller.teamScenario().enemyId,4023);
+});
 test('changing the save or catalog clears kept builds',()=> {
   const f=fixture(),build={visionId:2,weaponId:3,armorId:-1,accessoryIds:[],equippedSkillIds:[]};
   f.controller.includeCharacter(1004,build);

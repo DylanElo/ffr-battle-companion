@@ -33,6 +33,26 @@ test('setup effects refresh without accumulating potency across the five-round f
  const one=fixture().result,five=fixture(230110,{rounds:5}).result;
  assert.equal(five.turnMp,36);assert.equal(five.fightDamage,one.fightDamage);
 });
+test('a kept nonpiercing Faith on a reflecting caster pays MP but grants no bonus to its sibling',()=>{
+ const {catalog,snapshot,enemy,input,result}=fixture(230110,{rounds:2});
+ const reflecting={...catalog,characters:catalog.characters.map(unit=>({...unit,passiveIds:[1071]})),
+   passives:[native.passives.find(passive=>passive.id===1071)]};
+ function replay(table){
+   const model=B.createModel(table,snapshot,enemy,{goals:['damage'],rounds:2,
+     fixedBuilds:{1:{actionId:220010}},effectRequests:{1:['IntelligenceUp']}});
+   const evaluation=model.evaluate({...input,equippedSkillIds:result.equippedSkillIds,fixedRoute:result});
+   assert.ok(evaluation.valid,evaluation.reason);
+   return model.evaluateParty([{...input,evaluation}]);
+ }
+ const blocked=replay(reflecting);
+ assert.deepEqual(blocked.effectCoverage[0].roundCoverage,[0,0]);
+ assert.ok(blocked.resourceEvents[1].filter(event=>event.skillId===230110).every(event=>event.mpCost===6));
+ assert.equal(blocked.resourceEvents[1].filter(event=>event.skillId===220010 &&
+   event.context.battleEffects.some(source=>source.status==='IntelligenceUp')).length,0);
+ const piercing=replay({...reflecting,skills:reflecting.skills.map(skill=>skill.id===230110?{...skill,isReflectPenetration:true}:skill)});
+ assert.deepEqual(piercing.effectCoverage[0].roundCoverage,[0,1]);
+ assert.ok(piercing.damage>blocked.damage);
+});
 test('a persistent setup effect is available to later Limit Bursts, not an opening burst',()=>{
  const {result}=fixture(230110,{rounds:3,lb:true});
  assert.ok(result.setupLimit);

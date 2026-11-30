@@ -1,9 +1,10 @@
-import {renderOptimizer} from './optimizer-ui.js?v=51';
+import {renderOptimizer} from './optimizer-ui.js?v=52';
 
 export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
   const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',fixedCharacterIds:[],progress:'',partyIndex:0};
   let result=null,busy=false,error='',worker=null,run=0,sourceHash='',checkpoint=null;
-  let sourceCatalog,sourceSnapshot,expandedMemberId=null;
+  let sourceCatalog,sourceSnapshot,expandedMemberId=null,teamOwnsScenario=false;
+  const scenarioDefaults={difficulty:'save',mpPercent:100,critical:false,broken:false,debuffOutcome:'guaranteed',incomingMode:'boss',incomingDamage:0,incomingType:'Physic'};
   state.fixedBuilds={};
   state.debuffOutcome='guaranteed';
   const refresh=()=>{if(isVisible())rerender();};
@@ -17,7 +18,10 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   function syncSource(){
     const snapshot=getSnapshot(),hash=snapshot.source?.sha256 || '',catalog=getCatalog();
     if(snapshot!==sourceSnapshot || hash!==sourceHash || catalog!==sourceCatalog){
-      if(hash!==sourceHash)state.fixedCharacterIds=[];
+      if(hash!==sourceHash){
+        state.fixedCharacterIds=[]; teamOwnsScenario=false;
+        Object.assign(state,scenarioDefaults,{against:'enemy',enemyId:0});
+      }
       state.fixedBuilds={};
       cancel();sourceHash=hash;sourceCatalog=catalog;sourceSnapshot=snapshot;result=null;error='';
     }
@@ -31,12 +35,29 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     invalidate();
     if(!included)state.fixedCharacterIds=[...state.fixedCharacterIds,id];
     if(build)state.fixedBuilds={...state.fixedBuilds,[id]:structuredClone(build)};
-    if(scenario)for(const key of ['debuffOutcome','incomingMode','incomingDamage','incomingType'])state[key]=scenario[key];
+    if(scenario && !teamOwnsScenario){
+      for(const key of Object.keys(scenarioDefaults))state[key]=scenario[key] ?? scenarioDefaults[key];
+      if(scenario.enemyId!==undefined){
+        state.against=scenario.enemyId==='general'?'general':'enemy';
+        if(state.against==='enemy')setEnemy(scenario.enemyId);
+      }
+      teamOwnsScenario=true;
+    }
     return true;
+  }
+  function teamScenario(){
+    syncSource();
+    return teamOwnsScenario?{...Object.fromEntries(Object.keys(scenarioDefaults).map(key=>[key,state[key]])),
+      enemyId:state.against==='general'?'general':state.enemyId}:null;
   }
   function getFixedBuild(id){
     syncSource();
     return state.fixedBuilds[id]?structuredClone(state.fixedBuilds[id]):null;
+  }
+  function heldGear(){
+    syncSource();
+    return Object.fromEntries(Object.entries(state.fixedBuilds).map(([id,build])=>[id,{
+      weaponId:build.weaponId,armorId:build.armorId,accessoryIds:[...build.accessoryIds],visionId:build.visionId}]));
   }
   function render(view={}){
     syncSource();
@@ -44,9 +65,10 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   }
   // Opened from a boss page: search that encounter, and show it even if it isn't a boss.
   function setEnemy(id){if(Number(id)===state.enemyId)return;cancel();state.enemyId=Number(id);state.enemyQ='';state.bossOnly=!!getCatalog().enemies.find(e=>e.id===Number(id))?.isBoss;result=null;error='';}
-  function setAgainst(value){if(value===state.against)return;cancel();state.against=value;result=null;error='';}
+  function setAgainst(value){teamOwnsScenario=true;if(value===state.against)return;cancel();state.against=value;result=null;error='';}
   function start(){
     syncSource();
+    teamOwnsScenario=true;
     const catalog=getCatalog(),snapshot=getSnapshot();
     const selected=document.getElementById('optimizer-enemy');
     if(selected)state.enemyId=Number(selected.value);
@@ -60,7 +82,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       if(checkpoint){keepCompleted(message);return;}
       error=message;cancel();refresh();
     };
-    try{worker=new Worker(new URL('./optimizer-worker.js?v=76',import.meta.url));}
+    try{worker=new Worker(new URL('./optimizer-worker.js?v=77',import.meta.url));}
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
       if(event.data.id!==run || getSnapshot().source?.sha256!==hash)return;
@@ -121,6 +143,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     if(fields[input.id]){
       cancel();
       const key=fields[input.id];
+      if(Object.hasOwn(scenarioDefaults,key) || ['enemyId','against'].includes(key))teamOwnsScenario=true;
       if(key==='mpPercent'){
         const value=Number(input.value);
         if(String(input.value).trim() && Number.isFinite(value))state.mpPercent=Math.max(0,Math.min(100,value));
@@ -142,5 +165,5 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       result=null;rerender();
     }
   });
-  return {render,cancel,invalidate,includeCharacter,getFixedBuild,setEnemy,setAgainst,against:()=>state.against};
+  return {render,cancel,invalidate,includeCharacter,getFixedBuild,heldGear,setEnemy,setAgainst,teamScenario,against:()=>state.against};
 }

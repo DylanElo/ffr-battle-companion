@@ -14,14 +14,14 @@ function fixture() {
     clearTimeout: id => timers.delete(id),
     C: {...core, checkLocks: () => '', validPlan: () => '', stock: () => new Map()},
     document: {getElementById: () => null, addEventListener: (event, handler) => { handlers[event] = handler; }},
-    catalog: {}, snapshot: {characters: []}, plans: {}, view:'characters',
+    catalog: {}, snapshot: {characters: [],source:{sha256:'fixture'}}, plans: {}, view:'characters',
     ui: {charId: 1, deep: null, reserve: false},
     draft: {weaponId: 10, armorId: 20, accessoryIds: [30], visionId: 100, equippedSkillIds: [],
       locks: {vision: true, weapon: true, armor: true, accessories: [true], skillIds: []}},
     render() {}, storePlans() {}, setDraft() {}, closePicker() {}, toast() {}, name: () => 'Fixture', takenVisions: () => [],
     validateAbilities: () => '', canEquip: () => '', learnedFor: () => ({maxSkillSlots: 8}), index: {},
     goalFor: () => ({goals: ['damage'], enemyId: 'general', incomingDamage: 0, incomingType: 'Physic'}),
-    setGoal() {}, optimizerController: {setAgainst() {},getFixedBuild(){return null;}},
+    setGoal() {}, optimizerController: {setAgainst() {},getFixedBuild(){return null;},heldGear(){return {};},teamScenario(){return {enemyId:'general'};}},
     Worker: class { constructor() { workers.push(this); } postMessage(message) { this.message = message; } terminate() { this.terminated = true; } },
   });
   const deep = source.slice(source.indexOf('let deepWorker = null'), source.indexOf('function gearPriorities()'))
@@ -477,7 +477,11 @@ test('handing a picked character build to the party carries the current ordered 
   context.go=fn=>fn();context.scrollTo=()=>{};
   context.optimizerController.includeCharacter=(id,build)=>{handed.push({id,build});return true;};
   const kit={visionId:120,weaponId:11,armorId:21,accessoryIds:[31,32],equippedSkillIds:[9,8]};
-  context.applyBuildResult=()=>({draft:{...kit,locks:context.draft.locks},dropped:[]});
+  context.index={skills:new Map([[7,{id:7}], [18,{id:18,parameterVariationType:'Decrease',parameterType:'HitPoint',targetRelation:'Enemies',dmgType:'Magic',mag:25}]]),masterSkills:new Map()};
+  context.CompanionPassives={buildSkillEligibility:()=>({eligible:true,reasons:[]})};
+  context.C.isOrdinaryAttack=()=>true;
+  context.learnedFor=()=>({freeActiveIds:[7,18]});
+  context.applyBuildResult=()=>({draft:{...kit,locks:core.emptyLocks(2)},dropped:[]});
   const worker=start();
   const turn={recipeLabel:'Dualcast',recipe:{kind:'leaf',skillId:7}};
   worker.onmessage({data:{id:worker.message.id,type:'result',result:{results:[{visionId:120,equipment:kit,evaluation:{skillId:7,equippedSkillIds:[9,8],turn}}]}}});
@@ -503,6 +507,10 @@ test('editing a kept setup from Team Builder restores its gear even when the sam
   const kit={visionId:321,weaponId:654,armorId:-1,accessoryIds:[-1],equippedSkillIds:[19,-1,9]};
   const route={skillId:19,equippedSkillIds:[19,-1,9],turn:{recipeLabel:'Selected sequence'}};
   context.optimizerController.getFixedBuild=()=>structuredClone({...kit,actionId:19,actionRoute:route});
+  context.snapshot.characters=[{id,equipment:{weaponId:-1,armorId:-1,accessoryIds:[-1],visionId:-1}}];
+  context.index={skills:new Map([[19,{id:19}]]),masterSkills:new Map()};
+  context.withAbilities=build=>structuredClone(build);
+  vm.runInContext(source.slice(source.indexOf('function setDraft('),source.indexOf('// ---------- shared bits')),context);
   let handoff;
   context.optimizerController.includeCharacter=(_,build)=>{handoff=build;return true;};
   change({id:'edit-character-effects',value:id,dataset:{}});
@@ -516,6 +524,51 @@ test('an absent character draft cannot hand off a build',()=>{
   context.draft=null; context.optimizerController.includeCharacter=()=>assert.fail('no selected build');
   click({dataset:{planEffects:'1'}});
   assert.equal(context.view,'characters');
+});
+
+test('ordinary roster navigation restores the held build, pins and command; explicit staging selects its supplied build',async()=>{
+  const {context,click}=fixture(), abilities=await import('../docs/abilities.js');
+  const bare={weaponId:-1,armorId:-1,accessoryIds:[-1,-1],visionId:-1,equippedSkillIds:[]};
+  const held={...bare,accessoryIds:[12096,-1],actionId:401010,locks:{...core.emptyLocks(2),accessories:[true,false]}};
+  context.snapshot.characters=[1001,1003].map(id=>({id,equipment:bare}));
+  context.ui.charId=1001; context.plans[1001]=bare;
+  context.optimizerController.getFixedBuild=id=>id===1001?structuredClone(held):null;
+  context.withAbilities=abilities.withAbilities; context.retainedLocks=abilities.retainedLocks;
+  context.go=fn=>fn();
+  vm.runInContext(source.slice(source.indexOf('function setDraft('),source.indexOf('// ---------- shared bits')),context);
+  click({dataset:{char:'1003'}}); click({dataset:{char:'1001'}});
+  assert.equal(context.draft.accessoryIds[0],12096);
+  assert.equal(context.draft.recommendedActionId,401010);
+  assert.equal(context.draft.locks.accessories[0],true);
+  context.staged={...bare,weaponId:111};
+  vm.runInContext('setDraft(staged)',context);
+  assert.equal(context.draft.weaponId,111); assert.equal(context.draft.recommendedActionId,undefined);
+});
+
+test('a saved command route, a legacy recommendation and an unaffordable requested action use their own fixed loadout',async()=>{
+  const {context,click}=fixture(),abilities=await import('../docs/abilities.js'),catalog=require('../docs/data/catalog.json');
+  const P=require('../docs/passives.js'),id=1008,meteor=220350,kit={visionId:-1,weaponId:10890,armorId:-1,accessoryIds:[-1,-1],equippedSkillIds:[],locks:core.emptyLocks(2)};
+  context.catalog=catalog; context.ui.charId=id;
+  context.index=Object.fromEntries(['skills','masterSkills','effects','passives'].map(key=>[key,new Map((catalog[key]||[]).map(row=>[row.id,row]))]));
+  context.name=(key,skillId)=>context.index[key].get(skillId)?.name ?? String(skillId);
+  context.validateAbilities=abilities.validateAbilities; context.CompanionPassives=P;
+  context.learnedFor=()=>({freeActiveIds:[220070,220110],learnedActiveIds:[meteor],skillBudget:0,maxSkillSlots:8});
+  const turn={recipeLabel:'Blizzaga',leaves:[{skillId:220070}],steps:[{skillId:220070}],mp:44};
+  const result={visionId:-1,equipment:kit,evaluation:{skillId:220070,equippedSkillIds:[],turn}};
+  const kept=abilities.applyBuildResult(kit,result,context.learnedFor,context.index).draft;
+  assert.equal(abilities.sameDraft(kept,kit),false);
+  const submitted=[],errors=[];
+  context.go=fn=>fn();context.scrollTo=()=>{};context.toast=message=>errors.push(message);
+  context.optimizerController.includeCharacter=(_,build)=>{submitted.push(structuredClone(build));return true;};
+  context.draft=JSON.parse(JSON.stringify(kept)); click({dataset:{planEffects:String(id)}});
+  assert.equal(submitted.at(-1).actionRoute.turn.leaves[0].skillId,220070);
+  delete context.draft.actionRoute; click({dataset:{planEffects:String(id)}});
+  assert.equal(submitted.at(-1).actionId,220070); assert.equal(submitted.at(-1).actionRoute,undefined);
+  context.goalFor=()=>({actionId:meteor});click({dataset:{planEffects:String(id)}});
+  assert.match(errors.at(-1),/grants Meteor/);
+  context.draft.equippedSkillIds=[meteor];click({dataset:{planEffects:String(id)}});
+  assert.match(errors.at(-1),/Meteor: Not enough AP/);
+  assert.equal(submitted.length,2);
 });
 
 test('the compact character selector and desktop portraits both reset the previous search and open that character’s draft',()=>{

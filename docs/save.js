@@ -207,6 +207,11 @@ const tag = (name, type, payload, flags = 0) => cat(fstr(name), type, int(payloa
 const intField = (name, v) => tag(name, typeTree('IntProperty'), int(v));
 const structArray = struct => typeTree('ArrayProperty', typeTree('StructProperty', typeTree(struct, typeTree('/Script/mucha'))));
 const itemRecord = (id, qty) => cat(intField('ItemId', id), intField('Num', qty), fstr('None'));
+export function appendInventoryItem(data, id, quantity) {
+  const record = itemRecord(id, quantity);
+  return inspect(data).arrays.some(a => a.path === 'inventory') ? appendRecord(data, 'inventory', record)
+    : appendRoot(data, tag('inventory', structArray('SaveData_Inventory'), cat(int(1), record)));
+}
 const prefixOf = (f, key) => f.path.slice(0, -key.length);
 const byPath = fields => new Map(fields.map(f => [f.path, f]));
 
@@ -272,11 +277,13 @@ export function unlock(data, catalog, kind, id, quantity = 1) {
     out[parse(out).find(f => f.path === p + 'IsUsable').offset] |= 16;
   } else if (kind === 'Item' && existing) {
     setI32(out, fields.find(f => f.path === prefixOf(existing, key) + 'Num').offset, quantity);
+  } else if (kind === 'Item') {
+    out = appendInventoryItem(out, id, quantity);
   } else if (!existing) {
-    const record = kind === 'Item' ? itemRecord(id, quantity) : resonanceRecord(id);
+    const record = resonanceRecord(id);
     out = inspect(out).arrays.some(a => a.path === array) ? appendRecord(out, array, record)
       // Early saves omit never-used collections; these are the game's reflected struct names.
-      : appendRoot(out, tag(array, structArray(kind === 'Item' ? 'SaveData_Inventory' : 'SaveData_Vision'), cat(int(1), record)));
+      : appendRoot(out, tag(array, structArray('SaveData_Vision'), cat(int(1), record)));
   }
   parse(out);
   return out;
@@ -312,8 +319,7 @@ export function setArtifact(data, artifacts, id, active) {
   if (!ownedArtifacts(out, artifacts).has(id)) {
     const fields = parse(out), slot = fields.find(f => inList(f, 'inventory', 'ItemId') && f.value === id);
     if (slot) setI32(out, fields.find(f => f.path === prefixOf(slot, 'ItemId') + 'Num').offset, 1);
-    else out = inspect(out).arrays.some(a => a.path === 'inventory') ? appendRecord(out, 'inventory', itemRecord(id, 1))
-      : appendRoot(out, tag('inventory', structArray('SaveData_Inventory'), cat(int(1), itemRecord(id, 1))));
+    else out = appendInventoryItem(out, id, 1);
   }
   const layout = inspect(out), k = artifactKey(layout.fields, id);
   if (k) {

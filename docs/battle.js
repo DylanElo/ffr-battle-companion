@@ -82,11 +82,13 @@
     const goals=new Set(Array.isArray(options.goals) && options.goals.length?options.goals:LEGACY_GOALS[options.objective] || ['damage']);
     const goalKey=[...goals].sort().join('+');
     const goalScore=({damage=0,breakDamage=0,gauge=0,durability=0})=>(goals.has('damage')?damage/enemyHp:0)+(goals.has('stagger')?breakDamage/enemyBreak:0)+
-      (goals.has('limit')?gauge/100:0)+(goals.has('durability')?durability/enemyHp:0)+(goals.has('damage') || (bossThreat?.skills.length && goals.size===1 && goals.has('durability'))?0:damage/enemyHp*1e-3);
+      (goals.has('limit')?gauge/100:0)+(goals.has('durability')?durability/enemyHp:0);
     const indexes=Object.fromEntries(['characters','visions','skills','passives','effects','equipment','masterSkills'].map(kind=>[kind,new Map((catalog[kind]||[]).map(row=>[row.id,row]))]));
-    const repeatPassives=new Set(),commandPassives=new Set();
+    const repeatPassives=new Set(),commandPassives=new Set(),reflectPassives=new Set(),piercingPassives=new Set();
     for(const passive of indexes.passives.values())for(const bundle of passive.effectBundles || []){
       const effect=indexes.effects.get(Number(bundle.effectId)),type=clean(effect?.type);
+      if(type==='Reflect')reflectPassives.add(passive.id);
+      if(type==='ReflectPenetration')piercingPassives.add(passive.id);
       if(type==='RepeatAction')repeatPassives.add(passive.id);
       if(type==='RepeatAction' && effect.params?.[7]>0 || ['AddBaseBreakDmg','BreakDmgByProtect'].includes(type) && effect.params?.[1]>0)
         commandPassives.add(passive.id);
@@ -97,6 +99,7 @@
     const selectedEffects=[...new Set(assumedKeys)].map(key=>effectOptions.get(key)).filter(Boolean);
     const openingCache=new Map(),statusResistanceCache=new Map();
     const openingSourceIds=new Set((catalog.passives || []).filter(p=>P.openingBattleEffects(catalog,[p.id]).length).map(p=>p.id));
+    const enemyOpenerIds=new Set([...openingSourceIds].filter(id=>P.openingBattleEffects(catalog,[id]).some(source=>source.side==='enemy')));
     function statusAllowed(status,round,assumed){
       const key=status+':'+round;
       if(!statusResistanceCache.has(key)){
@@ -121,7 +124,7 @@
       const managedOpeningEffectIds=unique(opening.filter(source=>source.side==='ally').flatMap(source=>source.managedEffectIds || source.effectIds));
       function addSource(source,assumed=false){
         const canonical=effectOptions.get(source.status) || source,side=canonical.side,prior=byStatus.has(source.status);
-        if(side==='enemy' && (!statusAllowed(source.status,round,assumed) || source.random && scenario.enemyCount!==1))return;
+        if(side==='enemy' && (!source.landed && !statusAllowed(source.status,source.passiveId?1:round,assumed) || source.random && scenario.enemyCount!==1))return;
         const effects=source.targetEffectIds || source.effectIds || [source.effectId];
         if(prior){for(const id of effects)if(!byStatus.get(source.status).includes(id))active.delete(id);return;}
         byStatus.set(source.status,effects);
@@ -140,7 +143,7 @@
       let buffs=0,bad=0,targetBreakFactor=1;
       const targetStatusIds=new Set(context.targetLiveStatusIds || context.targetStatusIds || []);
       for(const [key,effects] of byStatus){
-        const source=effectOptions.get(key) || opening.find(s=>s.status===key);
+        const source=effectOptions.get(key) || opening.find(s=>s.status===key) || incoming.find(s=>s.status===key);
         if(source?.side==='ally')buffs++;
         if(source?.badStatus){bad++;if(source.statusId)targetStatusIds.add(source.statusId);}
         if(key==='TacticalAssault')for(const id of effects){const e=indexes.effects.get(id);if(clean(e?.type)==='BreakDefence')targetBreakFactor=number(e.params[0])/100;}
@@ -157,19 +160,28 @@
       const resistance=Boss.statusResistance(enemy,skill && targetAnalysisFor(skill,clean(skill.element)).modifiers,clean(status));
       return resistance<=0 || debuffOutcome==='landed' && resistance<100;
     }
+    const commandEffectCache=new Map();
+    function commandEffects(skillId){
+      if(!commandEffectCache.has(skillId)){
+        const skill=indexes.skills.get(skillId),packets=P.battleEffectSources(catalog,skillId);
+        commandEffectCache.set(skillId,packets.map(source=>{
+          const rootTarget=source.self?'Self':clean(skill.target),term=P.decode(indexes.effects.get(source.effectId));
+          return {...source,statusKey:source.status,rootTarget,rootRelation:source.side==='enemy'?'Enemies':'Friendlies',
+            tests:term.tests,parameter:term.parameter,value:term.value};
+        }).filter(source=>['Self','Single','Group','All'].includes(source.rootTarget)));
+      }
+      return commandEffectCache.get(skillId);
+    }
     function requestedCommands(skills,characterId){
       if(!requestedStatuses.size)return [];
       const rows=[];
       for(const skill of skills){
-        for(const source of P.battleEffectSources(catalog,skill.id)){
-          const rootTarget=source.self?'Self':clean(skill.target);
-          if(!requestedStatuses.has(source.status) || rootTarget==='Self' && !requestedByMember.get(characterId)?.includes(source.status))continue;
-          if(!['Ability','Magic'].includes(clean(skill.attr)) || !['Self','Single','Group','All'].includes(rootTarget))continue;
-          const relation=source.side==='enemy'?'Enemies':'Friendlies';
-          const blockedReason=relation==='Enemies' && !canLandDuringFight(source.status)?
+        if(!['Ability','Magic'].includes(clean(skill.attr)))continue;
+        for(const source of commandEffects(skill.id)){
+          if(!requestedStatuses.has(source.status) || source.rootTarget==='Self' && !requestedByMember.get(characterId)?.includes(source.status))continue;
+          const blockedReason=source.side==='enemy' && !canLandDuringFight(source.status)?
             'The target resists this effect under the selected encounter assumptions.':'';
-          rows.push({...source,name:skill.name,skillId:skill.id,rootTarget,rootRelation:relation,
-            mpCost:number(skill.cost),blockedReason});
+          rows.push({...source,mpCost:number(skill.cost),blockedReason});
         }
       }
       return rows;
@@ -178,6 +190,19 @@
       for(let round=1;round<=scenario.rounds;round++)if(statusAllowed(status,round,false))return true;
       return false;
     }
+    function spellReflected(skill,casterIds,targetIds,round){
+      if(!skill || !targetIds?.some(id=>reflectPassives.has(id)) || !Boss.reflectsSpell(skill,{}, {reflect:true}))return false;
+      const context={round},target=targetIds===enemy.passiveIds?targetAnalysisFor(skill,clean(skill.element),context):
+        analysis(targetIds,skill,context);
+      const caster=casterIds?.some(id=>piercingPassives.has(id))?analysis(casterIds,skill,context).modifiers:{};
+      return Boss.reflectsSpell(skill,caster,target.modifiers);
+    }
+    function alwaysReflected(skill,casterIds,targetIds){
+      for(let round=1;round<=scenario.rounds;round++)if(!spellReflected(skill,casterIds,targetIds,round))return false;
+      return true;
+    }
+    const reflectReason='Reflect redirects this spell away from its selected target.';
+    const actorPassives=actor=>(actor.m.actionPlan || actor.m.fallbackActionPlan)?.passiveIds || actor.m.passiveIds || [];
     function requestedPassives(characterId,passiveIds){
       if(!requestedStatuses.size)return [];
       return P.openingBattleEffects(catalog,passiveIds).filter(source=>source.side==='enemy'?
@@ -222,6 +247,7 @@
     const enemyAgility=Math.max(0,enemyParam('Agility','EnemyAgilityRate',0));
     const incomingMode=options.incomingMode ?? (Object.hasOwn(provided,'incomingDamage') || !enemy.isBoss?'fixed':'boss');
     const bossThreat=incomingMode==='boss'?Boss.profile(enemy,indexes.skills,indexes):null;
+    const useDamageTieBreak=!goals.has('damage') && !(goals.size===1 && goals.has('durability') && bossThreat?.skills.length);
     if(bossThreat?.statusThreats.length){
       const statuses=[...new Set(bossThreat.statusThreats.map(threat=>threat.status))];
       bossThreat.statusGear=[];
@@ -452,15 +478,8 @@
       const partyRoleSources=options.partySize>1 && (options.minHealers>0 || options.minProtectors>0 || goals.has('healing') || goals.has('protection'));
       const grantCandidates=!fixed && (options.jointOptimization || partyRoleSources)?learn.masterSkillIds.flatMap(id=>indexes.masterSkills.get(id)?.grants?.activeIds || []):[];
       const skills=unique([...free,...(learn.learnedActiveIds || []).filter(keep),...grantCandidates]).map(id=>indexes.skills.get(id)).filter(Boolean);
-      const stateContext={demonForm:false,extraPhase:false,awakeningPower:false,hasEscaped:false,lbPercent:0,resources:{GoodLuck:10,OverClock:1}};
-      const eligibility=(skill,context=stateContext)=>{
-        const result=catalog.skillRules?P.skillEligibility(skill,context,catalog.skillRules):{eligible:true,reasons:[],deferred:['Native action-state rules were not loaded.']};
-        if((skill.effects || []).some(id=>clean(indexes.effects.get(id)?.type)==='CritOrMiss' && P.decode(indexes.effects.get(id)).unsupported)){result.eligible=false;result.reasons.push('This critical-or-miss layout is not verified.');}
-        const supportedHp=[400490,408070,406050,406070,406110,406120,406130].includes(skill.id) && [...(result.additionalCosts || []),...(result.costOverride?[result.costOverride]:[])].every(cost=>['HPRatio','GoodLuck'].includes(clean(cost.costType)));
-        if((result.additionalCosts?.length || result.costOverride) && !supportedHp){result.eligible=false;result.reasons.push('Special resource cost/override is not modeled.');}
-        return result;
-      };
-      const policyStates=actionPolicy?[stateContext,{...stateContext,demonForm:true},{...stateContext,extraPhase:true},{...stateContext,demonForm:true,extraPhase:true}]:[stateContext];
+      const stateContext=P.startingBuildActionState(),policyStates=P.buildActionStates(stateContext,actionPolicy);
+      const eligibility=(skill,context=stateContext)=>P.buildSkillEligibility(skill,catalog.skillRules,indexes.effects,context);
       const legalSkills=skills.filter(skill=>policyStates.some(context=>eligibility(skill,context).eligible));
       const active=legalSkills.filter(isAttack);
       const excludedActions=skills.filter(isAttack).filter(skill=>!legalSkills.includes(skill)).map(skill=>({skill,result:eligibility(skill)})).map(row=>`${row.skill.name}: ${[...row.result.reasons,...row.result.deferred].join('; ')}`);
@@ -562,16 +581,16 @@
     }
     function accuracyOptionsFor(skill,modifiers,target){
       const damageType=clean(skill.dmgType),status=clean(skill.statusCondition || 'None');
-      return {accuracyBonus:number(modifiers.accuracyBonus),evasion:number(target.modifiers[damageType==='Magic'?'magicEvasionPercent':'physicalEvasionPercent']),
+      return {reflected:Boss.reflectsSpell(skill,modifiers,target.modifiers),accuracyBonus:number(modifiers.accuracyBonus),evasion:number(target.modifiers[damageType==='Magic'?'magicEvasionPercent':'physicalEvasionPercent']),
         maxEvasion:number(catalog.battleRules.evasionLimit,75),statusResistance:Boss.statusResistance(enemy,target.modifiers,status)};
     }
     function ordinaryHitProbability(skill,options,context){
-      if(options.statusResistance>=100)return 0;
+      if(options.reflected || options.statusResistance>=100)return 0;
       if(context.broken || context.extraPhase)return 1;
       return D.skillHitProbability(number(skill.accuracy),options);
     }
     function ordinaryHitSuccess(skill,options,context,draw){
-      if(options.statusResistance>=100)return false;
+      if(options.reflected || options.statusResistance>=100)return false;
       if(context.broken || context.extraPhase)return true;
       return D.skillHitSuccess(number(skill.accuracy),draw(),options);
     }
@@ -611,7 +630,7 @@
       const canCritical=!['Halved','Absorb'].includes(resistance);
       const criticalChance=gamble?hitProbability:canCritical?(scenario.critical?1:D.criticalProbability(critRate)):0;
       for(const [hitIndex,hitRatio] of useRatios.entries()){
-        const accuracyWeight=gamble?1:Array.isArray(context.attackHitOutcomes)?(accuracyOptions.statusResistance<100 && (common.broken || context.extraPhase)?1:Number(context.attackHitOutcomes[hitIndex])):accuracyProbability;
+        const accuracyWeight=accuracyOptions.reflected?0:gamble?1:Array.isArray(context.attackHitOutcomes)?(accuracyOptions.statusResistance<100 && (common.broken || context.extraPhase)?1:Number(context.attackHitOutcomes[hitIndex])):accuracyProbability;
         const hitChance=gamble?(accuracyOptions.statusResistance>=100?0:common.broken || context.extraPhase?1:Array.isArray(context.gambleHitOutcomes)?Number(context.gambleHitOutcomes[hitIndex]):hitProbability):!canCritical?0:Array.isArray(context.criticalOutcomes)?Number(context.criticalOutcomes[hitIndex]):criticalChance;
         const critAnalysis=context.criticalAnalysis || passiveAnalysis;
         const criticalInput={...common,elementFactor:Math.fround(baseElementFactor+number(critAnalysis.modifiers.weaknessFactorAdd)),hitRatio,critical:true,
@@ -637,7 +656,7 @@
         }
         hits.push({damage:hitDamage,breakDamage:hitBreak,normalDamage:normalAmount,criticalDamage:criticalAmount,normalBreakDamage:normalBreakAmount,criticalBreakDamage:criticalBreakAmount});
       }
-      return {supported:true,damage:expected,damageMin:min,damageMax:max,element,resistance,criticalChance,hitProbability,gambleStageProbability,accuracyProbability,gambleOutcome:gamble?context.gambleOutcome:undefined,
+      return {supported:true,damage:expected,damageMin:min,damageMax:max,element,resistance,reflected:accuracyOptions.reflected,criticalChance,hitProbability,gambleStageProbability,accuracyProbability,gambleOutcome:gamble?context.gambleOutcome:undefined,
         breakDamage,hits,absorbed:resistance==='Absorb',breakVerified:typeof D.breakDamage==='function',common};
     }
     function gearPassives(equipment){return unique(C.equipmentIds(equipment).flatMap(id=>indexes.equipment.get(id)?.passiveIds || []));}
@@ -1023,11 +1042,11 @@
         return status && status!=='None' && status===action.status;
       }) && !(action.tests || []).some(t=>t.key==='skill.dmgType' && clean(selected?.dmgType)!==clean(t.value)));
       const targetStatPercents=Object.assign({},...setups.filter(c=>c.targetStatPercent).map(c=>({[c.targetStatPercent.parameter]:c.targetStatPercent.value})),
-        ...applicable.filter(a=>a.rootRelation==='Enemies').map(a=>({[a.parameter]:a.value})));
+        ...applicable.filter(a=>a.rootRelation==='Enemies' && a.parameter).map(a=>({[a.parameter]:a.value})));
       const partyEffectIds=applicable.filter(action=>action.rootRelation==='Friendlies').map(action=>action.effectId);
       const clock=s.overclocks.flatMap(clock=>clock.effectId===19004?[12914,15114]:[12913,15113]);
       return {commandId:s.commandId,...context,...(setups.length || applicable.length?{targetStatPercents}:{}),
-        battleEffects:[...(context.battleEffects || []),...setups.flatMap(c=>c.battleEffects || []),...buffs.filter(a=>effectOptions.has(a.status))],
+        battleEffects:[...(context.battleEffects || []),...setups.flatMap(c=>c.battleEffects || []),...buffs.filter(a=>a.side || effectOptions.has(a.status))],
         currentSkillIds:[...(context.currentSkillIds ?? s.currentSkillIds)],skillHistory:s.skillHistory.map(ids=>ids.slice()),passiveIdOccurrences:plan.passiveIdOccurrences ?? context.passiveIdOccurrences,broken:s.targetBroken?.() ?? context.broken,round:s.round,completedNormalAttackCount:s.completedNormalAttackCount,receivedAttackCountThisRound:s.receivedAttackCountThisRound,targetPreviouslyAttackedSource:s.targetPreviouslyAttackedSource,recoveryDamageBonus:s.recoveryDamageBonus,recoveryBreakBonus:s.recoveryBreakBonus,sameSideProtectCount:s.sameSideProtectCount?.() ?? 0,equippedCommandActiveCount:plan.equippedCommandActiveCount,currentHp:s.hp,maxHp:plan.maxHp,normalAttackSkillId:NORMAL_ATTACK_IDS[plan.characterId],hpPercent:s.hp/Math.max(1,plan.maxHp)*100,
         mpPercent:s.mp/Math.max(1,number(plan.maxMp,s.m.availableMp))*100,goodLuck:s.goodLuck,
         activeEffectIds:unique([...(context.activeEffectIds || []),...setups.flatMap(c=>c.activeEffectIds || []),...partyEffectIds,...(s.goodLuck>0?[1195]:[]),...clock,...(s.demonForm?[16603]:[]),...(s.focusLife>0?[12907]:[]),...(s.round<s.focusSpeedUntil?[1382]:[])]),
@@ -1118,8 +1137,18 @@
         const isWrapper=step.kind==='wrapper',depth=number(step.depth,isWrapper?0:1);
         if(blockedDepth!==null && depth>blockedDepth){if(!isWrapper)leafIndex++;continue;}
         blockedDepth=null;
-        const leaf=isWrapper?step:plan.turn.leaves[leafIndex++] || step,actionIndex=leafIndex-1;
+        let leaf=isWrapper?step:plan.turn.leaves[leafIndex++] || step;
+        const actionIndex=leafIndex-1;
         if(leaf.nativeRepeat && !repeats.get(leaf))continue;
+        // The static shortlist prices a mixed attack with its preceding setup. Replay gets
+        // those effects only from the child that actually paid, resolved and found its target.
+        if(leaf.kind!=='support' && s.deliverEffects && plan.turn.setupContext?.battleEffects?.length && leaf.context?.battleEffects?.length){
+          const projected=plan.turn.setupContext.battleEffects;
+          const ids=new Set(projected.flatMap(source=>source.effectIds));
+          const {targetStatPercent,friendlyTargetId,...rest}=leaf.context;
+          leaf={...leaf,context:{...rest,activeEffectIds:(rest.activeEffectIds || []).filter(id=>!ids.has(id)),
+            battleEffects:rest.battleEffects.filter(source=>!projected.some(entry=>entry.skillId===source.skillId))}};
+        }
         const payment=payLiveSkill(s,plan,skill,leaf,round);
         if(!payment){if(isWrapper)blockedDepth=depth;continue;}
         s.commandId=leaf.context?.commandId;
@@ -1153,7 +1182,7 @@
         }
         let damageEvent={damage:0,breakDamage:0},appendedEvent;
         if(leaf.kind==='support'){
-          if(leaf.timedSetup){
+          if(leaf.timedSetup && !(s.deliverEffects && leaf.timedSetup.context.battleEffects?.length)){
             s.timedSetups ??= new Map();
             s.timedSetups.set(skill.id,{context:leaf.timedSetup.context,until:round+leaf.timedSetup.duration});
           }
@@ -1191,7 +1220,12 @@
         if(leaf.requested)damageEvent.requested=true;
         if(isGambleSkill(skill))damageEvent.gambleOutcome=context.gambleOutcome;
         skillStateEffects(s,skill,'AfterDamageCalculation',round,context);
-        if(context.anyHit!==false)s.deliverEffects?.(skill.id,round,leaf.context?.friendlyTargetId);
+        if(context.anyHit!==false && s.deliverEffects){
+          // Older saved setup recipes kept the selected ally on the setup context.
+          const setup=leaf.timedSetup?.context || (plan.turn.mixed && plan.turn.setupContext?.battleEffects?.some(source=>source.skillId===skill.id)?
+            plan.turn.setupContext:null);
+          s.deliverEffects(skill.id,round,leaf.context?.friendlyTargetId ?? setup?.friendlyTargetId);
+        }
         if(s.phase==='finish' && context.anyHit!==false){
           const append=finishAppend(plan,skill,context);
           if(append){
@@ -1220,7 +1254,8 @@
     function liveBurst(s,plan,option,round){
       const skill=indexes.skills.get(option.skillId);
       if(!skill)return option;
-      const setup=!plan.turn.explicitPolicy && round<s.setupUntil?plan.turn.setupContext || {}:{};
+      const setup=!plan.turn.explicitPolicy && round<s.setupUntil && !(s.deliverEffects && plan.turn.setupContext?.battleEffects?.length)?
+        plan.turn.setupContext || {}:{};
       const activeEffectIds=unique([...(setup.activeEffectIds || []),...(skill.effectBundles || [])
         .filter(bundle=>number(bundle.effectId)>0 && clean(bundle.TargetType)==='Self').map(bundle=>Number(bundle.effectId))]);
       const context={...liveContext(s,plan,{...setup,activeEffectIds,currentSkillIds:[...s.currentSkillIds,skill.id]}),lbPercent:Math.max(0,s.gauge-option.cost)};
@@ -1245,9 +1280,10 @@
       return applied && applied.until>round?applied:target.m.openingEffects?.find(entry=>
         entry.status===status && (entry.duration<0 || round<=entry.duration));
     }
-    function applyPartyStatus(target,action,casterId,round,until=round+action.duration){
+    function applyPartyStatus(target,action,casterId,round,until=action.duration<0?Infinity:round+action.duration){
       target.partyBuffs ??=new Map();
-      target.partyBuffs.set(action.statusKey,{action,characterId:casterId,skillId:action.skillId,passiveId:action.passiveId,until});
+      target.partyBuffs.set(action.statusKey,{action:action.side==='enemy'?{...action,landed:true}:action,
+        characterId:casterId,skillId:action.skillId,passiveId:action.passiveId,until});
       const window=target.effectWindows?.get(action.statusKey);
       if(window && window.lastMiss===round && window.lastLate!==round){window.late++;window.lastLate=round;}
     }
@@ -1260,9 +1296,12 @@
       for(const action of policy){
         const skill=indexes.skills.get(action.skillId);
         const offensive=action.role==='buff';
-        if(offensive && action.side==='enemy' && !statusAllowed(action.status,round,false))continue;
-        const targets=offensive?living.filter(target=>action.targetIds.includes(target.m.id)):
+        const hostile=clean(skill.relation)==='Enemies';
+        if(hostile && (spellReflected(skill,actorPassives(caster),enemy.passiveIds,round) ||
+          offensive && action.status && !statusAllowed(action.status,round,false)))continue;
+        const candidates=offensive?living.filter(target=>action.targetIds.includes(target.m.id)):
           action.allyOnly && !action.group?living.filter(target=>target!==caster):living;
+        const targets=hostile?candidates:candidates.filter(target=>!spellReflected(skill,actorPassives(caster),actorPassives(target),round));
         const sets=offensive || action.group?(targets.length?[targets]:[]):[...targets.filter(s=>s!==caster),...targets.filter(s=>s===caster)].map(target=>[target]);
         for(const recipients of sets){
           const missing=target=>Math.max(0,maxHp(target)-target.hp);
@@ -1289,7 +1328,7 @@
             value=0;
             for(const packet of action.requestPackets){
               const target=state.find(member=>member.m.id===packet.characterId);
-              if(!target || target.hp<=0 || activeRequestedEffect(target,packet.status,round) ||
+              if(!target || !recipients.includes(target) || target.hp<=0 || activeRequestedEffect(target,packet.status,round) ||
                 packet.side==='enemy' && !statusAllowed(packet.status,round,false))continue;
               const alreadyActed=target.effectWindows?.get(packet.status)?.lastMiss===round;
               value+=(1+1/packet.sourceCount)*(alreadyActed ? 0.5 : 1);
@@ -1313,7 +1352,7 @@
       skillStateEffects(caster,skill,'BeforeDamageCalculation',round);
       const changes=recipients.map(target=>{
         const hpBefore=target.hp,hp=maxHp(target);
-        if(action.role==='buff'){
+        if(action.role==='buff' && !commandEffects(skill.id).some(source=>source.statusKey===action.statusKey)){
           applyPartyStatus(target,action,caster.m.id,round);
         }
         const amount=action.hpPercent?Math.trunc(hp*action.hpPercent/100):number(action.amount);
@@ -1351,6 +1390,15 @@
       const phaseHasGamble=turn=>turn && [...(turn.leaves || []).map(leaf=>leaf.skillId),...(turn.reactionSkills || [])].some(id=>isGambleSkill(indexes.skills.get(Number(id))));
       const gamblePresent=members.some(member=>{const plan=member.actionPlan || member.fallbackActionPlan;return plan && [plan.turn,plan.bonusTurn,plan.openingTurn,...(plan.rotationTurns || []),plan.luckPolicy?.generatorTurn,plan.luckPolicy?.spenderTurn].some(phaseHasGamble);});
       const allPlanTurns=members.flatMap(member=>{const plan=member.actionPlan || member.fallbackActionPlan;return plan?[plan.turn,plan.bonusTurn,plan.openingTurn,...(plan.rotationTurns || []),plan.luckPolicy?.generatorTurn,plan.luckPolicy?.spenderTurn].filter(Boolean):[];});
+      // A resolved status may change the next leaf or another actor's damage. Plain turns
+      // retain their numeric fast path when none of the commands or openings can deliver one.
+      const nativeEffectFight=allPlanTurns.some(turn=>(turn.leaves || []).some(leaf=>commandEffects(leaf.skillId).length) ||
+        (turn.reactionSkills || []).some(id=>commandEffects(id).length)) || members.some(member=>
+          member.openingEffects?.some(effect=>effect.side==='enemy') || members.length===1 && member.passiveIds?.some(id=>enemyOpenerIds.has(id)) ||
+          member.rolePolicy?.some(action=>commandEffects(action.skillId).length) ||
+          member.finish?.supported && commandEffects(member.finish.skillId).length);
+      if(nativeEffectFight)members=members.map(member=>!member.actionPlan && member.fallbackActionPlan?
+        {...member,actionPlan:member.fallbackActionPlan}:member);
       const bonusPresent=members.some(member=>number(member.breakDamage)>0) || allPlanTurns.some(turn=>(turn.leaves || []).some(leaf=>(indexes.skills.get(leaf.skillId)?.effectBundles || []).some(bundle=>[54100,54101,54105].includes(Number(bundle.effectId)))));
       const defenseChancePresent=hasIncoming && members.some(member=>canNullify(member.actionPlan || member.fallbackActionPlan));
       const phaseProcPresent=allPlanTurns.some(turn=>(turn.leaves || []).some(leaf=>(indexes.skills.get(leaf.skillId)?.effects || []).some(id=>[54100,54101].includes(Number(id)))));
@@ -1436,13 +1484,16 @@
             if(effect.side==='enemy')applyPartyStatus(s,{...effect,statusKey:effect.status,rootRelation:'Enemies'},
               effect.characterId,0,effect.duration<0?Infinity:1+effect.duration);
           }
-          if(s.m.effectProviders?.length){
+          if(nativeEffectFight){
             s.deliverEffects=(skillId,round,friendlyTargetId)=>{
-              for(const source of s.m.effectProviders){
-                if(source.skillId!==skillId || source.blockedReason || source.side==='enemy' && !statusAllowed(source.status,round,false))continue;
+              const skill=indexes.skills.get(skillId),hostile=clean(skill?.relation)==='Enemies';
+              for(const source of commandEffects(skillId)){
+                if(source.side==='enemy' && !statusAllowed(source.status,round,false))continue;
+                if(hostile && spellReflected(skill,actorPassives(s),enemy.passiveIds,round))continue;
                 const recipients=source.rootTarget==='Self'?[s]:source.side==='enemy' || ['Group','All'].includes(source.rootTarget)?
                   state:state.filter(target=>target.m.id===friendlyTargetId);
-                for(const target of recipients)if(target.hp>0)applyPartyStatus(target,{...source,statusKey:source.status},s.m.id,round);
+                for(const target of recipients)if(target.hp>0 && (hostile || !spellReflected(skill,actorPassives(s),actorPassives(target),round)))
+                  applyPartyStatus(target,source,s.m.id,round);
               }
             };
           }
@@ -1482,7 +1533,7 @@
                   clean(bundle.conditionData?.Condition || 'None')!=='None' || clean(effect.condition?.Condition || 'None')!=='None')continue;
                 const targets=clean(bundle.TargetType)==='Self'?[s]:clean(bundle.TargetType)==='SkillTarget' && clean(skill.relation)==='Friendlies'?
                   ['Group','All'].includes(clean(skill.target))?state.filter(target=>target.hp>0):clean(skill.target)==='Self'?[s]:state.filter(target=>target.m.id===context.friendlyTargetId):[];
-                for(const target of targets)addProtectStatus(target,effect,round);
+                for(const target of targets)if(!spellReflected(skill,actorPassives(s),actorPassives(target),round))addProtectStatus(target,effect,round);
               }
               if(s.phase==='finish' && context.anyHit!==false && number(s.m.limit?.max)>0 && (skill.effectBundles || []).some(bundle=>Number(bundle.effectId)===62000 && clean(bundle.TargetType)==='Self' && clean(bundle.activeSkillAddTiming)==='AfterDamageCalculation'))fill(s,20*number(s.m.limit.mult,1));
               for(const bundle of skill.effectBundles || []){
@@ -1542,12 +1593,14 @@
               const attackSkill=indexes.skills.get(plan.turn.leaves.find(leaf=>leaf.kind!=='support')?.skillId) || indexes.skills.get(plan.turn.leaves[0]?.skillId);
               nullifyChance=number(analysis(plan.passiveIds || [],attackSkill,liveContext(s,plan,{incomingType:damageType,performedAttackThisRound:true})).modifiers.incomingPhysicalNullifyChance);
             }
-            const guardEffects=s.guards.map(guard=>({...guard}));
+            const guardEffects=s.guards.map(guard=>({...guard})),includedInDefense=[];
             const activeGuards=(s.roleGuards || []).filter(g=>(g.type===damageType || g.type==='all') && round<g.until);
             const defense=plan.bossDefense?liveBossDefense(s,plan,round,bossMove):null;
             for(const type of new Set(activeGuards.map(g=>g.type))){
               const applied=activeGuards.filter(g=>g.type===type).sort((a,b)=>b.percent-a.percent)[0];
-              if(!guardEffects.some(g=>g.effectId===applied.effectId) && !defense?.analysis.terms.some(t=>t.effectId===applied.effectId))guardEffects.push(applied);
+              if(guardEffects.some(g=>g.effectId===applied.effectId))continue;
+              if(defense?.analysis.terms.some(t=>t.effectId===applied.effectId))includedInDefense.push(applied);
+              else guardEffects.push(applied);
             }
             const nullified=nullifyChance>0 && D.skillHitSuccess(nullifyChance,s.combatRng(round));
             const hit=bossMove && defense?threatHit(bossMove,defense):null;
@@ -1591,7 +1644,7 @@
                 if(guardsConsumed)s.guards=[];
               }
               s.resourceEvents.push({round,kind:'incoming',phase:'normal',nullified,damageType,damage:received,hpBefore,hpAfter:s.hp,mirrorReduction:mirror,
-                guardEffects,guardFactor:guardedIncoming(1,guardEffects,mirror,passiveFactor).factor,guardsConsumed,
+                guardEffects:[...guardEffects,...includedInDefense],guardFactor:guardedIncoming(1,guardEffects,mirror,passiveFactor).factor,guardsConsumed,
                 ...(bossMove?{bossSelection:bossIndex+1,bossSkillId:bossMove.id,bossSkillName:bossMove.name,element:bossMove.element,resistance:hit?.resistance,landed,healed}:{})});
               if(mirror && landed && s.hp>0)for(const id of s.reactionSkills || []){
                 const reactionTurn={steps:[{skillId:id,kind:'attack',context:{reaction:true,triggered:true}}],leaves:[{skillId:id,kind:'attack',context:{reaction:true,triggered:true},actionIndex:0}]};
@@ -1785,7 +1838,7 @@
               let executed=false;
               if(finish.kind==='protection'){
                 const payment=payLiveSkill(s,plan,skill,leaf,round);
-                if(payment){s.currentSkillIds.push(skill.id);skillStateEffects(s,skill,'BeforeDamageCalculation',round);applyProtection(payment,false);skillStateEffects(s,skill,'AfterDamageCalculation',round,{anyHit:true});s.onSkillEnd?.(skill,{anyHit:true});executed=true;}
+                if(payment){s.currentSkillIds.push(skill.id);skillStateEffects(s,skill,'BeforeDamageCalculation',round);applyProtection(payment,false);skillStateEffects(s,skill,'AfterDamageCalculation',round,{anyHit:true});s.deliverEffects?.(skill.id,round);s.onSkillEnd?.(skill,{anyHit:true});executed=true;}
               }else if(finish.kind==='healing'){
                 const payment=payLiveSkill(s,plan,skill,leaf,round);
                 if(payment){
@@ -1799,7 +1852,7 @@
                     s.recoveryDamageBonus=Math.max(0,Math.min(cap,f(f(increment+epsilon)+s.recoveryDamageBonus)));
                     s.recoveryBreakBonus=Math.max(0,Math.min(cap,f(f(increment+epsilon)+s.recoveryBreakBonus)));
                   }
-                  skillStateEffects(s,skill,'AfterDamageCalculation',round,{anyHit:true});s.onSkillEnd?.(skill,{anyHit:true});
+                  skillStateEffects(s,skill,'AfterDamageCalculation',round,{anyHit:true});s.deliverEffects?.(skill.id,round);s.onSkillEnd?.(skill,{anyHit:true});
                   s.resourceEvents.push({round,phase:'finish',kind:'finish-heal',skillId:skill.id,visionId:finish.visionId,...payment,hpAfter:s.hp,mpAfter:s.mp,healing:selected.healing,effectiveHealing:selected.effectiveHealing,recipients:selected.recipients.map(({target,...recipient})=>recipient),context:selected.context,common:selected.common});
                   executed=true;
                 }
@@ -1873,7 +1926,8 @@
           if(wrapper===DUALCAST && [setup,skill].some(s=>clean(s.attr)!=='Magic'))continue;
           if(catalog.skillRules && [setup,skill].some(s=>!P.skillEligibility(s,{...prepared.stateContext,hierarchySkills:[wrapper],selectorId:wrapper},catalog.skillRules).eligible))continue;
           const reservedIds=unique([wrapper,id]).filter(id=>!prepared.free.has(id));
-          const leaves=[{skillId:id,kind:'support',context:{},actionIndex:0},{skillId:skill.id,kind:'attack',context,actionIndex:1}];
+          const target=context.friendlyTargetId===undefined?{}:{friendlyTargetId:context.friendlyTargetId};
+          const leaves=[{skillId:id,kind:'support',context:target,actionIndex:0},{skillId:skill.id,kind:'attack',context,actionIndex:1}];
           turns.push({reservedIds,reservedCost:equipCostOf(reservedIds),wrapperIds:[wrapper],leaves,
             steps:[{skillId:wrapper,kind:'wrapper',depth:0},...leaves.map(leaf=>({...leaf,depth:1}))],
             recipeLabel:`${indexes.skills.get(wrapper).name} → ${setup.name} (${setup.relation==='Friendlies'?'self':'enemy'}) + ${skill.name}`,
@@ -1977,7 +2031,9 @@
         P.skillEligibility(action,{...state,hierarchySkills:parents,selectorId:parents.at(-1)},catalog.skillRules).eligible);
       const has=(id,parents)=>prepared.legal.has(id) && indexes.skills.has(id) && eligible(indexes.skills.get(id),parents);
       const attack=(action,boost=false,reckless=false)=>{const context=boost?{activeEffectIds:[MAGIC_BOOST_EFFECT]}:reckless?{activeEffectIds:[15112]}:{};
-        const setup=setups?.get(action.id),leaf={skillId:action.id,boost,reckless,context,...(setup?{kind:'support',timedSetup:setup.context?setup:undefined}:{})};
+        const setup=setups?.get(action.id);
+        if(setup?.context?.friendlyTargetId!==undefined)context.friendlyTargetId=setup.context.friendlyTargetId;
+        const leaf={skillId:action.id,boost,reckless,context,...(setup?{kind:'support',timedSetup:setup.context?setup:undefined}:{})};
         return {wrapper:null,leaves:[leaf],steps:[{...leaf,kind:setup?'support':'attack',depth:0}],
           wrapperIds:[],mp:D.skillMpCost(number(action.cost),boost || reckless?[150]:[]),label:action.name};};
       const wrap=(id,children)=>({wrapper:id,leaves:children.flatMap(child=>child.leaves),
@@ -2266,7 +2322,7 @@
       const resultPackages=new WeakMap(),passiveCoverage=new Map(),eligibleSources=unique([...prepared.learned,...prepared.learn.masterSkillIds])
         .filter(id=>indexes.passives.has(id) || indexes.masterSkills.has(id)).sort((a,b)=>a-b);
       const recipeKey=(skill,turn)=>`${skill.id}:${JSON.stringify(turn.steps || turn.leaves)}`;
-      const compareLoadouts=(a,b)=>b.score-a.score || a.skillCost-b.skillCost || a.equippedSkillIds.length-b.equippedSkillIds.length;
+      const compareLoadouts=(a,b)=>b.score-a.score || b.tieBreakDamage-a.tieBreakDamage || a.skillCost-b.skillCost || a.equippedSkillIds.length-b.equippedSkillIds.length;
       let simulated=false;
       const scorePackage=(skill,turn,packageInfo)=>{
         if(!packageInfo)return;
@@ -2275,6 +2331,8 @@
         turn=commandTurn(turn,prepared,equipment,packageInfo,skill.id);
         const selectedPassives=unique([...packageInfo.passiveIds,...turn.reservedIds.filter(id=>indexes.passives.has(id))]);
         const allPassives=unique([...freeIds,...selectedPassives]);
+        if(!fixedRoute && !turn.explicitPolicy && turn.setupContext?.battleEffects?.some(source=>
+          alwaysReflected(indexes.skills.get(source.skillId),allPassives,source.side==='enemy'?enemy.passiveIds:allPassives)))return;
         const commandSensitive=allPassives.some(id=>commandPassives.has(id));
         if(commandSensitive && turn.nativeCommandName && !turn.recipeLabel.startsWith(`${turn.nativeCommandName} command: `))turn={...turn,recipeLabel:`${turn.nativeCommandName} command: ${turn.recipeLabel}`};
         const passiveIdOccurrences=S.passiveIdOccurrences(catalog,prepared.borrowed,equipment,
@@ -2352,7 +2410,8 @@
         const profiles=roleProfiles.get(roleKey);
         const openMpCost=s=>mpCostForStep(s,passiveIdOccurrences,{...buildContext,lbPercent:0}).cost;
         function ensureSupport(candidates,role){
-          const affordable=candidates.filter(Boolean).filter(s=>openMpCost(s)<=selectionMp).sort((a,b)=>{
+          const affordable=candidates.filter(Boolean).filter(s=>openMpCost(s)<=selectionMp &&
+            !(clean(s.relation)==='Enemies' && alwaysReflected(s,allPassives,enemy.passiveIds))).sort((a,b)=>{
             const ap=s=>packageFree.has(s.id) || selected.includes(s.id) || activeSelected.includes(s.id)?0:number(s.equipCost);
             const av=profiles.get(role+':'+a.id),bv=profiles.get(role+':'+b.id);
             return number(bv?.value)-number(av?.value) || number(bv?.group && bv.cover)-number(av?.group && av.cover) || ap(a)-ap(b) || openMpCost(a)-openMpCost(b);
@@ -2388,13 +2447,18 @@
         if(callSupported)ensureSupport([call],'bonusPhase');
         // Empty slots are preferable to neutral commands; scored recipes reserve their actual dependencies.
         const legalSkills=new Set([...packageFree,...activeSelected,...selected]);
-        const effectProviders=[...prepared.requestedProviders.filter(source=>legalSkills.has(source.skillId)).map(source=>({
-          ...source,mpCost:openMpCost(indexes.skills.get(source.skillId))})),...requestedPassives(characterId,allPassives)];
+        const effectProviders=[...prepared.requestedProviders.filter(source=>legalSkills.has(source.skillId)).map(source=>{
+          const command=indexes.skills.get(source.skillId),target=clean(command.relation)==='Enemies'?enemy.passiveIds:
+            source.rootTarget==='Self'?allPassives:null;
+          return {...source,mpCost:openMpCost(command),blockedReason:source.blockedReason ||
+            (target && alwaysReflected(command,allPassives,target)?reflectReason:'')};
+        }),...requestedPassives(characterId,allPassives)];
         const roleActions=[...profiles.values()].filter(action=>legalSkills.has(action.skillId) && openMpCost(indexes.skills.get(action.skillId))<=selectionMp)
           .map(action=>({...action,mpCost:openMpCost(indexes.skills.get(action.skillId))}));
         const healing=Math.max(0,...roleActions.filter(a=>a.role==='healer').map(a=>a.value));
         const protection=Math.max(0,...roleActions.filter(a=>a.role==='protector').map(a=>a.value));
-        const supportActions=[...prepared.support.buffs,...prepared.support.debuffs].filter(a=>legalSkills.has(a.skillId))
+        const supportActions=[...prepared.support.buffs,...prepared.support.debuffs].filter(a=>legalSkills.has(a.skillId) &&
+          !(a.rootRelation==='Enemies' && alwaysReflected(indexes.skills.get(a.skillId),allPassives,enemy.passiveIds)))
           .map(a=>({...a,mpCost:mpCostForStep(indexes.skills.get(a.skillId),passiveIdOccurrences,{...turn.context,lbPercent:0}).cost}))
           .filter(a=>a.mpCost<=selectionMp && number(a.probability,100)===100 && number(a.activationProbability,100)===100);
         if(callSupported && legalSkills.has(call.id) && mpCostForStep(call,passiveIdOccurrences,{...turn.context,lbPercent:0}).cost<=selectionMp)supportActions.push({skillId:call.id,name:call.name,kind:'bonusPhase',mpCost:mpCostForStep(call,passiveIdOccurrences,{...turn.context,lbPercent:0}).cost,rootRelation:'Friendlies',rootTarget:'Single',effectId:54105,probability:100,activationProbability:100});
@@ -2436,6 +2500,9 @@
           (goals.has('protection')?protection/(100*estimatedAllyHp.length):0)+(goals.has('support')?supportScore/100:0);
         const score=goalScore({damage:fight.damage,breakDamage:damage.breakVerified?fight.breakDamage:0,gauge:fight.gauge[characterId],durability})+roleScore;
         const warnings=[...(calculated.warnings || []),...(prepared.learn.warnings || []),...excludedRepeats,...(turn.repeatDescription?[turn.repeatDescription]:[])];
+        if(leafRolls.some(leaf=>leaf.normal.reflected) || passiveAnalysis.modifiers.reflect && bossThreat?.skills.some(move=>clean(indexes.skills.get(move.id)?.attr)==='Magic')){
+          warnings.push('Reflect redirects eligible spells away from their original target. The forecast excludes damage to the recipient of the bounce.');
+        }
         const usedCommands=new Set([skill.id,...turn.reservedIds,...turn.leaves.map(leaf=>leaf.skillId)]);
         const unusedCommands=unique([...selected,...activeSelected]).filter(id=>indexes.skills.has(id) && !usedCommands.has(id));
         if(unusedCommands.length && allPassives.some(id=>(indexes.passives.get(id)?.effects || []).includes(12939)))warnings.push(
@@ -2455,6 +2522,7 @@
           leafResults:fight.stateLeafResults[characterId]?.length?fight.stateLeafResults[characterId]:leafRolls.map(leaf=>({skillId:leaf.skillId,kind:leaf.kind,context:leaf.context,mpCost:leaf.mpCost,paymentSuppressed:leaf.paymentSuppressed,damage:leaf.normal.damage,breakDamage:leaf.normal.breakDamage,common:leaf.normal.common})),
           recipeLabel:turn.recipeLabel,recipeSteps:turn.steps,skillIds:unique([turn,...(turn.explicitPolicy?[...(turn.rotationTurns || []),turn.openingTurn,turn.bonusTurn].filter(Boolean):[])].flatMap(phase=>[...phase.leaves.map(leaf=>leaf.skillId),...(phase.reactionSkills || [])])),recklessAbandonment:!!turn.reckless,mixedSearchApproximate:!(actionSearch || turn.explicitPolicy),initiativeSamples:fight.initiativeSamples,gambleSamples:fight.gambleSamples,combatSamples:fight.combatSamples,extraActions:fight.extraActions?.[characterId],expectedExtraActions:fight.expectedExtraActions?.[characterId],phaseEvents:fight.phaseEvents?.[characterId],sampleKind:fight.sampleKind,expectedLimitUses:fight.expectedLimitUses,representativeSample:fight.representativeSample,
           passiveIds:selectedPassives,passiveIdOccurrences,equippedSkillIds:unique([...selected,...activeSelected]),alwaysPassiveIds:freeIds,stats,level:calculated.level,
+          tieBreakDamage:useDamageTieBreak?fight.damage:0,
           healing,protection,supportScore,roleActions,effectProviders,canHeal,canProtect,canSupport:supportScore>0 || supportActions.some(a=>a.kind==='bonusPhase') || effectProviders.some(a=>a.skillId && !a.blockedReason),
           supportTags:supports.map(s=>s.role),supportSkillIds:supports.map(s=>s.skillId),supportActions,
           appliedSynergies:passiveAnalysis.applied.map(t=>({name:t.passiveName || t.type,reason:`${t.passiveName || t.type}: ${t.kind} ${t.value ?? t.element} ${t.parameter || ''}`})),
@@ -2699,7 +2767,7 @@
       beginFamily();
       // Preserve repeated baselines, then test at most four mixed recipes from damage/stagger/MP leaders.
       const bestBySkill=new Map();
-      for(const result of results){const current=bestBySkill.get(result.skillId);if(!current || result.score>current.score)bestBySkill.set(result.skillId,result);}
+      for(const result of results){const current=bestBySkill.get(result.skillId);if(!current || compareLoadouts(result,current)<0)bestBySkill.set(result.skillId,result);}
       const baseline=[...bestBySkill.values()];
       const shortlist=unique([
         ...baseline.slice().sort((a,b)=>b.score-a.score).slice(0,1).map(r=>r.skillId),
@@ -2851,7 +2919,7 @@
       if(!results.length)return {valid:false,score:-Infinity,reason:failedRequirements.size?
         `No fully evaluated build met the selected requirements: ${[...failedRequirements].join(', ')}.`:
         'No supported, affordable, legally learned ordinary attack or ally command.'};
-      // Equal fight outcomes prefer lower AP, then fewer occupied slots.
+      // Equal selected goals use the secondary damage comparison, then lower AP and fewer slots.
       const stableIds=result=>JSON.stringify([result.skillId,...result.equippedSkillIds.slice().sort((a,b)=>a-b),result.recipeSteps?.map(step=>step.skillId)]);
       const compareResult=(a,b)=>compareLoadouts(a,b) || stableIds(a).localeCompare(stableIds(b));
       let best=results.sort(compareResult)[0];
@@ -2976,34 +3044,47 @@
       const baseline=members.reduce((sum,m)=>sum+m.evaluation.damage,0);
       const baselineBreak=members.reduce((sum,m)=>sum+number(m.evaluation.breakDamage),0);
       const memberIds=members.map(m=>m.characterId);
+      const partyPassives=new Map(members.map(({characterId,evaluation:e})=>[characterId,
+        (e.actionPlan || e.fallbackActionPlan)?.passiveIds || unique([...(e.alwaysPassiveIds || []),...(e.passiveIds || [])])]));
       const requests=[...requestedByMember].flatMap(([characterId,statuses])=>statuses.map(status=>({characterId,status,providers:[]})));
       const requestedPolicies=new Map(),openingEffects=new Map();
       const keptCommand=id=>options.fixedBuilds?.[id]?.actionRoute || options.fixedBuilds?.[id]?.actionId;
       for(const caster of members){
         const e=caster.evaluation,kept=keptCommand(caster.characterId);
+        const passives=unique([...(e.alwaysPassiveIds || []),...(e.passiveIds || [])]);
+        for(const source of openingSources(passives,1)){
+          if(source.side==='enemy' && (!statusAllowed(source.status,1,false) || source.random && scenario.enemyCount>1))continue;
+          const provider={...source,characterId:caster.characterId};
+          for(const recipient of source.side==='enemy'?memberIds:[caster.characterId]){
+            if(!openingEffects.has(recipient))openingEffects.set(recipient,[]);
+            openingEffects.get(recipient).push(provider);
+          }
+        }
         const phases=kept?[e.turn,...(e.turn?.rotationTurns || []),e.turn?.openingTurn,e.turn?.bonusTurn].filter(Boolean):[];
         const keptSkills=kept?new Set([e.skillId,...(e.skillIds || []),...phases.flatMap(phase=>
           [...(phase.leaves || []),...(phase.steps || [])].map(step=>step.skillId).concat(phase.reactionSkills || []))]):null;
-        for(const source of e.effectProviders || []){
+        const finishSources=requests.length && e.finish?.supported?commandEffects(e.finish.skillId):[];
+        for(const source of [...(e.effectProviders || []),...finishSources]){
           const affected=requests.filter(r=>r.status===source.status && (source.rootTarget!=='Self' || caster.characterId===r.characterId) &&
             memberIds.includes(r.characterId));
           if(!affected.length)continue;
           const provider={...source,characterId:caster.characterId};
-          if(kept && source.skillId && !keptSkills.has(source.skillId))
+          const finish=finishSources.includes(source);
+          if(kept && source.skillId && !finish && !keptSkills.has(source.skillId))
             provider.blockedReason ||= 'Casting this skill would replace the selected command.';
-          for(const request of affected)request.providers.push(provider);
-          if(provider.blockedReason)continue;
-          if(source.passiveId){
-            for(const recipient of source.side==='enemy'?memberIds:[caster.characterId]){
-              if(!openingEffects.has(recipient))openingEffects.set(recipient,[]);
-              openingEffects.get(recipient).push(provider);
-            }
-            continue;
-          }
+          const command=indexes.skills.get(source.skillId);
+          const eligible=affected.filter(request=>{
+            const target=clean(command?.relation)==='Enemies'?enemy.passiveIds:partyPassives.get(request.characterId);
+            const blocked=!provider.blockedReason && command && alwaysReflected(command,partyPassives.get(caster.characterId),target);
+            request.providers.push(blocked?{...provider,blockedReason:reflectReason}:provider);
+            return !blocked && !provider.blockedReason;
+          });
+          if(!eligible.length)continue;
+          if(source.passiveId || finish)continue;
           // Actions in the kept rotation deliver their real packets when they resolve.
           // A standby support command still needs a recipient for its chosen skill.
           if(kept && !(e.turn?.roleStandby && source.skillId===e.skillId))continue;
-          const targets=affected.map(request=>request.characterId);
+          const targets=eligible.map(request=>request.characterId);
           const group=source.side==='enemy' || ['All','Group'].includes(source.rootTarget);
           const nativeAction=e.supportActions?.find(action=>action.skillId===source.skillId && action.effectId===source.effectId);
           const protection=e.roleActions?.find(action=>action.skillId===source.skillId && action.role==='protector');
@@ -3043,7 +3124,7 @@
         return {id:m.characterId,agility:e.baseAgility ?? e.stats.Agility,setupAgility:e.setupAgility,damage:e.damage,brokenDamage:e.brokenDamage,breakDamage:number(e.breakDamage),hits:e.hits,limit:e.limit,availableMp:e.availableMp,turnMp:e.turnMp,setupLimit:e.setupLimit,setupDuration:e.turn?.setupDuration,actionPlan:e.actionPlan,fallbackActionPlan:e.fallbackActionPlan,finish:e.finish,bonusLimit:e.bonusLimit,supportedActionPlan:e.supportedActionPlan,supportedFinishContext:e.supportedFinishContext,
           passiveIds:unique([...(e.alwaysPassiveIds || []),...(e.passiveIds || [])]),passiveIdOccurrences:e.passiveIdOccurrences,supportSourceId:e.supportSourceId,supportedTurn:e.supportedTurn,
           rolePolicy:orderRequested && requestedPolicies.has(m.characterId)?[...requestedPolicies.get(m.characterId),...(e.rolePolicy || [])]:e.rolePolicy,
-          requestedStatuses:requestedByMember.get(m.characterId),openingEffects:openingEffects.get(m.characterId),effectProviders:e.effectProviders,
+          requestedStatuses:requestedByMember.get(m.characterId),openingEffects:openingEffects.get(m.characterId),
           ...(canCompareTimedSupport || requests.length?{actionPlan:e.actionPlan || e.fallbackActionPlan}:{})};
         }),samples,undefined,report);
       };
@@ -3104,7 +3185,10 @@
           const timed=action.effectId && action.duration>0 && clean(indexes.effects.get(action.effectId)?.proceedTiming)==='BeginTurn';
           if(action.effectId>0 && !usefulOffensiveSupport(action))continue;
           if(!timed && !canFundSupport(caster.evaluation,supportMp))continue;
-          const recipients=members.filter(m=>m!==caster);
+          const command=indexes.skills.get(action.skillId);
+          if(action.rootRelation==='Enemies' && alwaysReflected(command,partyPassives.get(caster.characterId),enemy.passiveIds))continue;
+          const recipients=members.filter(m=>m!==caster && (action.rootRelation==='Enemies' ||
+            !alwaysReflected(command,partyPassives.get(caster.characterId),partyPassives.get(m.characterId))));
           if(!recipients.length)continue;
           if(!timed && action.kind==='statPercent' && (action.rootRelation!=='Enemies' || !['Defence','Mind'].includes(action.parameter)))continue;
           const groups=action.rootRelation==='Enemies' || /All|Multi|Group/.test(action.rootTarget)?[recipients]:recipients.map(m=>[m]);
@@ -3213,7 +3297,8 @@
           const offensive=[...selected,choice].some(p=>!['healer','protector','combined'].includes(p.used.kind));
           const score=fightScore(candidate,offensive);
           const candidateCoverage=coverageFraction(candidate),bestCoverage=coverageFraction(fight);
-          if(candidateCoverage>bestCoverage || candidateCoverage===bestCoverage && score>bestScore){
+          if(candidateCoverage>bestCoverage || candidateCoverage===bestCoverage &&
+            (score>bestScore || score===bestScore && useDamageTieBreak && candidate.damage>fight.damage)){
             bestScore=score;best=choice;fight=candidate;actionOverrides=overrides;
           }
         }
@@ -3255,7 +3340,10 @@
         if(!allies.length)continue;
         const allyHp=allies.reduce((sum,ally)=>sum+ally.evaluation.stats.MaxHitPoint,0);
         for(const action of member.evaluation.roleActions || []){
-          const targets=action.group?allies:[allies.reduce((best,next)=>next.evaluation.stats.MaxHitPoint>best.evaluation.stats.MaxHitPoint?next:best)];
+          const command=indexes.skills.get(action.skillId);
+          const eligible=allies.filter(ally=>!alwaysReflected(command,partyPassives.get(member.characterId),partyPassives.get(ally.characterId)));
+          if(!eligible.length)continue;
+          const targets=action.group?eligible:[eligible.reduce((best,next)=>next.evaluation.stats.MaxHitPoint>best.evaluation.stats.MaxHitPoint?next:best)];
           const value=roleCapacity(action,targets.map(target=>target.evaluation.stats.MaxHitPoint));
           const share=action.role==='healer'?value/allyHp:value/(100*allies.length),prev=roleOptions[action.role];
           if(!prev || share>prev.share || share===prev.share && action.mpCost<prev.mpCost)
@@ -3287,7 +3375,7 @@
       });
       return {score,effectCoverage,effectCoverageFraction:coverageFraction(fight),damage,breakDamage,roundDamage,roundBreakDamage,healing,protection,supportGain,roleOptions,limitUses:fight.uses,gauge:fight.gauge,mpExhaustedRounds:fight.mpExhaustedRounds,remainingMp:fight.remainingMp,remainingHp:fight.remainingHp,survivalProgress:fight.survivalProgress,hpSpent:fight.hpSpent,resourceSkips:fight.resourceSkips,stateLeafResults:fight.stateLeafResults,resourceEvents:fight.resourceEvents,remainingGoodLuck:fight.remainingGoodLuck,overclockCharges:fight.overclockCharges,overclockStates:fight.overclockStates,overheat:fight.overheat,demonForm:fight.demonForm,staggers:fight.staggers,firstStagger:fight.firstStagger,rounds:scenario.rounds,supportUsed,supportPolicies,supportDescription,actionOverrides,supportSearchTruncated:!compareSupportPolicies,warnings:globalWarnings,
         initiativeSamples:fight.initiativeSamples,gambleSamples:fight.gambleSamples,combatSamples:fight.combatSamples,extraActions:fight.extraActions,expectedExtraActions:fight.expectedExtraActions,finishUses:fight.finishUses || {},expectedFinishUses:fight.expectedFinishUses || {},finishCount:Object.values(fight.finishUses || {}).reduce((sum,uses)=>sum+uses.length,0),remainingGuards:fight.remainingGuards || {},phaseEvents:fight.phaseEvents,sampleKind:fight.sampleKind,representativeSample:fight.representativeSample,usesAreRepresentative:true,expectedLimitUses:fight.expectedLimitUses,
-        baselineDamage:baseline,goals:[...goals],objectiveWeights:'Selected goals combine damage and offensive support gain relative to enemy HP, stagger relative to the stagger bar, LB gain relative to 100, and durability in enemy-HP units. Ally healing compares one cast with the other party members’ total maximum HP. Protection compares mitigation per ally.'};
+        tieBreakDamage:useDamageTieBreak?damage:0,baselineDamage:baseline,goals:[...goals],objectiveWeights:'Selected goals combine damage and offensive support gain relative to enemy HP, stagger relative to the stagger bar, LB gain relative to 100, and durability in enemy-HP units. Ally healing compares one cast with the other party members’ total maximum HP. Protection compares mitigation per ally.'};
     }
     function explainAbilities({characterId,visionId,equipment,evaluation},{quickSearch=false,onSearchProgress,shouldStop=()=>false}={}){
       const ids=evaluation.equippedSkillIds || [];
@@ -3315,7 +3403,8 @@
   // and no elemental weaknesses, resistances, passives or status resistances, so no element or matchup is favoured.
   const GENERAL_ENEMY_ID='general';
   function generalEnemy(catalog,snapshot){
-    const levels=snapshot.characters.filter(C.joined).filter(c=>catalog.characters.some(n=>n.id===c.id))
+    const active=new Set((snapshot.party || []).map(Number).filter(id=>id>0));
+    const levels=snapshot.characters.filter(c=>active.has(Number(c.id)) && catalog.characters.some(n=>n.id===c.id))
       .map(c=>S.characterStats(catalog,snapshot,c.id,c.equipment,[]).level).filter(Number.isFinite);
     const level=Math.max(1,Math.round(levels.reduce((a,b)=>a+b,0)/Math.max(1,levels.length)));
     const bosses=(catalog.enemies || []).filter(e=>e.isBoss && e.stats).sort((a,b)=>Math.abs(a.level-level)-Math.abs(b.level-level)).slice(0,7);

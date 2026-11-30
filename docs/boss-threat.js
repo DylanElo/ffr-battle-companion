@@ -76,14 +76,15 @@
     const otherListedSkills=native?[...allowed].filter(id=>!available(id) && !shares.has(id)).map(other):[];
     const damageTypes=[...new Set([...moves,...scriptedSkills].map(move=>move.damageType))];
     const alternating=native?.aiId===17 && pools.length===2;
-    let selections=1;
+    let selections=1,permanentReflect=false;
     for(const id of enemy.passiveIds || [])for(const bundle of indexes.passives?.get(id)?.effectBundles || []){
       const effect=indexes.effects?.get(bundle.effectId);
       if(clean(bundle.passiveSkillAddTiming)!=='SpawnUnit' || clean(bundle.TargetType)!=='Self' ||
-        clean(bundle.conditionData?.Condition)!=='None' || clean(effect?.type)!=='AddActionNum' ||
+        clean(bundle.conditionData?.Condition)!=='None' || !effect ||
         clean(effect.condition?.Condition)!=='None' || effect.duration!==-1 || effect.prob!==100 || effect.activationProbability!==100)continue;
+      if(clean(effect.type)==='Reflect' && clean(bundle.targetRelation)==='Friendlies')permanentReflect=true;
       // Each stock unit carries at most one permanent extra-selection grant.
-      if(Number.isInteger(effect.params[0]) && effect.params[0]>0)selections=Math.max(selections,1+effect.params[0]);
+      if(clean(effect.type)==='AddActionNum' && Number.isInteger(effect.params[0]) && effect.params[0]>0)selections=Math.max(selections,1+effect.params[0]);
     }
     const statusThreats=[];
     for(const id of allowed){
@@ -101,6 +102,7 @@
       native?'The forecast uses native weights within each pool and gives the positive-weight pools equal time.':
       'The forecast gives listed moves equal weight because this entry has no matching native AI data.';
     const summary=[sourceLabel];
+    if(permanentReflect)summary.push('This enemy starts with permanent Reflect. Eligible spells need penetration to hit it directly. Damage to the recipient of a bounce is outside the forecast.');
     if(pools.length)summary.push(selections===1?'One selection is modeled per round.':`The unit’s permanent action-count passive grants ${selections} selections each round.`);
     if(otherWeightedSkills.length)summary.push('Selections without a supported HP calculation include '+otherWeightedSkills.map(move=>move.name).join(', ')+'. Their draws keep their native weight.');
     if(moves.length)summary.push('The forecast samples uniform single targeting and center damage variance.');
@@ -143,7 +145,8 @@
     const resistance=priority(extra)>priority(native)?extra:native;
     const factor=rules.elementResistanceValues?.['eResistance::'+resistance] ?? {None:1,Weakness:1.5,Halved:.5,Invalid:0,Absorb:-1}[resistance] ?? 1;
     const statusResist=statusResistance(defender,mods,clean(skill.statusCondition || 'None'));
-    const hitChance=D.skillHitProbability(Number(skill.accuracy),{accuracyBonus:source.accuracyBonus || 0,evasion:mods[type==='Magic'?'magicEvasionPercent':'physicalEvasionPercent'] || 0,maxEvasion:rules.evasionLimit??75,statusResistance:statusResist});
+    const reflected=reflectsSpell(skill,source,mods);
+    const hitChance=reflected?0:D.skillHitProbability(Number(skill.accuracy),{accuracyBonus:source.accuracyBonus || 0,evasion:mods[type==='Magic'?'magicEvasionPercent':'physicalEvasionPercent'] || 0,maxEvasion:rules.evasionLimit??75,statusResistance:statusResist});
     const reduction=analysis.terms.filter(t=>t.kind===(type==='Magic'?'magicReductionPercent':'physicalReductionPercent'))
       .reduce((product,t)=>Math.fround(product*Math.fround(Math.max(0,Math.min(100,100-t.value))*.01+2**-23)),1);
     const ratios=(skill.ratios || []).slice(0,Math.max(1,Number(skill.hits)||1)).filter(x=>x>0);
@@ -156,12 +159,15 @@
       const ordinary=D.damage(base).amount;
       return {ordinary,critical:critChance?D.damage({...base,critical:true}).amount:ordinary};
     });
-    return {resistance,absorbed:factor<0,hitChance,critChance,parts};
+    return {resistance,absorbed:factor<0,reflected,hitChance,critChance,parts};
+  }
+  function reflectsSpell(skill,caster,target){
+    return target.reflect===true && clean(skill.attr)==='Magic' && skill.isReflectPenetration===false && !caster.reflectPenetration;
   }
   function expected(hit){
     const sign=hit.absorbed?-1:1;
     return sign*hit.hitChance*hit.parts.reduce((sum,p)=>sum+p.ordinary+(p.critical-p.ordinary)*hit.critChance,0);
   }
-  const api={profile,choose,hit,expected,parameter,statusResistance};
+  const api={profile,choose,hit,expected,parameter,statusResistance,reflectsSpell};
   if(typeof module!=='undefined')module.exports=api;else root.CompanionBossThreat=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

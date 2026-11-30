@@ -6,6 +6,7 @@
   const keyOf = equipment => [equipment.weaponId, equipment.armorId, ...equipment.accessoryIds].join(',');
   // Completed builds use the same tie rule in search, previews and final results.
   const compareCandidates = (a,b) => b.score-a.score ||
+    (Number(b.evaluation?.tieBreakDamage)||0)-(Number(a.evaluation?.tieBreakDamage)||0) ||
     (Number(a.evaluation?.skillCost)||0)-(Number(b.evaluation?.skillCost)||0) ||
     C.equipmentIds(b.equipment || {}).length-C.equipmentIds(a.equipment || {}).length ||
     (Number(b.evaluation?.durability)||0)-(Number(a.evaluation?.durability)||0) ||
@@ -37,7 +38,8 @@
   }
   const assignmentKey=m=>[m.characterId,m.visionId,m.equipment.weaponId,m.equipment.armorId,...m.equipment.accessoryIds,
     'paid',...(m.evaluation.equippedSkillIds || []),'roles',...m.roles.slice().sort(),'action',m.evaluation.skillId].join(':');
-  const comparePartyScores=(a,b)=>(b.coverage || 0)-(a.coverage || 0) || b.score-a.score;
+  const comparePartyScores=(a,b)=>(b.coverage || 0)-(a.coverage || 0) || b.score-a.score ||
+    (b.evaluation?.tieBreakDamage || 0)-(a.evaluation?.tieBreakDamage || 0);
   function requestedStatusKeys(requests,characterId,evaluation) {
     const keys=[];
     for(const [id,statuses] of requests){
@@ -569,7 +571,7 @@
       if(stopped(fillState))return null;
       const result=callbacks.evaluateParty?.(rows,{enemy:callbacks.enemy,options:fillState.options,samples:QUICK_SAMPLES});
       if(!callbacks.evaluateParty)return {score:rows.reduce((sum,m)=>sum+m.score,0)};
-      return Number.isFinite(result?.score)?{score:result.score,coverage:result.effectCoverageFraction}:null;
+      return Number.isFinite(result?.score)?{score:result.score,coverage:result.effectCoverageFraction,evaluation:result}:null;
     };
     for(let memberIndex=0;memberIndex<out.length;memberIndex++){
       if(stopped(fillState))break;

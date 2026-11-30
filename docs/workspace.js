@@ -1,5 +1,5 @@
 // Carry an explicitly selected workspace into the loaded save, keeping only plans that still fit.
-import { withAbilities, validateAbilities, learnedForBuild } from './abilities.js?v=7';
+import { withAbilities, validatePlannedAbilities } from './abilities.js?v=8';
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const itemId = value => Number.isSafeInteger(value) && (value===-1 || value>0);
@@ -73,7 +73,7 @@ export function revalidateWorkspace(workspace, { catalog, snapshot, indexes, sta
       try {
         const plan = core.withLocks(withAbilities(raw, saved), raw.accessoryIds.length);
         plan.equippedSkillIds = [...(raw.equippedSkillIds ?? saved.equippedSkillIds ?? [])];
-        reason = validateAbilities(plan.equippedSkillIds, learnedForBuild(stats, catalog, snapshot, id, plan), indexes);
+        reason = validatePlannedAbilities(stats, catalog, snapshot, id, plan, indexes);
         if(!reason)reason=core.validPlan(catalog,snapshot,id,plan,{},false);
         if (!reason) plans[id] = plan;
       } catch { reason = 'Abilities could not be validated for this build.'; }

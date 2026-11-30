@@ -109,6 +109,10 @@
     const requireValue=(key,value,comparison='equal')=>term.tests.push({key,value,comparison});
     const reject=reason=>({unsupported:reason});
     const allDefault=(start,allowed=-1)=>p.slice(start).every(n=>Number(n)===allowed);
+    if(type==='Reflect' || type==='ReflectPenetration'){
+      if(!allDefault(0))return reject('Unrecognized Reflect effect parameters.');
+      return {...term,kind:type==='Reflect'?'reflect':'reflectPenetration',value:true};
+    }
     if(type==='DamageIncOnSkillAttribute'){
       if(p.length!==15 || !Number.isInteger(p[0]) || p[0]<0 || p[1]!==2 || p[2]!==4 || !p.slice(3,7).every(n=>n===0) || !allDefault(7) || clean(effect.applyTiming)!=='None' || clean(effect.proceedTiming)!=='None')return reject('Unverified recovery attribute multiplier layout.');
       requireValue('skill.parameterType','HitPoint');
@@ -646,7 +650,7 @@
         if(!known(resistancePriority[term.resistance])){result.unsupported.push({...term,reason:'Resistance priority is not defined in current battle rules.'});continue;}
         if(resistancePriority[term.resistance]>resistancePriority[old])modifiers.resistances[term.element]=term.resistance;
       }else if(term.kind==='statusResistance')add(modifiers.statusResists,term.statusId,term.value);
-      else if(['damageCapRaised','dominantPower','dominantDefence','ignoreAreaReduction'].includes(term.kind))modifiers[term.kind]=true;
+      else if(['damageCapRaised','dominantPower','dominantDefence','ignoreAreaReduction','reflect','reflectPenetration'].includes(term.kind))modifiers[term.kind]=true;
       else if(term.kind!=='utility')modifiers[term.kind]+=term.value;
       result.applied.push(term);result.terms.push(term);
     }
@@ -746,7 +750,25 @@
     result.eligible=result.reasons.length===0 && result.deferred.length===0;
     return result;
   }
+  function startingBuildActionState(){
+    return {demonForm:false,extraPhase:false,awakeningPower:false,hasEscaped:false,lbPercent:0,resources:{GoodLuck:10,OverClock:1}};
+  }
+  function buildActionStates(initial,exhaustive){
+    return exhaustive?[initial,{...initial,demonForm:true},{...initial,extraPhase:true},{...initial,demonForm:true,extraPhase:true}]:[initial];
+  }
+  function buildSkillEligibility(skill,rules,effectsById,context=startingBuildActionState()){
+    const result=rules?skillEligibility(skill,context,rules):{eligible:true,reasons:[],deferred:['Native action-state rules were not loaded.']};
+    if((skill.effects || []).some(id=>clean(effectsById.get(id)?.type)==='CritOrMiss' && decode(effectsById.get(id)).unsupported)){
+      result.eligible=false;result.reasons.push('This critical-or-miss layout is not verified.');
+    }
+    const costs=[...(result.additionalCosts || []),...(result.costOverride?[result.costOverride]:[])];
+    if(costs.length && !([400490,408070,406050,406070,406110,406120,406130].includes(skill.id) && costs.every(cost=>['HPRatio','GoodLuck'].includes(clean(cost.costType))))){
+      result.eligible=false;result.reasons.push('Special resource cost/override is not modeled.');
+    }
+    return result;
+  }
   const api={analyze,decode,supportActions,skillEligibility,condition,elements,parameters,attributes,damageTypes,resistances,evidence,
+    startingBuildActionState,buildActionStates,buildSkillEligibility,
     battleEffectOptions,battleEffectSources,openingBattleEffects};
   if(typeof module!=='undefined')module.exports=api;else root.CompanionPassives=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

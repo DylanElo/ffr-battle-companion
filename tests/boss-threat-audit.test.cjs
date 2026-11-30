@@ -113,3 +113,66 @@ test('Healing Magic passives raise the actual Cure amount additively and leave A
   assert.equal(amount([1282,1283],{...cure,attr:'Ability'}),baseline);
   assert.equal(Battle.isHealing({...cure,calcType:'TargetMaxHPRatio',parameterVariationType:'RatioIncrease'}),true);
 });
+
+test('Alpherg reflects eligible spells before HP and stagger, including during a break',()=>{
+  const alpherg=stock.enemies.find(enemy=>enemy.id===651),blizzaga=220070,meteor=220350;
+  assert.ok(alpherg.passiveIds.includes(1071));
+  const cast=(actionId,{passiveIds=[],enemy=alpherg,broken=false}={})=>{
+    const {model,input}=fixture({enemy,free:[actionId],passiveIds,options:{actionId,broken,rounds:1,incomingMode:'fixed'}});
+    const result=model.evaluate({...input,current:true});
+    assert.equal(result.valid,true,result.reason);
+    return result;
+  };
+  const unguarded={...alpherg,passiveIds:alpherg.passiveIds.filter(id=>id!==1071)};
+  const reflected=cast(blizzaga);
+  assert.deepEqual([reflected.fightDamage,reflected.fightBreakDamage,reflected.damageMin,reflected.damageMax],[0,0,0,0]);
+  assert.ok(reflected.warnings.some(warning=>warning.includes('Reflect redirects')));
+  assert.equal(cast(blizzaga,{broken:true}).fightDamage,0);
+  assert.ok(cast(blizzaga,{enemy:unguarded}).fightDamage>0);
+  assert.ok(cast(blizzaga,{passiveIds:[1065]}).fightDamage>0,'Piercing Magic');
+  assert.ok(cast(meteor).fightDamage>0,'native spell penetration');
+  assert.ok(cast(401010).fightDamage>0,'ordinary weapon attack');
+});
+
+test('incoming spells reflect only with an active target effect and without penetration',()=>{
+  const spell=bySkill.get(250070);
+  const hit=(skill,sourceIds,targetIds,round=1)=>{
+    const defender={level:50,stats:{PhysicalDefense:50,MagicalDefense:50},analysis:P.analyze(stock,targetIds,{skill,round})};
+    return Boss.hit(skill,target,defender,stock.battleRules,1,P.analyze(stock,sourceIds,{skill,round}));
+  };
+  assert.ok(Boss.expected(hit(spell,[],[]))>0);
+  assert.equal(Boss.expected(hit(spell,[],[1071])),0);
+  assert.ok(Boss.expected(hit(spell,[1065],[1071]))>0);
+  assert.ok(Boss.expected(hit({...spell,attr:'Ability'},[],[1071]))>0,'magical Ability damage');
+  assert.ok(Boss.expected(hit(bySkill.get(250350),[],[1071]))>0,'penetrating Meteor');
+});
+
+test('a stagger-only search uses damage only when the stagger result is tied',()=>{
+  const base=bySkill.get(401010),make=(id,mag,breakDmg)=>({...base,id,name:String(id),mag,breakDmg});
+  const attacks=[make(998001,1,70),make(998002,12,70),make(998003,300,60)];
+  const enemy={...target,stats:{...target.stats,MaxHitPoint:10,MaxBreakPoint:10000000}};
+  const {model,input}=fixture({enemy,free:attacks.map(skill=>skill.id),extra:{skills:attacks},
+    options:{goals:['stagger'],rounds:1,incomingMode:'fixed'}});
+  const evaluate=id=>model.evaluate({...input,current:true,fixedActionId:id});
+  const [low,high,weaker]=attacks.map(skill=>evaluate(skill.id));
+  for(const r of [low,high,weaker])assert.equal(r.valid,true,r.reason);
+  assert.equal(low.fightBreakDamage,high.fightBreakDamage);
+  assert.ok(low.fightBreakDamage>weaker.fightBreakDamage && weaker.fightDamage>high.fightDamage);
+  assert.equal(low.score,high.score);
+  assert.ok(high.score>weaker.score && high.tieBreakDamage>low.tieBreakDamage);
+  assert.equal(evaluate(0).skillId,high.skillId);
+});
+
+test('Any fight samples the seven nearest bosses using the active formation level',()=>{
+  const party=[1001,1002,1003,1004];
+  const characters=stock.characters.map(native=>({
+    id:native.id,equipment,joinStatus:'Join',usable:true,baseParameters:[],equippedSkillIds:[],
+    experience:party.includes(native.id)?stock.statGrowth[native.levelParamId].rows.reduce((sum,row)=>sum+row.requiredExperience,0):0,
+  }));
+  const snapshot={characters,resonances:[],inventory:[],party};
+  const full=Battle.generalEnemy(stock,snapshot);
+  assert.equal(full.level,99);
+  const onlyActive=Battle.generalEnemy(stock,{...snapshot,characters:characters.filter(row=>party.includes(row.id))});
+  assert.deepEqual(full,onlyActive);
+  assert.equal(Battle.generalEnemy(stock,{...snapshot,party:[-1,0,999999]}).level,1);
+});

@@ -174,3 +174,24 @@ test('no bounded or failed action search can issue an exhaustive completion',()=
     {valid:true,score:1,actionSearch:{complete:true,checked:Number.MAX_SAFE_INTEGER+1,legal:1}}])
     assert.throws(()=>run(fixture(),{evaluateFixed:()=>evaluation}),/inexact|inconsistent/);
 });
+
+
+test('saved-order equivalence keeps passive-bearing source order and nonstandard-cost order significant',()=>{
+  const f=fixture(),check=(saved,baseline)=>{
+    f.saved.equippedSkillIds=saved;
+    const matches=[];
+    run(f,{available:[],visionIds:[-1],baseline:{...f.gear,visionId:-1,weaponId:-1,armorId:-1,accessoryIds:[-1,-1],equippedSkillIds:baseline},
+      locks:{skillIds:saved},evaluateFixed(args){matches.push([args.equippedSkillIds,args.matchesSavedSkills]);return result(args);}});
+    return matches;
+  };
+  f.catalog.characters[0].baseSkillEquipCost=16;
+  const saved=[103,101,104];
+  const passiveRows=check(saved,[104,101,103]);
+  assert.equal(passiveRows.length,2);
+  assert.equal(passiveRows.filter(([,match])=>match).length,1);
+  assert.deepEqual(passiveRows.find(([,match])=>match)[0].filter(id=>id!==101),[103,104]);
+  f.catalog.skills[0].equipCost=-1;
+  const nonstandard=check([101,102],[102,101]);
+  assert.equal(nonstandard.length,2);
+  assert.deepEqual(nonstandard.filter(([,match])=>match).map(([ids])=>ids),[[101,102]]);
+});

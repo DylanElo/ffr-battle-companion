@@ -24,6 +24,7 @@ export function canEquip(id, ids, learned, indexes) {
 
 export function validateAbilities(ids, learned, indexes) {
   if (!learned) return 'Abilities could not be validated for this build.';
+  if (ids.slice(learned.maxSkillSlots).some(id => id > 0)) return 'No free ability slot at that position.';
   const equipped = [];
   for (const id of ids.filter(id => id > 0)) {
     const reason = equipped.includes(id) ? 'Ability is equipped more than once.' : canEquip(id, equipped, learned, indexes);
@@ -41,6 +42,11 @@ export function dropUnavailable(ids, learned) {
 /** A build with its abilities filled in (from `saved` when it has none), empty (-1) slots dropped, so builds compare and stringify alike. */
 export const withAbilities = (build, saved) => ({ ...structuredClone(build), equippedSkillIds: (build.equippedSkillIds ?? saved?.equippedSkillIds ?? []).filter(id => id > 0) });
 
+export function candidateActionRoute(evaluation) {
+  if (!(evaluation?.skillId > 0) || !evaluation.turn || !Array.isArray(evaluation.equippedSkillIds)) return undefined;
+  return {skillId:evaluation.skillId, equippedSkillIds:[...evaluation.equippedSkillIds], turn:structuredClone(evaluation.turn)};
+}
+
 /** Pins follow the same gear in the same slot, or the same equipped ability. */
 export function retainedLocks(previous, next) {
   const locks=previous.locks || {};
@@ -57,7 +63,8 @@ export function sameDraft(a,b,saved) {
     const build={...source,equippedSkillIds:ids};
     const locks=retainedLocks(build,build);
     return JSON.stringify([build.visionId,build.weaponId,build.armorId,build.accessoryIds,build.equippedSkillIds,
-      locks.vision,locks.weapon,locks.armor,locks.accessories,[...locks.skillIds].sort((x,y)=>x-y)]);
+      locks.vision,locks.weapon,locks.armor,locks.accessories,[...locks.skillIds].sort((x,y)=>x-y),
+      build.recommendedActionId || build.actionId || 0,build.actionRoute ?? null]);
   };
   return signature(a)===signature(b);
 }
@@ -66,6 +73,34 @@ export function sameDraft(a,b,saved) {
 export function learnedForBuild(stats, catalog, snapshot, charId, build) {
   const learned = stats.learned(catalog, snapshot, charId, Number(build.visionId) > 0 ? Number(build.visionId) : -1);
   return { ...learned, skillBudget: stats.characterStats(catalog, snapshot, charId, build).skillBudget };
+}
+
+/** Saving gear may retain an unknown ability already in its exact physical slot. Searches still require known abilities. */
+export function validatePlannedAbilities(stats, catalog, snapshot, charId, build, indexes) {
+  const saved = snapshot.characters.find(c => c.id === charId);
+  if (!saved) return 'Character is not available.';
+  const slots = saved.equippedSkillIds || [], ids = build.equippedSkillIds ?? slots;
+  const next = learnedForBuild(stats, catalog, snapshot, charId, build);
+  const issue = validateAbilities(ids, next, indexes);
+  if (!issue) return '';
+  // Trailing empty slots can be omitted by older plans. Every occupied position must match.
+  const sameSlots = ids.every((id,i) => id === (slots[i] ?? -1)) && slots.every((id,i) => id === (ids[i] ?? -1));
+  if (!sameSlots || ids.slice(next.maxSkillSlots).some(id => id > 0)) return issue;
+  const unknown = ids.find(id => id > 0 && !describeAbility(id, indexes));
+  if (!unknown) return issue;
+  if (build.visionId !== saved.equipment.visionId)
+    return `Cannot verify ability #${unknown} after changing Resonance. Load its installed catalog.`;
+  const gearSlots = gear => [gear.weaponId, gear.armorId, ...gear.accessoryIds];
+  const beforeGear = gearSlots(saved.equipment), afterGear = gearSlots(build);
+  const unknownItem = id => id > 0 && !catalog.equipment.some(e => e.id === id);
+  if (beforeGear.some((id, i) => id !== afterGear[i] && (unknownItem(id) || unknownItem(afterGear[i]))))
+    return `Cannot verify the AP budget for ability #${unknown} after changing unknown gear. Load its installed catalog.`;
+  const old = learnedForBuild(stats, catalog, snapshot, charId, saved.equipment);
+  if (!Number.isFinite(next.skillBudget) || !Number.isFinite(old.skillBudget) || next.skillBudget < old.skillBudget)
+    return `Cannot verify ability #${unknown} after reducing the AP budget. Load its installed catalog.`;
+  const before = new Set(learnedIds(old)), after = new Set(learnedIds(next));
+  const lost = ids.find(id => before.has(id) && !after.has(id));
+  return lost ? `Ability #${lost} is no longer available with this equipment.` : '';
 }
 
 /**
@@ -91,5 +126,10 @@ export function applyBuildResult(draft, result, learnedFor, indexes) {
     if (learned && !canEquip(id, next.equippedSkillIds, learned, indexes)) next.equippedSkillIds.push(id); else dropped.push(id);
   }
   next.locks.skillIds = pinnedSkills.filter(id => !dropped.includes(id));
+  const route=candidateActionRoute(result.evaluation);
+  if (route && next.visionId===result.visionId && next.weaponId===eq.weaponId && next.armorId===eq.armorId &&
+    next.accessoryIds.length===eq.accessoryIds.length && next.accessoryIds.every((id,i)=>id===eq.accessoryIds[i]) &&
+    route.equippedSkillIds.length===next.equippedSkillIds.length &&
+    route.equippedSkillIds.every((id,i)=>id===next.equippedSkillIds[i])) next.actionRoute=route;
   return { draft: next, dropped };
 }

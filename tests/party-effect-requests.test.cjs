@@ -7,14 +7,14 @@ const skillRules = require('../docs/skill-rules.json');
 const strike = 401010, faith = 230110, assail = 405060, charge = 405070, sageEye = 407080, deshell = 230090;
 const equipment = { weaponId: -1, armorId: -1, accessoryIds: [], visionId: -1 };
 
-function forecast(units, requests, { rounds = 1, resistances = {}, initiativeJitter = true, ...options } = {}) {
+function forecast(units, requests, { rounds = 1, resistances = {}, initiativeJitter = true, opponent, ...options } = {}) {
   const characters = units.map((unit, i) => ({
     id: i + 1, name: 'Party member ' + (i + 1), levelParamId: i + 1, baseSkillEquipCost: 500,
     passiveIds: unit.innate || [],
     stats: { HitPoint: 1000, MagicPoint: unit.mp ?? 100, Attack: 100, Intelligence: 100, Defence: 10, Mind: 10, Agility: unit.speed },
   }));
   const people = characters.map(({ id }, i) => ({
-    id, experience: 0, joinStatus: 'Join', usable: true, baseParameters: [], activeSkillIds: [strike],
+    id, experience: 0, joinStatus: 'Join', usable: true, baseParameters: [], activeSkillIds: [units[i].attack || strike, ...(units[i].commands || [])],
     equippedSkillIds: units[i].equipped || [], equipment,
   }));
   const catalog = {
@@ -31,17 +31,110 @@ function forecast(units, requests, { rounds = 1, resistances = {}, initiativeJit
     id: 90, level: 1, passiveIds: [], resistances: {}, statusResistances: resistances,
     stats: { MaxHitPoint: 1000000, MaxBreakPoint: 1000000, Mind: 10, Defence: 10, Agility: 0 },
   };
-  const model = Battle.createModel(catalog, snapshot, enemy, {
+  const model = Battle.createModel(catalog, snapshot, opponent || enemy, {
     rounds, incomingDamage: 0, goals: ['damage'], partySize: units.length, effectRequests: requests, ...options,
   });
-  const members = people.map(person => {
-    const input = { characterId: person.id, visionId: -1, equipment, equippedSkillIds: person.equippedSkillIds, fixedActionId: strike };
+  const members = people.map((person, i) => {
+    const input = { characterId: person.id, visionId: -1, equipment, equippedSkillIds: person.equippedSkillIds, fixedActionId: units[i].attack || strike };
     const evaluation = model.evaluate(input);
     assert.ok(evaluation.valid, evaluation.reason);
     return { ...input, evaluation };
   });
   return model.evaluateParty(members);
 }
+
+test('Purging Blade delivers both native breaks on hit regardless of the requested statuses', () => {
+  const purge = 446310, fire = 220010;
+  const units = [{ speed: 2000, attack: purge }, { speed: 1, attack: fire, innate: [1468] }];
+  const fixedBuilds = { 1: { actionId: purge }, 2: { actionId: fire } };
+  function spell(requests, resistances) {
+    const fight = forecast(units, requests, { fixedBuilds, resistances });
+    const cast = fight.resourceEvents[1].find(event => event.skillId === purge);
+    assert.ok(cast?.mpCost > 0);
+    return fight.resourceEvents[2].find(event => event.skillId === fire).common;
+  }
+  const both = spell({ 2: ['DeffenceDown', 'MindDown'] });
+  const one = spell({ 2: ['DeffenceDown'] });
+  const neither = spell({});
+  const immune = spell({}, { MindDown: 100 });
+  assert.ok(Math.abs(both.outgoingFactor - 1.3) < 1e-6);
+  assert.equal(one.outgoingFactor, both.outgoingFactor);
+  assert.equal(neither.outgoingFactor, both.outgoingFactor);
+  assert.equal(one.defense, both.defense);
+  assert.equal(neither.defense, both.defense);
+  assert.ok(immune.defense > both.defense);
+  assert.ok(Math.abs(immune.outgoingFactor - 1.15) < 1e-6);
+});
+
+test('Alpherg reflects Debrave unless the caster has Piercing Magic', () => {
+  const debrave = 230190, alpherg = stock.enemies.find(enemy => enemy.id === 651);
+  const simulate = innate => forecast([{ speed: 2000, commands: [debrave], innate }, { speed: 1 }], { 2: ['AttackDown'] },
+    { rounds: 3, opponent: alpherg, incomingMode: 'fixed' });
+  const blocked = simulate([]);
+  assert.deepEqual(blocked.effectCoverage[0].roundCoverage, [0, 0, 0]);
+  assert.match(blocked.effectCoverage[0].providers[0].blockedReason, /reflect/i);
+  assert.equal(blocked.resourceEvents[1].some(event => event.skillId === debrave), false);
+  const pierced = simulate([1065]);
+  assert.deepEqual(pierced.effectCoverage[0].roundCoverage, [1, 1, 1]);
+  assert.equal(pierced.resourceEvents[1].find(event => event.skillId === debrave).mpCost, 6);
+});
+
+test('Reflect on one ally blocks Bravery for that ally while other recipients remain valid', () => {
+  const bravery = 230100;
+  const simulate = innate => forecast([{ speed: 2000, commands: [bravery], innate }, { speed: 1, innate: [1071] }, { speed: 1 }],
+    { 2: ['AttackUp'], 3: ['AttackUp'] }, { rounds: 2 });
+  const blocked = simulate([]);
+  assert.deepEqual(blocked.effectCoverage.map(row => row.roundCoverage), [[0, 0], [1, 1]]);
+  assert.match(blocked.effectCoverage[0].providers[0].blockedReason, /reflect/i);
+  assert.deepEqual(blocked.resourceEvents[1].filter(event => event.skillId === bravery).flatMap(event => event.targets.map(t => t.characterId)), [3]);
+  const pierced = simulate([1065]);
+  assert.ok(pierced.effectCoverage.every(row => row.coveredActions > 0));
+});
+
+test('group healing spends a single payment and skips only the reflecting ally', () => {
+  const cure = 215000;
+  const units = [{ speed: 2000, commands: [cure] }, { speed: 1, innate: [1071] }, { speed: 1 }];
+  const fight = forecast(units, {}, { goals: ['durability'], rounds: 3, incomingDamage: 340 });
+  const heals = fight.resourceEvents[1].filter(event => event.kind === 'ally-heal' && event.skillId === cure);
+  assert.ok(heals.length > 0);
+  for (const heal of heals) {
+    assert.equal(heal.mpCost, 6);
+    assert.deepEqual(heal.targets.map(target => target.characterId), [1, 3]);
+    assert.ok(heal.targets.some(target => target.healed > 0));
+  }
+  assert.deepEqual(fight.roleOptions.healer.targetIds, [3]);
+});
+
+test('an ally’s Deshell Opener affects Fire for its native three turns without an effect request', () => {
+  const fire = 220010, opener = 1297;
+  const units = [{ speed: 2000, innate: [opener] }, { speed: 1, attack: fire, innate: [1468] }];
+  const fight = forecast(units, {}, { rounds: 4, fixedBuilds: { 1: { actionId: strike }, 2: { actionId: fire } } });
+  const spells = fight.resourceEvents[2].filter(event => event.skillId === fire);
+  assert.deepEqual(spells.map(event => Math.round(100 * event.common.outgoingFactor)), [115, 115, 115, 100]);
+  assert.ok(spells[0].common.defense < spells[3].common.defense);
+});
+
+test('Spiral Cut earns its self-only Bravery after the first hit and never passes it to a teammate', () => {
+  const spiralCut = 447000;
+  const units = [{ speed: 2000, attack: spiralCut }, { speed: 1 }];
+  const fight = forecast(units, {}, { rounds: 2, fixedBuilds: { 1: { actionId: spiralCut }, 2: { actionId: strike } } });
+  const events = (id, skill) => fight.resourceEvents[id].filter(event => event.skillId === skill);
+  const statuses = event => event.context.battleEffects.map(source => source.status);
+  assert.deepEqual(events(1, spiralCut).map(statuses), [[], ['AttackUp']]);
+  assert.deepEqual(events(2, strike).map(statuses), [[], []]);
+});
+
+test('a kept Dualcast pays for Faith on its caster, buffs its sibling and covers subsequent turns', () => {
+  const dualcast = 400730, thundaga = 220110;
+  const fight = forecast([{ speed: 2000 }, { speed: 1, attack: thundaga, mp: 150, commands: [faith, dualcast] }],
+    { 1: ['IntelligenceUp'], 2: ['IntelligenceUp'] }, { rounds: 3, fixedBuilds: { 1: { actionId: strike }, 2: { actionId: thundaga } } });
+  const casts = fight.resourceEvents[2].filter(event => event.skillId === faith || event.skillId === thundaga);
+  assert.deepEqual(casts.map(event => event.skillId), [faith, thundaga, faith, thundaga, faith, thundaga]);
+  assert.ok(casts.filter(event => event.skillId === faith).every(event => event.mpCost === 6));
+  assert.ok(casts.filter(event => event.skillId === thundaga).every(event => event.common.outgoingFactor === 1.5));
+  assert.deepEqual(fight.effectCoverage.find(row => row.characterId === 1).roundCoverage, [0, 0, 0]);
+  assert.deepEqual(fight.effectCoverage.find(row => row.characterId === 2).roundCoverage, [0, 1, 1]);
+});
 
 test('Nichol’s group formations occupy different normal turns and a paid formation persists for three rounds', () => {
   const party = forecast([{ speed: 2000, equipped: [assail, charge] }, { speed: 1 }], {
