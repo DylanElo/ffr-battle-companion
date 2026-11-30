@@ -1,5 +1,5 @@
 // Carry an explicitly selected workspace into the loaded save, keeping only plans that still fit.
-import { withAbilities, validatePlannedAbilities } from './abilities.js?v=9';
+import { withAbilities, validatePlannedAbilities } from './abilities.js?v=10';
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const itemId = value => Number.isSafeInteger(value) && (value===-1 || value>0);
@@ -52,8 +52,8 @@ function planShape(plan, saved) {
   const locks = plan.locks;
   if (locks !== undefined && (!record(locks) || !['weapon', 'armor', 'vision'].every(key => typeof locks[key] === 'boolean') ||
       !Array.isArray(locks.accessories) || locks.accessories.length !== plan.accessoryIds.length ||
-      !locks.accessories.every(on => typeof on === 'boolean') || !abilityIds(locks.skillIds))) return 'Plan has invalid pins.';
-  if (locks?.skillIds.some(id => !(plan.equippedSkillIds ?? saved.equippedSkillIds ?? []).includes(id))) return 'A pinned ability is not equipped.';
+      !locks.accessories.every(on => typeof on === 'boolean') || !abilityIds(locks.skillIds))) return 'Plan has invalid locks.';
+  if (locks?.skillIds.some(id => !(plan.equippedSkillIds ?? saved.equippedSkillIds ?? []).includes(id))) return 'A locked ability is not equipped.';
   return '';
 }
 

@@ -1,4 +1,4 @@
-import {h} from './build-details.js?v=16';
+import {h} from './build-details.js?v=17';
 
 export function scenarioDifference(character,team,enemyName,saveDifficulty) {
   if (!character || !team) return '';
@@ -21,7 +21,7 @@ export function characterBattleSetup({character, choices, opening, selected, bus
   return `<section class="character-team-build" aria-label="${h(character.name)}’s selected build">
     <div class="character-team-heading"><div><h3>Selected build</h3>${heldLabel?`<p class="small">${h(heldLabel)}</p>`:''}
       ${loadout ? `<p class="selected-loadout">${h(loadout.vision)} · ${h(loadout.weapon)} · ${h(loadout.abilityCount)} equipped ${loadout.abilityCount === 1 ? 'ability' : 'abilities'}${loadout.action ? ' · ' + h(loadout.action) : ''}</p><a class="small" href="#character-loadout">View gear and abilities</a>` : ''}
-    </div><button type="button" class="primary" data-plan-effects="${h(character.id)}" data-key="handoff-${h(character.id)}" title="Keep this loadout and choose teammates for the selected effects" ${problem?'aria-describedby="handoff-problem"':''} ${busy || problem ? 'disabled' : ''}>Use in Team Builder</button></div>
+    </div><button type="button" data-plan-effects="${h(character.id)}" data-key="handoff-${h(character.id)}" title="Keep this loadout and choose teammates for the selected effects" ${problem?'aria-describedby="handoff-problem"':''} ${busy || problem ? 'disabled' : ''}>Use in Team Builder</button></div>
     ${problem?`<p id="handoff-problem" class="note">${h(problem)}</p>`:''}
     ${scenarioNote?`<p class="small">${h(scenarioNote)}</p>`:''}
     <details class="battle-setup" data-keep="battle-setup-${h(character.id)}">

@@ -1,10 +1,10 @@
-import {h} from './build-details.js?v=16';
-import {describeAbility} from './piece-details.js?v=5';
-import {renderResultExplanations} from './result-explanations.js?v=10';
+import {h} from './build-details.js?v=17';
+import {describeAbility} from './piece-details.js?v=6';
+import {renderResultExplanations} from './result-explanations.js?v=11';
 
 const n = value => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits: 1}) : '—';
 const score = value => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumSignificantDigits: 4}) : '—';
-const labels = {HitPoint: 'HP', MagicPoint: 'MP', MaxHitPoint: 'HP', MaxMagicPoint: 'MP', Attack: 'STR', Defence: 'STA', Intelligence: 'INT', Mind: 'SPR', Agility: 'SPD', Divine: 'Divine', EquipCost: 'AP budget'};
+const labels = {HitPoint: 'HP', MagicPoint: 'MP', MaxHitPoint: 'HP', MaxMagicPoint: 'MP', Attack: 'ATK', Defence: 'DEF', Intelligence: 'MAG', Mind: 'MDEF', Agility: 'SPD', Divine: 'Divine', EquipCost: 'AP budget'};
 
 function rewardText(reward, indexes, parameterNames) {
   if (reward.type === 'BaseParameter') {
@@ -28,7 +28,7 @@ export function renderUnlockRecommendations({state, indexes = {}, parameterNames
       ${results.length ? results.map((row, i) => `<details class="unlock-card"><summary>${i + 1}. ${h(row.visionName)} · ${h(n(row.remaining))} more Sync points · +${h(score(row.milestoneScoreDelta))} at this milestone</summary>
         <p>Reach ${h(n(row.required))} Sync points (${h(n(row.current))} recorded). Sync is tracked separately for each character.</p>
         <h4>Rewards along the way</h4><ul>${row.rewards.map(reward => `<li>${h(rewardText(reward, indexes, parameterNames))}</li>`).join('')}</ul>
-        <p class="dim small">The total gain includes every crossed reward, including permanent stats. It is not attributed to one ability alone.${Number.isFinite(row.milestoneScoreDelta) ? ` This milestone itself adds +${h(score(row.milestoneScoreDelta))} goal score beyond earlier rewards.` : ''} Both estimates choose abilities from their available unlocks within the same AP/slot limits and pinned abilities.</p>
+        <p class="dim small">The total gain includes every crossed reward, including permanent stats. It is not attributed to one ability alone.${Number.isFinite(row.milestoneScoreDelta) ? ` This milestone itself adds +${h(score(row.milestoneScoreDelta))} goal score beyond earlier rewards.` : ''} Both estimates choose abilities from their available unlocks within the same AP/slot limits and locked abilities.</p>
         <div class="comparison-scroll"><table><thead><tr><th scope="col">Estimate</th><th scope="col">Available now</th><th scope="col">After milestone</th></tr></thead><tbody>
         <tr><th scope="row">Goal score</th><td>${h(score(row.beforeScore))}</td><td>${h(score(row.afterScore))}</td></tr>
         <tr><th scope="row">Damage per round</th><td>${h(n(baseline?.fightDamage ?? baseline?.damage))}</td><td>${h(n(row.evaluation?.fightDamage ?? row.evaluation?.damage))}</td></tr>

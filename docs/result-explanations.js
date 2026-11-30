@@ -1,5 +1,5 @@
-import {h} from './build-details.js?v=16';
-import {encounterSummary} from './encounter-ui.js?v=5';
+import {h} from './build-details.js?v=17';
+import {encounterSummary} from './encounter-ui.js?v=6';
 
 const list = value => Array.isArray(value) ? value : [];
 const numeric = value => typeof value === 'number' && Number.isFinite(value);
@@ -16,7 +16,7 @@ export function renderResultExplanations({evaluation = {}, scenario = {}, enemyN
   if (enemy) assumptions.push(`Target: ${enemy}.`);
   const labels = {damage: 'damage', stagger: 'stagger', limit: 'Limit Burst', durability: 'durability', healing: 'ally healing', protection: 'ally protection'};
   if (list(goals).length) assumptions.push(`Priorities: ${list(goals).map(goal => labels[goal] || goal).join(', ')}. Goal score combines these priorities; higher is better under the same fight conditions.`);
-  if (pinned) assumptions.push('Your pinned pieces restrict the search.');
+  if (pinned) assumptions.push('Your locked pieces restrict the search.');
   if (numeric(scenario.rounds)) assumptions.push(`${scenario.rounds} rounds, starting at full HP. Enemy HP depletion and early kills are not simulated.`);
   if (scenario.difficulty) assumptions.push(`Difficulty: ${scenario.difficulty}.`);
   if (numeric(scenario.mpPercent)) assumptions.push(`Starting MP: ${scenario.mpPercent}%. Actions use verified MP cost modifiers and normal ActionBegin Auto MP Restore. Other MP recovery and replacement actions after exhaustion are not modeled.`);

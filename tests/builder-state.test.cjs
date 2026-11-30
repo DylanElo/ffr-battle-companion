@@ -21,7 +21,7 @@ function fixture() {
     render() {}, storePlans() {}, setDraft() {}, closePicker() {}, toast() {}, name: () => 'Fixture', takenVisions: () => [],
     validateAbilities: () => '', canEquip: () => '', learnedFor: () => ({maxSkillSlots: 8}), index: {},
     goalFor: () => ({goals: ['damage'], enemyId: 'general', incomingDamage: 0, incomingType: 'Physic'}),
-    setGoal() {}, optimizerController: {setAgainst() {},getFixedBuild(){return null;},heldGear(){return {};},teamScenario(){return {enemyId:'general'};}},
+    setGoal() {}, optimizerController: {setAgainst() {},getFixedBuild(){return null;},heldGear(){return {};},teamScenario(){return {enemyId:'general'};},isBusy(){return false;}},
     Worker: class { constructor() { workers.push(this); } postMessage(message) { this.message = message; } terminate() { this.terminated = true; } },
   });
   const deep = source.slice(source.indexOf('let deepWorker = null'), source.indexOf('function gearPriorities()'))
@@ -571,18 +571,64 @@ test('a saved command route, a legacy recommendation and an unaffordable request
   assert.equal(submitted.length,2);
 });
 
-test('the compact character selector and desktop portraits both reset the previous search and open that character’s draft',()=>{
+test('the compact character selector and desktop portraits wait for a running Build, then reset its result and open that character’s draft',()=>{
   const {context,change,click,start}=fixture();
-  const switched=[];
+  const switched=[],messages=[];
   context.go=update=>update();
+  context.toast=message=>messages.push(message);
   context.setDraft=()=>switched.push(context.ui.charId);
   const worker=start();
   change({id:'build-character',value:'1008'});
-  assert.equal(worker.terminated,true);
+  click({dataset:{char:'1005'}});
+  assert.equal(worker.terminated,undefined);
+  assert.equal(context.ui.deep.busy,true);
+  assert.equal(context.ui.charId,1);
+  assert.equal(messages.length,2); assert.match(messages[0],/still running/);
+  worker.onmessage({data:{id:worker.message.id,type:'result',result:{results:[],current:null}}});
+  change({id:'build-character',value:'1008'});
   assert.equal(context.ui.deep,null);
   assert.equal(context.ui.perspective,1008);
   click({dataset:{char:'1005'}});
   assert.equal(context.ui.perspective,1005);
   change({id:'build-character',value:'1005'});
   assert.deepEqual(switched,[1008,1005]);
+});
+
+test('loadout edits and outside equip requests wait for a running Build instead of discarding its best result', () => {
+  const {context, start, click} = fixture(), messages = [];
+  context.toast = message => messages.push(message);
+  context.applyBuildResult = (before, result) => ({draft: {...before, ...result.equipment}, dropped: []});
+  context.hasSave = () => true; context.recruited = () => [{id: 1}];
+  const before = JSON.stringify(context.draft), worker = start();
+  worker.onmessage({data: {id: worker.message.id, type: 'checkpoint', result: {results: [{equipment: {weaponId: 90}, evaluation: {score: 5}}]}}});
+  for (const dataset of [{lock: 'weapon'}, {openSlot: 'armor'}, {pickSlot: 'weapon', id: '-1'}, {pickAbility: '42'},
+    {finderEquip: '77', finderSlot: 'weapon', finderChar: '1'}, {characterFor: '9'}, {plan: '100'}]) click({dataset});
+  click({id: 'workspace-transfer'});
+  assert.equal(messages.length, 8);
+  assert.ok(messages.every(message => /still running/.test(message)));
+  assert.equal(worker.terminated, undefined);
+  assert.equal(context.ui.deep.busy, true);
+  assert.equal(context.ui.openSlot, undefined);
+  assert.equal(JSON.stringify(context.draft), before);
+  click({id: 'deep-cancel'});
+  assert.equal(context.draft.weaponId, 90);
+  assert.equal(context.ui.deep.status, 'stopped');
+});
+
+test('a running party search keeps its encounter and members until the player stops it', () => {
+  const {context, click, change} = fixture(), messages = [];
+  context.toast = message => messages.push(message);
+  context.go = update => update(); context.scrollTo = () => {};
+  let against = 'enemy', included = 0;
+  Object.assign(context.optimizerController, {isBusy: () => true, against: () => against, setAgainst: () => assert.fail('search kept'),
+    includeCharacter: () => { included++; return true; }});
+  context.ui.enemyId = 5; context.view = 'bosses';
+  click({dataset: {partyFor: '6'}});
+  assert.equal(context.ui.enemyId, 5); assert.equal(context.view, 'party');
+  change({id: 'next-enemy', value: '7'});
+  assert.equal(context.ui.enemyId, 5);
+  click({dataset: {planEffects: '1'}});
+  assert.equal(included, 0);
+  assert.equal(messages.length, 3);
+  assert.ok(messages.every(message => /party search is still running/.test(message)));
 });

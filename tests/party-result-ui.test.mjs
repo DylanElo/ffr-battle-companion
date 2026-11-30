@@ -112,3 +112,12 @@ test('party member passive coverage stays in a compact disclosure and distinguis
   assert.match(card(html,'Fina'),/<summary>Passive search: 1 \/ 2 sources<\/summary>/);
   assert.match(html,/Search budget limited coverage/);assert.match(html,/does not guarantee optimal combinations/);
 });
+
+test('a party kept after stopping the search is not presented as the recommendation',()=>{
+  const stopped=renderOptimizer({catalog,snapshot,result:{stopMessage:'Search stopped early.',approximate:true,results:[{members:[],evaluation:{damage:10}},{members:[],evaluation:{damage:9}}]}});
+  assert.match(stopped,/Best party before the search stopped/);
+  assert.doesNotMatch(stopped,/Recommended party/);
+  assert.match(stopped,/characters the search had not reached yet were not compared/);
+  const finished=renderOptimizer({catalog,snapshot,result:{results:[{members:[],evaluation:{damage:10}}]}});
+  assert.match(finished,/Recommended party/);
+});

@@ -1,7 +1,7 @@
 // The party builder on the Party page: a short result, and what each piece does one tap away.
-import {gearExplanation, abilityList, alwaysOnList, moveDetails,partySupportPolicies,supportMoves} from './build-details.js?v=16';
-import {incomingControls, encounterSummary, attackMatch} from './encounter-ui.js?v=5';
-import {partyBattleSetup, effectCoverageDetails, supportTurnDetails} from './battle-setup-ui.js?v=5';
+import {gearExplanation, abilityList, alwaysOnList, moveDetails,partySupportPolicies,supportMoves} from './build-details.js?v=17';
+import {incomingControls, encounterSummary, attackMatch} from './encounter-ui.js?v=6';
+import {partyBattleSetup, effectCoverageDetails, supportTurnDetails} from './battle-setup-ui.js?v=6';
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const list = value => Array.isArray(value) ? value : [];
 const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
@@ -69,7 +69,7 @@ const PICTURE_SHAPES = [['wide', 'Wide'], ['square', 'Square']];
 const shapeToggle = picture => `<span class="shape" role="group" aria-label="Picture shape">${PICTURE_SHAPES.map(([shape, label]) =>
   `<button type="button" class="chip" data-picture="${shape}" data-key="party-picture-${shape}" aria-pressed="${picture === shape}">${label}</button>`).join('')}</span>`;
 
-function partyView(party, index, indexes, { canEquip, current, picture, busy, enemy, choices, scenario, state, note, expandedMemberId }) {
+function partyView(party, index, indexes, { canEquip, current, picture, busy, enemy, choices, scenario, state, note, expandedMemberId, stopped = false }) {
   const members = list(party.members ?? party.party), evaluated = party.evaluation || party;
   const total = evaluated.damage, policies = partySupportPolicies(evaluated);
   const matchup = [scenario?.difficulty, scenario?.enemyName || enemy?.name, scenario?.rounds && `${num(scenario.rounds)} rounds`].filter(Boolean);
@@ -90,7 +90,7 @@ function partyView(party, index, indexes, { canEquip, current, picture, busy, en
     return `<li${kept ? ' class="lineup-kept"' : ''}><button type="button" id="party-member-${id}" data-key="party-member-${id}" data-party-loadout="${id}" aria-controls="party-build-${id}" aria-expanded="${id === expandedMemberId}" aria-label="${h(name)}’s build · ${h(vision?.name || 'No Resonance')}${kept ? ' · Kept build' : ''}">${face('unit'+id, 'md')}<span class="lineup-name"><strong>${h(name)}</strong><span>${h(vision?.name || 'No Resonance')}</span>${kept ? '<small>Kept build</small>' : ''}</span></button></li>`;
   }).join('');
   return `<section class="party-result" aria-labelledby="party-result-title">
-    <header class="result-heading"><div><h2 id="party-result-title" tabindex="-1">${busy ? 'Best party so far' : index ? 'Party option ' + (index+1) : 'Recommended party'}</h2>${matchup.length ? `<p>${h(matchup.join(' · '))}</p>` : ''}</div>
+    <header class="result-heading"><div><h2 id="party-result-title" tabindex="-1">${busy ? 'Best party so far' : stopped ? (index ? 'Party option ' + (index+1) + ' (search stopped)' : 'Best party before the search stopped') : index ? 'Party option ' + (index+1) : 'Recommended party'}</h2>${matchup.length ? `<p>${h(matchup.join(' · '))}</p>` : ''}</div>
       ${busy ? `<button type="button" data-cancel-party data-key="party-build-action">Stop and keep best</button>` : `<div class="result-actions">${canEquip ? `<button type="button" class="primary" data-equip-party-index="${index}" data-key="equip-result">Equip in my save</button>
       <button type="button" data-apply-party-index="${index}" data-key="edit-result">Edit gear</button>` : `<button type="button" class="primary" data-apply-party-index="${index}" data-key="apply-result">Use this party</button>`}</div>`}
     </header>
@@ -199,10 +199,10 @@ export function renderOptimizer({ catalog, snapshot, state = {}, effectPlans = {
   const settings=partySetup({people,indexes,fixed,choices,effectPlans,state,busy,result,hasResults:results.length>0,fixedAgainst});
   const alert = error ? `<p class="bad small" role="alert">${h(error)}</p>` : '';
   if (results.length) {
-    const note = busy ? '' : result.stopMessage ? result.stopMessage + ' Showing the best completed party.'
+    const note = busy ? '' : result.stopMessage ? result.stopMessage + ' Showing the best party completed so far; characters the search had not reached yet were not compared.'
       : result.approximate ? 'Best found within the search budget.' : '';
     const forecast = partyView(results[pick], pick, indexes, {canEquip, current:result.current, picture, busy, choices,
-      scenario:result.scenario, state, note, expandedMemberId, enemy:state.against!=='general' && catalog.enemies?.find(e=>e.id===state.enemyId)});
+      scenario:result.scenario, state, note, expandedMemberId, stopped:!busy && !!result.stopMessage, enemy:state.against!=='general' && catalog.enemies?.find(e=>e.id===state.enemyId)});
     const alternatives = !busy && results.length > 1 ? `<details class="result-disclosure party-alternates" data-keep="party-alternates">
       <summary data-key="party-alternates">Compare ${results.length} parties</summary><div class="alternate-options">${results.map((party, i) => {
         const names = list(party.members ?? party.party).map(m => indexes.characters.get(Number(m.characterId))?.name || '#' + m.characterId);

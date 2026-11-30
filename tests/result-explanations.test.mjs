@@ -5,7 +5,7 @@ import {renderResultExplanations} from '../docs/result-explanations.js';
 test('shows actual variable scenario settings and search restrictions', () => {
   const html = renderResultExplanations({enemyName: 'Dragon', goals: ['stagger', 'limit'], pinned: true,
     scenario: {rounds: 8, difficulty: 'Hard', mpPercent: 35, critical: true, broken: true, enemyCount: 2, incomingDamage: 321, incomingType: 'Magic', horizon: 'Initiative uses sampled native priority.'}});
-  for (const text of ['Dragon', '8 rounds', 'Hard', 'Starting MP: 35%', 'Guaranteed critical hits are enabled', 'already staggered', 'Enemy count: 2', 'magical hit of 321', 'pinned pieces', 'stagger, Limit Burst', 'sampled native priority', 'strongest builds found', 'not a proven global optimum']) assert.ok(html.includes(text), text);
+  for (const text of ['Dragon', '8 rounds', 'Hard', 'Starting MP: 35%', 'Guaranteed critical hits are enabled', 'already staggered', 'Enemy count: 2', 'magical hit of 321', 'locked pieces', 'stagger, Limit Burst', 'sampled native priority', 'strongest builds found', 'not a proven global optimum']) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /five.round|5 rounds/);
 });
 

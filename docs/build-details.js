@@ -6,8 +6,8 @@ const number = value => Number.isFinite(Number(value)) ? Number(value) : 0;
 const n = value => number(value).toLocaleString(undefined, { maximumFractionDigits: 1 });
 const whole = value => Math.round(number(value)).toLocaleString();
 const labels = { PhysicalAttack: 'ATK', MagicalAttack: 'MAG', PhysicalDefense: 'DEF', MagicalDefense: 'MDEF',
-  HitPoint: 'HP', MaxHitPoint: 'HP', MagicPoint: 'MP', MaxMagicPoint: 'MP', Strength: 'STR', Defence: 'STA',
-  Intelligence: 'INT', Mind: 'SPR', Agility: 'SPD', Divine: 'Divine' };
+  HitPoint: 'HP', MaxHitPoint: 'HP', MagicPoint: 'MP', MaxMagicPoint: 'MP', Attack: 'ATK', Defence: 'DEF',
+  Intelligence: 'MAG', Mind: 'MDEF', Agility: 'SPD', Divine: 'Divine' };
 const lookup = (indexes, kind, id) => indexes[kind]?.get(Number(id));
 const ability = (indexes, id) => lookup(indexes, 'skills', id) || lookup(indexes, 'passives', id) || lookup(indexes, 'masterSkills', id);
 export function partySupportPolicies(evaluated) {
