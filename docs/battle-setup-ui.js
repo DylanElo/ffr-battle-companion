@@ -1,4 +1,4 @@
-import {h} from './build-details.js?v=17';
+import {h} from './build-details.js?v=18';
 
 export function scenarioDifference(character,team,enemyName,saveDifficulty) {
   if (!character || !team) return '';

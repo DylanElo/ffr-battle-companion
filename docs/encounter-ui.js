@@ -1,4 +1,4 @@
-import {h} from './build-details.js?v=17';
+import {h} from './build-details.js?v=18';
 
 const statusNames = {
   Paralyzation: 'Paralysis', Stoned: 'Petrify', Charme: 'Charm', Gravide: 'Gravity', InstantDeath: 'Instant Death',

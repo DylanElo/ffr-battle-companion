@@ -10,6 +10,8 @@
 3. **Keep as plan**, then move on to the next character: gear you have kept is reserved.
 4. **Equip in my save**, then swap the downloaded file into your save folder.
 
+The Characters page shows these steps and ticks them off as you go. Each page has its own address, so Back and Forward move between pages and you can link to a boss or Resonance.
+
 The **Bosses** page includes every unit flagged as a boss in the game’s Enemy and Boss categories. Alternate forms and rematches keep their own stats. Entries that share an English name and level show their base HP and unit ID. Clear **Bosses only** to find unflagged targets such as limbs and adds.
 
 In a character’s **Battle setup**, check which effects your gear supplies at the start, then choose the buffs and enemy debuffs to assume in the individual forecast. After choosing your build, select **Use in Team Builder**. **Team Builder** keeps the displayed Resonance, gear, abilities and selected attack sequence, and reserves those items while it searches for teammates. You can also bring a build across with no requested effects. When you request effects, the result names the providers and shows how often each effect was active before the character acted and how often the whole requested setup was ready together. Teammates can combine support casts through equipped commands such as Arms Akimbo or Dualcast. Expand the support sequence to see the cast order, recipients and MP spent in a sample fight. Enemy resistance follows your encounter settings.

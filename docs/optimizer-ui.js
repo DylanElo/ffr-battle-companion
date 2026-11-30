@@ -1,7 +1,7 @@
 // The party builder on the Party page: a short result, and what each piece does one tap away.
-import {gearExplanation, abilityList, alwaysOnList, moveDetails,partySupportPolicies,supportMoves} from './build-details.js?v=17';
-import {incomingControls, encounterSummary, attackMatch} from './encounter-ui.js?v=6';
-import {partyBattleSetup, effectCoverageDetails, supportTurnDetails} from './battle-setup-ui.js?v=6';
+import {gearExplanation, abilityList, alwaysOnList, moveDetails,partySupportPolicies,supportMoves} from './build-details.js?v=18';
+import {incomingControls, encounterSummary, attackMatch} from './encounter-ui.js?v=7';
+import {partyBattleSetup, effectCoverageDetails, supportTurnDetails} from './battle-setup-ui.js?v=7';
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const list = value => Array.isArray(value) ? value : [];
 const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
