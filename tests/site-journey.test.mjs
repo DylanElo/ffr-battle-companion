@@ -75,3 +75,25 @@ test('the step guide ticks off each step and offers Equip as the main action onl
   ctx.saveFile = null;
   assert.doesNotMatch(ctx.journeyGuide({step: 'equip', planCount: 2, built: true}), /data-apply-plans/);
 });
+
+test('the Finder offers only recruited characters, folds its filters on phones and pages by the screen size', async () => {
+  const {renderFinder, defaultFinderState} = await import('../docs/catalog-finder.js');
+  const {createRequire} = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const catalog = require('../docs/data/catalog.json'), core = require('../docs/core.js'), stats = require('../docs/stats.js');
+  const person = id => ({id, joinStatus: 'Join', usable: true, experience: 0, baseParameters: Array(20).fill(0), equippedSkillIds: Array(8).fill(-1), activeSkillIds: [],
+    equipment: {weaponId: -1, armorId: -1, accessoryIds: [-1, -1], visionId: -1}});
+  const snapshot = {characters: [person(1001), person(1003), {...person(1005), joinStatus: 'Leave'}], inventory: [], resonances: [], party: [1001]};
+  const html = options => renderFinder({catalog, snapshot, state: defaultFinderState(), available: new Map(), plans: {}, reserve: true, core, stats, ...options});
+  const desktop = html({});
+  const chips = [...desktop.matchAll(/data-finder-char-pick="(\d+)"/g)].map(m => Number(m[1]));
+  assert.deepEqual(chips, [0, 1001, 1003], 'Anyone plus the two recruited characters');
+  assert.doesNotMatch(desktop, /finder-fold/);
+  assert.equal([...desktop.matchAll(/<article class="finder-card/g)].length, 60);
+  const phone = html({pageSize: 20, foldFilters: true});
+  assert.match(phone, /<details class="finder-fold" data-keep="finder-fold"><summary>Filters <span class="dim small">· anyone<\/span><\/summary>/);
+  assert.equal([...phone.matchAll(/<article class="finder-card/g)].length, 20);
+  assert.match(phone, /data-finder-more>Show more/);
+  const noSave = renderFinder({catalog, snapshot: null, state: defaultFinderState(), available: new Map(), core, stats});
+  assert.equal([...noSave.matchAll(/data-finder-char-pick="\d+"/g)].length, catalog.characters.length + 1, 'without a save every character is offered');
+});

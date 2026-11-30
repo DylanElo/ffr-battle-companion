@@ -200,7 +200,7 @@ export function defaultFinderState() {
     tags: [],
     elements: [],
     stats: [],
-    limit: 60,
+    limit: 0, // results shown; 0 = one page
   };
 }
 
@@ -910,12 +910,14 @@ function renderCard(row, { catalog, indexes, snapshot, available, state, charId,
   </article>`;
 }
 
-export function renderFinder({ catalog, snapshot, state, available, plans, reserve, charId = 0, charFace, core = globalThis.Companion, stats = globalThis.CompanionStats }) {
+export function renderFinder({ catalog, snapshot, state, available, plans, reserve, charId = 0, charFace, core = globalThis.Companion, stats = globalThis.CompanionStats, pageSize = 60, foldFilters = false }) {
   const { matches, counts, hasSave, indexes } = queryFinder(catalog, state, { snapshot, available, plans, reserve, core, stats });
-  const characters = catalog.characters || [];
+  // With a save, "Who for" offers only the characters recruited in it.
+  const recruitedIds = new Set((snapshot?.characters || []).filter(c => !core || core.joined(c)).map(c => Number(c.id)));
+  const characters = (catalog.characters || []).filter(c => !hasSave || recruitedIds.has(Number(c.id)));
   const selectedChar = Number(state.characterId) ? indexes.characters.get(Number(state.characterId)) : null;
   const activeFilterCount = (state.tags?.length || 0) + (state.elements?.length || 0) + (state.stats?.length || 0);
-  const limit = Math.max(24, Number(state.limit) || 60);
+  const limit = Math.max(pageSize, Number(state.limit) || 0);
   const visible = matches.slice(0, limit);
   const opt = (v, text, sel) => `<option value="${h(v)}" ${sel ? 'selected' : ''}>${h(text)}</option>`;
 
@@ -957,6 +959,7 @@ export function renderFinder({ catalog, snapshot, state, available, plans, reser
         ${hasSave ? `<label class="check finder-owned-check"><input type="checkbox" id="finder-owned" ${state.ownedOnly ? 'checked' : ''}> Only owned / unlocked</label>` : ''}
       </div>
 
+      ${foldFilters ? `<details class="finder-fold" data-keep="finder-fold"><summary>Filters <span class="dim small">· ${h(selectedChar ? selectedChar.name : 'anyone')}${state.preset ? ' · ' + h(FINDER_PRESETS.find(p => p.id === state.preset)?.label || '') : ''}${activeFilterCount ? ` · ${activeFilterCount} effect ${activeFilterCount === 1 ? 'filter' : 'filters'}` : ''}</span></summary>` : ''}
       <div class="finder-who" role="group" aria-label="Filter by character">
         <span class="dim small finder-row-label">Who for</span>
         <div class="finder-chars">
@@ -987,6 +990,7 @@ export function renderFinder({ catalog, snapshot, state, available, plans, reser
           }).join('')}</div></div>`).join('')}
         </div>
       </details>
+      ${foldFilters ? '</details>' : ''}
 
       <div class="tabs finder-tabs" role="tablist" aria-label="Result categories">${categoryTabs.map(([catKey, label, n]) =>
         `<button type="button" role="tab" data-finder-cat="${catKey}" aria-selected="${state.category === catKey}">${h(label)} <span class="dim">(${n})</span></button>`).join('')}</div>

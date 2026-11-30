@@ -47,7 +47,10 @@ export function filterAvailableAbilities(abilities, equippedIds, reasons = {}, f
 export function renderAbilityList({ abilities, equippedIds, load, lockedIds = [], openSlot = null, busy = false }) {
   const byId = new Map(abilities.map(a => [a.id, a])), ids = equippedIds, pinned = new Set(lockedIds);
   const count = Number.isInteger(load.maxSlots) && load.maxSlots >= 0 ? load.maxSlots : 0;
+  // Filled slots are cards; empty ones share a single row that fills the first free slot.
+  const emptySlots = Array.from({ length: count }, (_, slotIndex) => slotIndex).filter(slotIndex => !(Number(ids[slotIndex]) > 0));
   const cards = Array.from({ length: count }, (_, slotIndex) => {
+    if (emptySlots.includes(slotIndex)) return '';
     const id = Number(ids[slotIndex]) > 0 ? ids[slotIndex] : null, a = byId.get(id), key = `skill:${slotIndex}`, label = `Ability ${slotIndex + 1}`;
     const name = a?.name || (id ? `Ability #${id}` : 'Empty'), locked = pinned.has(id);
     return `<section class="slot ability-slot${id ? '' : ' is-empty'}">
@@ -58,8 +61,13 @@ export function renderAbilityList({ abilities, equippedIds, load, lockedIds = []
         ${a?.text ? `<details data-keep="piece-${key}"><summary>Details</summary>${para('dim small', a.text)}</details>` : ''}</div>
     </section>`;
   }).join('');
+  const next = emptySlots[0], addKey = `skill:${next}`;
+  const add = emptySlots.length ? `<section class="slot ability-slot is-empty ability-add">
+      <div class="slot-head"><span class="dim small">${emptySlots.length} empty ${emptySlots.length === 1 ? 'slot' : 'slots'}</span></div>
+      <button type="button" class="ghost" data-open-slot="${addKey}" data-key="slot-${addKey}" aria-label="Add an ability in slot ${next + 1}" aria-haspopup="dialog" aria-expanded="${openSlot === addKey}"${busy ? ` disabled title="${BUSY_TITLE}"` : ''}>+ Add an ability</button>
+    </section>` : '';
   return `<p class="ability-load">${h(load.used)} / ${h(load.budget)} AP · ${h(load.slots)} / ${h(load.maxSlots)} slots</p>
-    <div class="ability-slot-grid">${cards}</div>`;
+    <div class="ability-slot-grid">${cards}${add}</div>`;
 }
 
 /** reasons are computed with this slot removed; a lock only protects it from Build. */

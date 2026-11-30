@@ -43,29 +43,31 @@ const abilityState = { abilities: [ab(2, 'Fira', 'Burns.'), ab(3, 'Cure')], equi
 const abilityList = (over = {}) => renderAbilityList({ ...abilityState, ...over });
 const abilityPicker = (over = {}) => renderAbilityPicker({ ...abilityState, slotIndex: 0, ...over });
 
-test('ability grid shows the AP/slot meter and exactly the native number of cards', () => {
+test('ability grid shows the AP/slot meter, a card per equipped ability and one row for the empty slots', () => {
   const html = abilityList();
   assert.match(html, /10 \/ 30 AP/);
   assert.match(html, /1 \/ 3 slots/);
   assert.match(html, /class="ability-slot-grid"/);
-  assert.equal([...html.matchAll(/class="slot ability-slot/g)].length, 3);
-  for (const key of ['skill:0', 'skill:1', 'skill:2']) assert.ok(html.includes('data-open-slot="' + key + '"'));
-  assert.equal([...html.matchAll(/<strong>Empty<\/strong>/g)].length, 2);
+  assert.equal([...html.matchAll(/class="slot ability-slot/g)].length, 2);
+  assert.ok(html.includes('data-open-slot="skill:0"'));
+  assert.match(html, /2 empty slots[\s\S]*data-open-slot="skill:1"[^>]*aria-label="Add an ability in slot 2"/);
+  assert.doesNotMatch(html, /<strong>Empty<\/strong>|data-open-slot="skill:2"/);
+  assert.doesNotMatch(abilityList({equippedIds: [3, 2, 9]}), /ability-add/, 'a full grid has no add row');
 });
 
 test('main ability grid contains no permanent catalog or legacy equip/remove toggles', () => {
   assert.doesNotMatch(abilityList(), /Fira|Available|ability-filters|data-ability-toggle|data-pick-ability/);
 });
 
-test('ability cards retain equipped order and preserve empty holes', () => {
+test('ability cards retain equipped order and the add row fills the first hole', () => {
   const html = abilityList({equippedIds: [3, -1, 2]});
   const cards = html.split('<section class="slot ability-slot').slice(1);
   assert.match(cards[0], /<strong>Cure<\/strong>/);
-  assert.match(cards[1], /<strong>Empty<\/strong>/);
-  assert.match(cards[1], /data-open-slot="skill:1"/);
-  assert.doesNotMatch(cards[1], /data-lock=/);
-  assert.match(cards[2], /<strong>Fira<\/strong>/);
-  assert.match(cards[2], /data-open-slot="skill:2"/);
+  assert.match(cards[1], /<strong>Fira<\/strong>/);
+  assert.match(cards[1], /data-open-slot="skill:2"/);
+  assert.match(cards[2], /1 empty slot</);
+  assert.match(cards[2], /data-open-slot="skill:1"/);
+  assert.doesNotMatch(cards[2], /data-lock=/);
   assert.match(abilityPicker({equippedIds: [3, -1, 2], slotIndex: 2}), /data-pick-ability="2" aria-pressed="true"/);
   assert.match(abilityPicker({equippedIds: [3, -1, 2], slotIndex: 1}), /data-pick-ability="-1" aria-pressed="true"/);
 });
@@ -116,7 +118,8 @@ test('unaffordable replacement abilities are disabled with the caller-provided r
 
 test('empty and zero-slot grids and unknown equipped abilities remain well formed', () => {
   const empty = abilityList({equippedIds: [], load: {used: 0, budget: 10, slots: 0, maxSlots: 2}});
-  assert.equal([...empty.matchAll(/class="slot ability-slot/g)].length, 2);
+  assert.equal([...empty.matchAll(/class="slot ability-slot/g)].length, 1, 'two empty slots share one add row');
+  assert.match(empty, /2 empty slots/);
   assert.doesNotMatch(empty, /data-lock=/);
   const zero = abilityList({equippedIds: [], load: {used: 0, budget: 10, slots: 0, maxSlots: 0}});
   assert.equal([...zero.matchAll(/class="slot ability-slot/g)].length, 0);

@@ -658,7 +658,8 @@ body:has(.slot-picker[open]) { overflow: hidden; }
   margin-bottom: 14px; padding: 10px 14px; border: 1px solid var(--edge); border-radius: 8px; background: var(--panel); }
 .context-fight, .context-plans { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .context-fight .face, .context-plans .face { width: 28px; height: 28px; }
-.context-weak { display: inline-flex; align-items: center; gap: 5px; margin-left: 4px; vertical-align: middle; }
+.context-text { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.context-weak { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .context-weak .el { font-size: 12px; padding: 1px 8px; }
 
 .welcome-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 18px 0; text-align: left; }
@@ -801,3 +802,36 @@ body:has(.slot-picker[open]) { overflow: hidden; }
 .journey li.done .journey-mark { background: var(--good); border-color: var(--good); color: var(--night); }
 .journey-next { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .journey-next p { margin: 0; font-size: 14px; color: var(--dim); flex: 1 1 280px; }
+
+/* Keyboard users can jump past the header; the control appears when focused. */
+.skip-link { position: absolute; left: 16px; top: -80px; z-index: 50; }
+.skip-link:focus { top: 8px; }
+
+/* Tap targets: disclosure rows and small buttons are at least 24px tall. */
+summary { min-height: 24px; }
+button.small, .ghost.small { min-height: 24px; }
+.character-team-heading a.small { display: inline-block; padding: 4px 0; }
+
+/* Phone Finder: filters fold behind one summary so results start on the first screen. */
+.finder-fold > summary { font-weight: 700; padding: 6px 0; }
+.finder-fold[open] { display: grid; gap: 12px; }
+
+/* Impact tier explanation on a Resonance. */
+.tier-note { margin: 8px 0 0; max-width: 60ch; }
+.tier-note button { padding: 0 4px; font-size: inherit; vertical-align: baseline; }
+
+/* Abilities: one row for every empty slot. */
+.ability-add { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; border-style: dashed; }
+.ability-add .slot-head { margin: 0; }
+
+/* The current-fight text sits beside its portrait instead of under it. */
+.context-text { flex: 1 1 12rem; min-width: 0; }
+
+/* Phones: the Finder's results start on the first screen. */
+@media (max-width: 600px) {
+  .finder-summary { display: none; }
+  .finder-tabs button { padding: 5px 8px; font-size: 14px; }
+  .finder-search-wrap { flex-basis: 100%; }
+  .context-bar { padding: 8px 10px; gap: 6px 12px; }
+}
+.context-text .dim.small { white-space: nowrap; }
