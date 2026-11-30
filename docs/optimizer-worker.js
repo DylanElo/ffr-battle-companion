@@ -109,7 +109,8 @@ function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssi
     });
     const plans=[...new Set([...unique.slice(0,7),optionsByVision.find(p=>p.visionId===-1),optionsByVision.find(p=>p.saved),...optionsByVision.slice(0,3)].filter(Boolean))];
     const result=[];
-    if(saved.equipment && !heldVisions.has(saved.equipment.visionId)){
+    if(saved.equipment && !heldVisions.has(saved.equipment.visionId) &&
+      !Companion.validPlan(catalog,snapshot,characterId,saved.equipment,options.fixedBuilds,false)){
       const used=new Map(),items=Companion.equipmentIds(saved.equipment);
       for(const id of items)used.set(id,(used.get(id) || 0)+1);
       if([...used].every(([id,n])=>(stock.get(id) || 0)>=n)){

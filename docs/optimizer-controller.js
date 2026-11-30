@@ -60,7 +60,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       if(checkpoint){keepCompleted(message);return;}
       error=message;cancel();refresh();
     };
-    try{worker=new Worker(new URL('./optimizer-worker.js?v=75',import.meta.url));}
+    try{worker=new Worker(new URL('./optimizer-worker.js?v=76',import.meta.url));}
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
       if(event.data.id!==run || getSnapshot().source?.sha256!==hash)return;
