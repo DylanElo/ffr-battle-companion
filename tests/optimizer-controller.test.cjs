@@ -2,9 +2,11 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const source=fs.readFileSync(require.resolve('../docs/optimizer-controller.js'),'utf8')
   .replace(/^import .*\r?\n/,'').replace('export function','function').replaceAll('import.meta.url',"'http://example.test/'")+'\nglobalThis.create=createOptimizerController;';
 function fixture(overrides={}){
-  const handlers={},workers=[],timers=new Map(),snapshot={source:{sha256:'save1'}};
-  let catalog={enemies:[]};
-  const context=vm.createContext({URL,structuredClone,renderOptimizer:args=>args,
+  const ids=Array.from({length:8},(_,i)=>1001+i);
+  const characters=ids.map(id=>({id,usable:true,joinStatus:'Join'})),party=ids.slice(0,4);
+  const handlers={},workers=[],timers=new Map(),snapshot={source:{sha256:'save1'},characters,party};
+  let catalog={enemies:[],characters};
+  const context=vm.createContext({URL,structuredClone,Companion:require('../docs/core.js'),renderOptimizer:args=>args,
     partyStepText:stage=>stage?`${stage.key} ${stage.done}/${stage.total}`:'preparing',partyStepPercent:stage=>stage?.total?Math.round(100*stage.done/stage.total):null,
     partyTimeText:state=>state.startedAt?'clock':'',document:{getElementById:()=>null,querySelector:()=>null,addEventListener:(name,fn)=>handlers[name]=fn},
     setTimeout:(fn,ms)=>{const id=timers.size+1;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id),
@@ -14,9 +16,9 @@ function fixture(overrides={}){
   controller.render();
   const click=attribute=>handlers.click({target:{closest:()=>({hasAttribute:name=>name===attribute})}});
   const start=()=>{click('data-solve-party');return workers.at(-1);};
-  const completed={results:[{score:10,members:[1,2,3,4].map(characterId=>({characterId}))}]};
+  const completed={results:[{score:10,members:party.map(characterId=>({characterId}))}]};
   const checkpoint=worker=>worker.onmessage({data:{id:worker.message.id,type:'checkpoint',result:completed}});
-  return {context,controller,workers,timers,snapshot,handlers,click,start,completed,checkpoint,replaceCatalog:()=>{catalog={enemies:[]};}};
+  return {context,controller,workers,timers,snapshot,handlers,click,start,completed,checkpoint,replaceCatalog:()=>{catalog={enemies:[],characters};}};
 }
 test('MP is finite and bounded, preserves genuine zero and restores the previous value for blanks',()=>{
   const f=fixture();
@@ -98,7 +100,7 @@ test('changing party requirements cancels old work and prevents stale applicatio
   worker.onmessage({data:{id:worker.message.id,type:'result',result:f.completed}});assert.equal(f.controller.render().result,null);
 });
 
-test('building around a character sends only locked recipients’ effect requests to the party worker',()=>{
+test('the manual lineup sends only active recipients’ effect requests to the party worker',()=>{
   const plans={1004:['AttackUp','MindDown'],1005:['MindFocus']};
   const f=fixture({getEffectPlans:()=>plans});
   assert.equal(f.controller.includeCharacter(1004),true);
@@ -109,43 +111,48 @@ test('building around a character sends only locked recipients’ effect request
   f.controller.invalidate();
   assert.equal(f.controller.render().result,null);
   assert.equal(w.terminated,true);
-  for(const id of [1005,1006,1007])assert.equal(f.controller.includeCharacter(id),true);
+  assert.equal(f.controller.includeCharacter(1005),false,'a full lineup cannot silently drop another member');
+  for(const [index,id] of [1005,1006,1007].entries())assert.equal(f.controller.setRosterSeat('active',index,id),true);
   assert.equal(f.controller.includeCharacter(1008),false);
   assert.equal(f.controller.includeCharacter(1004),true);
 });
 
-test('character handoff keeps exact builds while ordinary party locks leave gear open',()=> {
+test('character handoff keeps exact builds and releases them when their seat is cleared',()=> {
   const f=fixture(), build={visionId:9,weaponId:10,armorId:20,accessoryIds:[30,-1],equippedSkillIds:[77,-1,88],actionId:7};
   const scenario={debuffOutcome:'landed',incomingMode:'fixed',incomingDamage:320,incomingType:'Magic'};
   assert.equal(f.controller.includeCharacter(1003,build,scenario),true);
   build.accessoryIds[0]=999;
-  assert.equal(f.controller.includeCharacter(1005),true);
+  assert.equal(f.controller.setRosterSeat('active',0,1005),true);
   let worker=f.start();
   for(const [key,value] of Object.entries(scenario))assert.equal(worker.message.options[key],value);
   assert.deepEqual([...worker.message.options.goals],['damage','durability']);
   assert.deepEqual(JSON.parse(JSON.stringify(worker.message.options.fixedBuilds)),{1003:{...build,accessoryIds:[30,-1]}});
   const second={...build,visionId:15};
+  assert.equal(f.controller.includeCharacter(1005,second),false,'busy searches keep the run intact');
+  assert.equal(worker.terminated,undefined);
+  f.click('data-cancel-party');
   f.controller.includeCharacter(1005,second);
-  assert.equal(worker.terminated,true);
   f.controller.includeCharacter(1003,{...build,weaponId:11});
   worker=f.start();
   assert.equal(worker.message.options.fixedBuilds[1003].weaponId,11);
   assert.equal(worker.message.options.fixedBuilds[1005].visionId,15);
-  f.handlers.change({target:{dataset:{optimizerLock:'1003'},type:'checkbox',checked:false}});
-  f.handlers.change({target:{dataset:{optimizerLock:'1003'},type:'checkbox',checked:true}});
+  f.click('data-cancel-party');
+  f.handlers.change({target:{dataset:{partySeat:'2'},value:''}});
+  f.handlers.change({target:{dataset:{partySeat:'2'},value:'1003'}});
   assert.deepEqual(Object.keys(f.start().message.options.fixedBuilds),['1005']);
   f.click('data-cancel-party');
   let focused;
   f.context.document.querySelector=selector=>({focus:()=>{focused=selector;}});
   f.handlers.click({target:{closest:()=>({hasAttribute:k=>k==='data-release-party-build',dataset:{releasePartyBuild:'1005'}})}});
-  assert.equal(focused,'[data-key="party-lock-1005"]');
+  assert.equal(focused,'[data-key="party-seat-0"]');
   worker=f.start();
-  assert.deepEqual([...worker.message.options.fixedCharacterIds],[1005,1003]);
+  assert.deepEqual([...worker.message.options.manualPartyIds],[1005,1002,1003,1004]);
   assert.deepEqual(Object.keys(worker.message.options.fixedBuilds),[]);
 });
 
 test('first character seeds a fresh party fight and later characters and edits preserve it',()=>{
   const f=fixture(),gear={weaponId:-1,armorId:-1,accessoryIds:[-1],visionId:-1,equippedSkillIds:[]};
+  f.controller.setRosterSeat('active',0,0);
   f.controller.includeCharacter(1008,gear,{enemyId:4023,debuffOutcome:'landed',incomingMode:'fixed',incomingDamage:12345,incomingType:'Magic'});
   f.controller.includeCharacter(1003,gear,{enemyId:'general',debuffOutcome:'guaranteed',incomingMode:'boss'});
   assert.equal(f.start().message.enemyId,4023);
@@ -176,9 +183,107 @@ test('changing the save or catalog clears kept builds',()=> {
   f.replaceCatalog();
   let worker=f.start();
   assert.deepEqual(Object.keys(worker.message.options.fixedBuilds),[]);
-  f.controller.includeCharacter(1004,build);
+  f.click('data-cancel-party');
+  assert.equal(f.controller.includeCharacter(1004,build),true);
   f.snapshot.source.sha256='other-save';
   worker=f.start();
   assert.deepEqual(Object.keys(worker.message.options.fixedBuilds),[]);
-  assert.deepEqual([...worker.message.options.fixedCharacterIds],[]);
+  assert.deepEqual([...worker.message.options.manualPartyIds],f.snapshot.party);
+});
+
+test('a save seeds up to four recruited members in saved order and leaves every unused seat empty',()=>{
+  const snapshot={source:{sha256:'partial'},party:[1004,9000,1004,1003,1002],characters:[
+    {id:1004,joinStatus:'EJoin::Join',usable:true},{id:1003,joinStatus:'Leave',usable:true},
+    {id:1002,joinStatus:'Join',usable:true},{id:1008,joinStatus:'Join',usable:true}]};
+  const f=fixture({getSnapshot:()=>snapshot});
+  assert.deepEqual([...f.controller.render().state.manualPartyIds],[1004,1002,0,0]);
+  assert.deepEqual([...f.controller.roster().benchIds],[]);
+  assert.equal(f.controller.setRosterSeat('active',2,1003),false);
+  assert.equal(f.controller.includeCharacter(1008),true);
+  assert.deepEqual([...f.start().message.options.manualPartyIds],[1004,1002,1008]);
+});
+
+test('active and reserve controls exchange occupied seats, preserve held builds on moves and reject changes during a run',async()=>{
+  const f=fixture(),pick=(key,index,id)=>f.handlers.change({target:{dataset:{[key]:String(index)},value:String(id)}});
+  const button=(key,dataset)=>f.handlers.click({target:{closest:()=>({hasAttribute:k=>k===key,dataset})}});
+  f.controller.includeCharacter(1002,{weaponId:22,accessoryIds:[]});
+  pick('partyBenchSeat',0,1007);pick('partyBenchSeat',1,1008);
+  pick('partySeat',1,1007);
+  assert.deepEqual([...f.controller.roster().manualPartyIds],[1001,1007,1003,1004]);
+  assert.deepEqual([...f.controller.roster().benchIds],[1002,1008]);
+  assert.ok(f.controller.getFixedBuild(1002));
+  await button('data-party-move',{partyMove:'bench',partyIndex:'1',direction:'-1'});
+  assert.deepEqual([...f.controller.roster().benchIds],[1008,1002]);
+  await button('data-clear-party-seat',{clearPartySeat:'0'});
+  await button('data-party-move',{partyMove:'active',partyIndex:'1',direction:'-1'});
+  assert.deepEqual([...f.controller.render().state.manualPartyIds],[1007,0,1003,1004]);
+  const w=f.start();
+  pick('partySeat',1,1006);
+  await button('data-clear-party-bench',{clearPartyBench:'1'});
+  await button('data-release-party-build',{releasePartyBuild:'1002'});
+  f.start();
+  assert.equal(f.workers.length,1);assert.equal(w.terminated,undefined);
+  assert.deepEqual([...w.message.options.manualPartyIds],[1007,1003,1004]);
+  assert.deepEqual([...w.message.options.benchIds],[1008,1002]);
+  assert.equal(w.message.options.partySize,3);assert.equal(w.message.options.fixedBuilds[1002].weaponId,22);
+  f.click('data-cancel-party');
+  await button('data-clear-party-bench',{clearPartyBench:'1'});
+  assert.equal(f.controller.getFixedBuild(1002),null);
+  assert.deepEqual([...f.controller.roster().benchIds],[1008]);
+});
+
+test('bench plans share gear but never receive active effects or enter the exported battle lineup',async()=>{
+  const staged=[],equipped=[],gear={visionId:77,weaponId:81,armorId:82,accessoryIds:[83,-1]};
+  const f=fixture({getEffectPlans:()=>({1002:['Faith'],1008:['Haste'],1007:['Protect']}),
+    getHeldPlans:()=>({1002:gear,1008:gear,1007:{...gear,actionId:55}}),
+    stageParty:(members,active)=>staged.push([members,active]),equipParty:(members,active)=>equipped.push([members,active])});
+  f.controller.setRosterSeat('bench',0,1008);
+  f.controller.includeCharacter(1008,{...gear,equippedSkillIds:[33]});
+  const w=f.start(),{options}=w.message;
+  assert.deepEqual(Object.keys(options.effectRequests),['1002']);
+  assert.deepEqual(Object.keys(options.fixedBuilds),['1008']);
+  assert.deepEqual(JSON.parse(JSON.stringify(options.heldPlans)),{1007:gear});
+  const bad={results:[{members:f.completed.results[0].members,benchMembers:[]}]};
+  w.onmessage({data:{id:w.message.id,type:'checkpoint',result:bad}});
+  assert.equal(f.controller.render().result,null,'an incomplete bench forecast is not a finished build');
+  const plan={members:f.completed.results[0].members,benchMembers:[{characterId:1008}]};
+  w.onmessage({data:{id:w.message.id,type:'result',result:{results:[plan]}}});
+  const click=(attr,dataset)=>f.handlers.click({target:{closest:()=>({hasAttribute:s=>s===attr,dataset})}});
+  await click('data-apply-party-index',{applyPartyIndex:'0'});await click('data-equip-party-index',{equipPartyIndex:'0'});
+  for(const [[members,active]] of [staged,equipped]){
+    assert.deepEqual([...members].map(m=>m.characterId),[1001,1002,1003,1004,1008]);
+    assert.deepEqual([...active],[1001,1002,1003,1004]);
+  }
+  f.controller.setRosterSeat('active',3,0);
+  assert.equal(f.controller.render().result,null);
+  await click('data-apply-party-index',{applyPartyIndex:'0'});
+  assert.equal(staged.length,1);
+});
+
+test('a bench alone cannot start a fight; a new save restores its own lineup and clears reserves',()=>{
+  const f=fixture();
+  [1008,1007,1006,1005].forEach((id,index)=>assert.equal(f.controller.setRosterSeat('bench',index,id),true));
+  assert.equal(f.controller.setRosterSeat('bench',4,1001),false);
+  for(let n=0;n<4;n++)f.controller.setRosterSeat('active',n,0);
+  assert.equal(f.start(),undefined);assert.match(f.controller.render().error,/at least one active/);
+  f.snapshot.source.sha256='new';f.snapshot.party=[1007,1006];
+  assert.deepEqual([...f.controller.roster().manualPartyIds],[1007,1006]);
+  assert.deepEqual([...f.controller.roster().benchIds],[]);
+  assert.equal(f.controller.render().error,'');
+});
+
+test('editing an outside held build invalidates the old shared-stock result but cosmetic edits do not',async()=>{
+  const plans={1007:{weaponId:22,armorId:-1,accessoryIds:[],visionId:-1}},staged=[];
+  const f=fixture({getHeldPlans:()=>plans,stageParty:members=>staged.push(members)});
+  const worker=f.start();f.checkpoint(worker);
+  plans[1007].actionId=99;
+  assert.equal(f.controller.render().busy,true);
+  plans[1007].visionId=11;
+  worker.onmessage({data:{id:worker.message.id,type:'result',result:f.completed}});
+  assert.equal(worker.terminated,true);assert.equal(f.controller.render().result,null);
+  const next=f.start();assert.equal(next.message.options.heldPlans[1007].visionId,11);
+  next.onmessage({data:{id:next.message.id,type:'result',result:f.completed}});
+  plans[1007].accessoryIds=[55];
+  await f.handlers.click({target:{closest:()=>({hasAttribute:k=>k==='data-apply-party-index',dataset:{applyPartyIndex:'0'}})}});
+  assert.equal(staged.length,0);assert.equal(f.controller.render().result,null);
 });

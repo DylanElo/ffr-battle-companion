@@ -14,28 +14,41 @@ test('the composer shows the exact handed-off build and can release gear separat
   const build={visionId:8,weaponId:11,armorId:-1,accessoryIds:[12,-1],equippedSkillIds:[501,31],actionId:500};
   const html=renderOptimizer({catalog:{...catalog,visions:[{id:8,name:'Terra'}],equipment:[{id:11,name:'Staff'},{id:12,name:'Ring'}],masterSkills:[{id:31,name:'Spirit of Fina'}]},
     snapshot:{...snapshot,characters:catalog.characters.map(c=>({...c,joinStatus:'Join',usable:true}))},
-    state:{fixedCharacterIds:[1,2],fixedBuilds:{2:build}}});
+    state:{manualPartyIds:[1,2],fixedBuilds:{2:build}}});
   assert.match(html,/Keeping Fina’s build · Terra/);
   assert.match(html,/Staff · Empty · Ring · Empty/);
   assert.match(html,/Cure · Spirit of Fina/);
   assert.match(html,/<dt>Selected action<\/dt><dd>Blizzard<\/dd>/);
   assert.match(html,/data-release-party-build="2"/);
   assert.doesNotMatch(html,/Keeping Nichol/);
-  assert.doesNotMatch(renderOptimizer({catalog,snapshot,state:{fixedCharacterIds:[2],fixedBuilds:{2:build}}}),/data-release-party-build/);
+  assert.doesNotMatch(renderOptimizer({catalog,snapshot,state:{manualPartyIds:[2],fixedBuilds:{2:build}}}),/data-release-party-build/);
 });
 
-test('party setup exposes roster capacity, chosen effects and scenario before opening advanced controls',()=>{
-  const roster=Array.from({length:5},(_,i)=>({id:i+1,name:'Member '+(i+1),joinStatus:'Join',usable:true}));
-  const html=renderOptimizer({catalog:{...catalog,characters:roster},snapshot:{...snapshot,characters:roster},
-    effectPlans:{2:['Faith']},state:{fixedCharacterIds:[1,2,3,4],goals:['damage'],difficulty:'Expert',debuffOutcome:'landed',mpPercent:60}});
-  assert.match(html,/All four included/);
-  assert.match(html,/data-optimizer-lock="5"[^>]*disabled/);
-  assert.match(html,/Before Member 2 acts<\/strong> Faith/);
-  assert.match(html,/Expert · 60% MP · Resistible debuffs land/);
-  assert.match(html,/data-solve-party[^>]*>Find a party/);
-  const incomplete=renderOptimizer({catalog,snapshot:{...snapshot,characters:roster.slice(0,2)}});
-  assert.match(incomplete,/Recruit 2 more characters to search/);
-  assert.match(incomplete,/data-solve-party[^>]*disabled aria-describedby="party-roster-hint"/);
+test('four ordered active seats keep vacant positions, limit the bench, and fold fight settings',()=>{
+  const roster=Array.from({length:9},(_,i)=>({id:i+1,name:'Member '+(i+1),joinStatus:'Join',usable:i!==8}));
+  const render=(state)=>renderOptimizer({catalog:{...catalog,characters:roster},snapshot:{...snapshot,characters:roster},fixedAgainst:true,
+    effectPlans:{2:['Faith'],3:['IgnoreBenchEffect']},state:{goals:['damage'],difficulty:'Expert',debuffOutcome:'landed',mpPercent:60,...state}});
+  const html=render({manualPartyIds:[2,0,4,1],benchIds:[3,5,6,7]});
+  const selections=(group,html)=>Array.from(html.matchAll(new RegExp('<select[^>]+data-'+group+'="(\\d+)"[^>]*>([\\s\\S]*?)</select>','g')),m=>[Number(m[1]),Number(m[2].match(/<option value="(\d+)" selected>/)[1])]);
+  assert.deepEqual(selections('party-seat',html),[[0,2],[1,0],[2,4],[3,1]]);
+  assert.deepEqual(selections('party-bench-seat',html),[[0,3],[1,5],[2,6],[3,7]]);
+  assert.doesNotMatch(html,/Add reserve|Member 9|IgnoreBenchEffect|data-optimizer-lock/);
+  assert.match(html,/Member 3 · Member 5 · Member 6 · Member 7/);
+  assert.match(html,/data-party-seat="1"[^>]*aria-label="Active slot 2"/);
+  assert.match(html,/Member 2 · Active 1/);
+  assert.match(html,/data-edit-party-character="2"[^>]*aria-label="Edit Member 2’s build"[^>]*>Edit build/);
+  assert.match(html,/1 requested effect/);
+  assert.match(html,/<details class="setup-settings" data-keep="party-expert"><summary[^>]*>Fight &amp; build settings[\s\S]*Requested buffs and debuffs[\s\S]*Member 2<\/strong> · Faith/);
+  assert.match(html,/id="optimizer-mp"[^>]*value="60"/);
+  assert.match(html,/id="optimizer-debuff-landed" checked/);
+  assert.equal(html.match(/data-solve-party/g).length,1);
+  assert.match(html,/data-solve-party[^>]*>Build<\/button>/);
+  const solo=render({manualPartyIds:[0,0,4,0],benchIds:[]});
+  assert.deepEqual(selections('party-bench-seat',solo),[[0,0]]);
+  assert.doesNotMatch(solo,/data-solve-party[^>]*disabled/);
+  const noActive=render({manualPartyIds:[],benchIds:[2]});
+  assert.match(noActive,/data-solve-party[^>]*disabled aria-describedby="party-roster-hint"/);
+  assert.match(noActive,/Choose at least one active member/);
 });
 
 test('only the support caster is labelled Support',()=>{
@@ -85,23 +98,39 @@ test('the picture shape toggle sits next to Copy image and marks the chosen shap
   assert.match(html,/Copy image<\/button><span class="shape" role="group" aria-label="Picture shape"><button[^>]*data-picture="wide"[^>]*aria-pressed="false">Wide<\/button><button[^>]*data-picture="square"[^>]*aria-pressed="true">Square<\/button>/);
 });
 
-test('the completed result leads with a named lineup, the score and its action, with search setup and alternatives available',()=>{
+test('the completed result offers alternative loadouts for the same lineup and exposes the selected member build',()=>{
   const members=[{characterId:2,visionId:8,equipment:{accessoryIds:[]},evaluation:{skillId:500,damage:10}}];
   const html=renderOptimizer({catalog:{...catalog,visions:[{id:8,name:'Terra'}]},snapshot,
     result:{results:[{members,evaluation:{damage:10}},{members,evaluation:{damage:8}}],scenario:{difficulty:'Expert',enemyName:'Omega',rounds:5}},
     state:{fixedBuilds:{2:{}}}});
-  assert.match(html,/Recommended party[\s\S]*Expert · Omega · 5 rounds/);
+  assert.match(html,/Party build[\s\S]*Expert · Omega · 5 rounds/);
   assert.match(html,/class="result-lineup"[^>]*><li class="lineup-kept">[\s\S]*?<strong>Fina<\/strong><span>Terra<\/span><small>Kept build/);
-  assert.match(html,/Compare 2 parties[\s\S]*?aria-pressed="true" data-party-tab="0"[\s\S]*?aria-pressed="false" data-party-tab="1"/);
-  assert.ok(html.indexOf('Edit search setup') < html.indexOf('Use this party'));
+  assert.match(html,/Compare 2 loadouts[\s\S]*?aria-pressed="true" data-party-tab="0"[\s\S]*?aria-pressed="false" data-party-tab="1"/);
+  assert.ok(html.indexOf('Edit party') < html.indexOf('Use loadouts'));
   assert.match(html,/data-party-loadout="2" aria-controls="party-build-2" aria-expanded="false"/);
   assert.match(html,/<article class="member" id="party-build-2"[^>]* hidden>/);
   assert.match(html,/<details class="result-disclosure party-edit" data-keep="party-edit-setup">/);
 });
 
-test('a checkpoint keeps Stop accessible ahead of the folded setup and reports progress',()=>{
-  const html=renderOptimizer({catalog,snapshot,busy:true,state:{progress:'Comparing parties'},result:{results:[{members:[],evaluation:{damage:10}}]}});
-  assert.match(html,/Best party so far[\s\S]*data-cancel-party[^>]*>Stop and keep best[\s\S]*id="party-step" role="status">Preparing the search[\s\S]*id="party-progress">Comparing parties/);
+test('the bench shows the worker’s reserve loadouts in order without adding their damage or party roles to the forecast',()=>{
+  const roster=[...catalog.characters,{id:3,name:'Rain'},{id:4,name:'Sakura'}];
+  const member=(characterId,weaponId,damage)=>({characterId,equipment:{weaponId,accessoryIds:[]},evaluation:{skillId:500,damage,mpExhaustedRounds:[4]}});
+  const html=renderOptimizer({catalog:{...catalog,characters:roster,equipment:[{id:22,name:'Healing Staff'}]},snapshot,
+    expandedMemberId:2,result:{results:[{members:[member(4,-1,3),member(1,-1,7)],
+      benchMembers:[member(3,-1,900000),member(2,22,600000)],evaluation:{damage:10}}]}});
+  assert.match(html,/<strong>10<\/strong><span>active party damage per round/);
+  assert.match(html,/<h3>Active party<\/h3>[\s\S]*?<ol[^>]*aria-label="Active party builds">[\s\S]*?data-party-loadout="4"[\s\S]*?data-party-loadout="1"/);
+  assert.match(html,/<h3>Bench<\/h3>[\s\S]*?Only the active party fights in the forecast[\s\S]*?<ol[^>]*aria-label="Bench builds">[\s\S]*?data-party-loadout="3"[\s\S]*?data-party-loadout="2"/);
+  assert.match(html,/data-party-loadout="2" aria-controls="party-build-2" aria-expanded="true"/);
+  assert.match(html,/<article class="member" id="party-build-2"[^>]*aria-labelledby="party-member-2">/);
+  assert.match(card(html,'Fina'),/Healing Staff/);
+  assert.doesNotMatch(card(html,'Fina'),/damage per use|Out of MP from round/);
+  assert.doesNotMatch(html,/600,000|900,000/);
+});
+
+test('a checkpoint keeps Stop accessible beside the build and reports progress',()=>{
+  const html=renderOptimizer({catalog,snapshot,busy:true,state:{progress:'Comparing selected loadouts'},result:{results:[{members:[],evaluation:{damage:10}}]}});
+  assert.match(html,/Build in progress[\s\S]*data-cancel-party[^>]*>Stop and keep best[\s\S]*id="party-step" role="status">Preparing the search[\s\S]*id="party-progress">Comparing selected loadouts/);
   assert.equal(html.match(/data-cancel-party/g)?.length,1);
   assert.doesNotMatch(html,/data-apply-party-index|data-share-party-index/);
 });
@@ -113,19 +142,20 @@ test('party member passive coverage stays in a compact disclosure and distinguis
   assert.match(html,/Search budget limited coverage/);assert.match(html,/does not guarantee optimal combinations/);
 });
 
-test('a party kept after stopping the search is not presented as the recommendation',()=>{
+test('an incomplete build explicitly identifies the stopped search',()=>{
   const stopped=renderOptimizer({catalog,snapshot,result:{stopMessage:'Search stopped early.',approximate:true,results:[{members:[],evaluation:{damage:10}},{members:[],evaluation:{damage:9}}]}});
-  assert.match(stopped,/Best party before the search stopped/);
-  assert.doesNotMatch(stopped,/Recommended party/);
-  assert.match(stopped,/characters the search had not reached yet were not compared/);
+  assert.match(stopped,/Build stopped/);
+  assert.doesNotMatch(stopped,/Compare 2 parties|characters the search had not reached/);
+  assert.match(stopped,/Showing the best completed loadouts/);
   const finished=renderOptimizer({catalog,snapshot,result:{results:[{members:[],evaluation:{damage:10}}]}});
-  assert.match(finished,/Recommended party/);
+  assert.match(finished,/Party build/);
 });
 
 test('a running party search shows its step, how far through it is, and the time',()=>{
   const stage={key:'options',step:1,steps:3,done:2,total:8,startedAt:1000,doneAt:1000+240000};
   assert.equal(partyStepText(stage),'Step 1 of 3 · Building each character’s options · 2 of 8 done');
-  assert.equal(partyStepText({key:'finish',step:3,steps:3}),'Step 3 of 3 · Finishing the top parties');
+  assert.equal(partyStepText({key:'finish',step:3,steps:3}),'Step 3 of 3 · Refining active builds');
+  assert.equal(partyStepText({key:'bench',step:4,steps:4,done:1,total:2}),'Step 4 of 4 · Equipping the bench · 1 of 2 done');
   assert.equal(partyStepText(null),'Preparing the search');
   assert.equal(partyStepPercent(stage),25); assert.equal(partyStepPercent({key:'finish'}),null);
   // 2 of 8 characters took 4 minutes, so the other 6 need about 12; time spent on the 3rd counts down from that.

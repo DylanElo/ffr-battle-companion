@@ -1,7 +1,7 @@
-// The party builder on the Party page: a short result, and what each piece does one tap away.
+// The Builder uses the player's active formation and keeps reserve equipment separate from its forecast.
 import {gearExplanation, abilityList, alwaysOnList, moveDetails,partySupportPolicies,supportMoves} from './build-details.js?v=18';
 import {incomingControls, encounterSummary, attackMatch} from './encounter-ui.js?v=7';
-import {partyBattleSetup, effectCoverageDetails, supportTurnDetails} from './battle-setup-ui.js?v=7';
+import {partyBattleSetup, effectCoverageDetails, supportTurnDetails} from './battle-setup-ui.js?v=8';
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const list = value => Array.isArray(value) ? value : [];
 const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
@@ -11,7 +11,7 @@ const joined = character => clean(character.joinStatus) === 'Join' && character.
 const option = (value, label, selected) => `<option value="${h(value)}" ${selected ? 'selected' : ''}>${h(label)}</option>`;
 const face = (file, size = '') => file ? `<img class="face ${size}" src="img/${file}.webp" alt="" width="128" height="128" decoding="async">` : '';
 // A party search can take many minutes, so it shows its step, how far through that step it is, and the time.
-const STEP_LABELS = {options: 'Building each character’s options', parties: 'Comparing parties', finish: 'Finishing the top parties'};
+const STEP_LABELS = {options: 'Building each character’s options', parties: 'Comparing active loadouts', finish: 'Refining active builds', bench: 'Equipping the bench'};
 const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 /** "4:12 elapsed · about 21 min left in this step": the estimate appears once the step has finished part of its work. */
 export function partyTimeText(state = {}, now = Date.now()) {
@@ -46,12 +46,9 @@ const tabName = index => index === 0 ? 'Top result' : `Option ${index + 1}`;
 
 const expected = damage => typeof damage === 'object' && damage !== null ? damage.expected ?? damage.mean : damage;
 
-// `support` is the party's chosen support action: its caster gives up an attack, its targets hit harder.
-function memberCard(member, indexes, policies, enemy, expandedMemberId, supportTurns) {
-  const evaluation = member.evaluation || {}, equipment = member.equipment || {};
-  const character = indexes.characters.get(Number(member.characterId));
-  const vision = indexes.visions.get(Number(member.visionId ?? equipment.visionId));
-  const moves=supportMoves(member,policies,indexes,supportTurns), casting=moves.length>0, conditional=casting && moves.every(m=>m.conditional);
+function activeMemberForecast(member, indexes, policies, enemy, supportTurns, moves) {
+  const evaluation = member.evaluation || {}, casting = moves.length > 0;
+  const conditional = casting && moves.every(move => move.conditional);
   const actualCasts=supportTurns.flatMap(turn=>turn.actions.map(action=>({...action,characterId:turn.characterId})));
   const otherPolicies=policies.filter(p=>p.kind!=='opener' && !(p.kind==='requested' &&
     (indexes.skills.get(Number(p.skillId))?.relation==='Enemies' || actualCasts.some(c=>c.characterId===p.characterId && c.skillId===p.skillId))));
@@ -61,6 +58,21 @@ function memberCard(member, indexes, policies, enemy, expandedMemberId, supportT
   const outOfMp = list(evaluation.mpExhaustedRounds);
   const low = evaluation.damageMin ?? evaluation.damage?.min, high = evaluation.damageMax ?? evaluation.damage?.max;
   const limits = list(evaluation.limitUses);
+  return `<div class="member-hit">${casting ? moves.map(move=>`<span><b>${h(move.name)}</b>${move.mpCosts.length?' <small>'+h(move.mpCosts.join(' / '))+' MP per cast</small>':''}</span>`).join(' · ') : moveDetails(evaluation, indexes)}
+      ${casting ? `<b class="support">${h([...new Set(moves.map(move=>move.role))].join(' / '))}</b>` : `<b title="${finite(low) && finite(high) ? `${num(low)}–${num(high)}` : ''}">${num(expected(evaluation.damage))} damage per use</b>`}</div>
+    ${conditional ? `<p class="small">On other turns</p>${moveDetails(member.explanationEvaluation || evaluation,indexes)}` : ''}
+    ${casting?'':attackMatch(evaluation,enemy)}
+    ${limits.length ? `<p class="small member-lb">Limit Burst in round ${limits.map(u => num(u.round)).join(', ')}</p>` : ''}
+    ${tags.length || outOfMp.length ? `<div class="tags">${tags.map(t => `<span>${h(t)}</span>`).join('')}${outOfMp.length ? `<span class="warn">Out of MP from round ${num(Math.min(...outOfMp))}</span>` : ''}</div>` : ''}`;
+}
+
+function memberCard(member, indexes, policies, enemy, expandedMemberId, supportTurns, reserve = false) {
+  const evaluation = member.evaluation || {}, equipment = member.equipment || {};
+  const character = indexes.characters.get(Number(member.characterId));
+  const vision = indexes.visions.get(Number(member.visionId ?? equipment.visionId));
+  const moves = reserve ? [] : supportMoves(member, policies, indexes, supportTurns);
+  const forecast = reserve ? `<div class="member-hit">${moveDetails(evaluation, indexes)}</div>`
+    : activeMemberForecast(member, indexes, policies, enemy, supportTurns, moves);
   const ev = member.explanationEvaluation || evaluation, alwaysOn = alwaysOnList(member, indexes);
   const passiveSearch=evaluation.jointPassiveCoverage;
   return `<article class="member" id="party-build-${h(member.characterId)}" data-party-member="${h(member.characterId)}" aria-labelledby="party-member-${h(member.characterId)}"${Number(member.characterId) === expandedMemberId ? '' : ' hidden'}>
@@ -68,12 +80,7 @@ function memberCard(member, indexes, policies, enemy, expandedMemberId, supportT
       <h4>${h(character?.name || `#${member.characterId}`)}</h4>
       <span class="member-vision${vision ? '' : ' none'}">${vision && vision.portraitAvailable !== false ? face(`summon${vision.id}`, 'sm') : ''}${h(vision?.name || 'No Resonance')}</span>
     </div><div class="member-loadout-body">
-    <div class="member-hit">${casting ? moves.map(move=>`<span><b>${h(move.name)}</b>${move.mpCosts.length?' <small>'+h(move.mpCosts.join(' / '))+' MP per cast</small>':''}</span>`).join(' · ') : moveDetails(evaluation, indexes)}
-      ${casting ? `<b class="support">${h([...new Set(moves.map(move=>move.role))].join(' / '))}</b>` : `<b title="${finite(low) && finite(high) ? `${num(low)}–${num(high)}` : ''}">${num(expected(evaluation.damage))} damage per use</b>`}</div>
-    ${conditional ? `<p class="small">On other turns</p>${moveDetails(member.explanationEvaluation || evaluation,indexes)}` : ''}
-    ${casting?'':attackMatch(evaluation,enemy)}
-    ${limits.length ? `<p class="small member-lb">Limit Burst in round ${limits.map(u => num(u.round)).join(', ')}</p>` : ''}
-    ${tags.length || outOfMp.length ? `<div class="tags">${tags.map(t => `<span>${h(t)}</span>`).join('')}${outOfMp.length ? `<span class="warn">Out of MP from round ${num(Math.min(...outOfMp))}</span>` : ''}</div>` : ''}
+    ${forecast}
     ${gearExplanation(member, indexes)}
     <h5>Abilities <span class="dim">${num(ev.skillCost)} / ${num(ev.skillBudget)} AP</span></h5>
     ${abilityList(member, indexes, moves)}
@@ -84,7 +91,7 @@ function memberCard(member, indexes, policies, enemy, expandedMemberId, supportT
 
 // Before/after: the recommended setup against the saved one, both scored by the same model. Shown only when the
 // saved setup could be scored; otherwise there is nothing honest to compare against.
-export function comparison(now, next) {
+export function comparison(now, next, baseline = 'your current setup') {
   const parts = [], change = now.damage > 0 ? Math.round((next.damage - now.damage) / now.damage * 100) : null;
   if (change !== null) parts.push(change ? `${change > 0 ? '+' : ''}${change}% damage` : 'Same damage');
   if (next.firstStagger && now.firstStagger && next.firstStagger !== now.firstStagger) {
@@ -94,7 +101,7 @@ export function comparison(now, next) {
   else if (!next.firstStagger && now.firstStagger) parts.push('no longer staggers');
   const better = change === null ? !!(next.firstStagger && (!now.firstStagger || next.firstStagger < now.firstStagger)) : change > 0;
   return `<p class="compare"><b class="${better ? 'good' : change === 0 ? '' : 'bad'}">${h(parts.join(', ') || 'Same as now')}</b>
-    <span class="dim small">vs your current setup (${num(now.damage)} per round)</span></p>`;
+    <span class="dim small">vs ${h(baseline)} (${num(now.damage)} per round)</span></p>`;
 }
 
 const PICTURE_SHAPES = [['wide', 'Wide'], ['square', 'Square']];
@@ -116,22 +123,30 @@ function partyView(party, index, indexes, { canEquip, current, picture, busy, en
       : action.percent ? `${num(action.percent)}% mitigation against matching hits` : 'cover';
     return `<li>${h(caster)} can use <b>${h(skill)}</b> for ${h(targets.join(', '))} (${h(value)}, ${num(action.mpCost)} MP).</li>`;
   });
-  const lineup = members.map(member => {
-    const id = Number(member.characterId), name = indexes.characters.get(id)?.name || '#' + id;
-    const vision = indexes.visions.get(Number(member.visionId ?? member.equipment?.visionId)), kept = !!state.fixedBuilds?.[id];
-    return `<li${kept ? ' class="lineup-kept"' : ''}><button type="button" id="party-member-${id}" data-key="party-member-${id}" data-party-loadout="${id}" aria-controls="party-build-${id}" aria-expanded="${id === expandedMemberId}" aria-label="${h(name)}’s build · ${h(vision?.name || 'No Resonance')}${kept ? ' · Kept build' : ''}">${face('unit'+id, 'md')}<span class="lineup-name"><strong>${h(name)}</strong><span>${h(vision?.name || 'No Resonance')}</span>${kept ? '<small>Kept build</small>' : ''}</span></button></li>`;
-  }).join('');
+  const bench = list(party.benchMembers);
+  function lineup(group, label, reserve = false) {
+    const buttons = group.map(member => {
+      const id = Number(member.characterId), name = indexes.characters.get(id)?.name || '#' + id;
+      const vision = indexes.visions.get(Number(member.visionId ?? member.equipment?.visionId)), kept = !!state.fixedBuilds?.[id];
+      return `<li${kept ? ' class="lineup-kept"' : ''}><button type="button" id="party-member-${id}" data-key="party-member-${id}" data-party-loadout="${id}" aria-controls="party-build-${id}" aria-expanded="${id === expandedMemberId}" aria-label="${h(name)}’s build · ${h(vision?.name || 'No Resonance')}${kept ? ' · Kept build' : ''}">${face('unit'+id, 'md')}<span class="lineup-name"><strong>${h(name)}</strong><span>${h(vision?.name || 'No Resonance')}</span>${kept ? '<small>Kept build</small>' : ''}</span></button></li>`;
+    }).join('');
+    return `<section class="result-formation${reserve?' result-bench':''}"><h3>${label}</h3>
+      ${reserve ? '<p class="dim small">Equipped from the remaining stock. Only the active party fights in the forecast.</p>' : ''}
+      <ol class="result-lineup" aria-label="${label} builds">${buttons}</ol>
+      ${group.map(member => memberCard(member, indexes, reserve ? [] : policies, enemy, expandedMemberId, reserve ? [] : list(evaluated.supportOpeners), reserve)).join('')}</section>`;
+  }
+  const title = busy ? 'Build in progress' : stopped ? 'Build stopped' : 'Party build';
   return `<section class="party-result" aria-labelledby="party-result-title">
-    <header class="result-heading"><div><h2 id="party-result-title" tabindex="-1">${busy ? 'Best party so far' : stopped ? (index ? 'Party option ' + (index+1) + ' (search stopped)' : 'Best party before the search stopped') : index ? 'Party option ' + (index+1) : 'Recommended party'}</h2>${matchup.length ? `<p>${h(matchup.join(' · '))}</p>` : ''}</div>
+    <header class="result-heading"><div><h2 id="party-result-title" tabindex="-1">${title}</h2>${matchup.length ? `<p>${h(matchup.join(' · '))}</p>` : ''}</div>
       ${busy ? `<button type="button" data-cancel-party data-key="party-build-action">Stop and keep best</button>` : `<div class="result-actions">${canEquip ? `<button type="button" class="primary" data-equip-party-index="${index}" data-key="equip-result">Equip in my save</button>
-      <button type="button" data-apply-party-index="${index}" data-key="edit-result">Edit gear</button>` : `<button type="button" class="primary" data-apply-party-index="${index}" data-key="apply-result">Use this party</button>`}</div>`}
+      <button type="button" data-apply-party-index="${index}" data-key="edit-result">Use loadouts</button>` : `<button type="button" class="primary" data-apply-party-index="${index}" data-key="apply-result">Use loadouts</button>`}</div>`}
     </header>
     ${busy ? partyProgress(state, 'Refining this party…') : ''}
-    <div class="result-score"><div><strong>${num(total)}</strong><span>damage per round</span></div>${facts.length ? `<p>${h(facts.join(' · '))}</p>` : ''}</div>
-    ${current && finite(total) ? comparison(current, evaluated) : ''}
+    <div class="result-score"><div><strong>${num(total)}</strong><span>active party damage per round</span></div>${facts.length ? `<p>${h(facts.join(' · '))}</p>` : ''}</div>
+    ${current && finite(total) ? comparison(current, evaluated, 'the selected party on saved gear') : ''}
     ${note ? `<p class="result-note">${h(note)}</p>` : ''}
-    <ul class="result-lineup" aria-label="Party lineup">${lineup}</ul>
-    ${members.map(m => memberCard(m, indexes, policies, enemy, expandedMemberId, list(evaluated.supportOpeners))).join('')}
+    ${lineup(members,'Active party')}
+    ${bench.length ? lineup(bench,'Bench',true) : ''}
     ${effectCoverageDetails(evaluated.effectCoverage,indexes,choices,scenario?.debuffOutcome,policies,evaluated.completeSetupCoverage)}
     ${supportTurnDetails(evaluated.supportOpeners,indexes,enemy || {id:scenario?.enemyId,name:scenario?.enemyName})}
     ${evaluated.supportDescription || evaluated.supportSearchTruncated || encounter || roles.length ? `<details class="result-disclosure" data-keep="party-forecast"><summary data-key="party-forecast">Forecast details</summary><div>
@@ -151,9 +166,9 @@ const partyGoals = [
 
 function keptMemberBuild(id,build,indexes,busy) {
   const character=indexes.characters.get(id).name;
-  const gear=[build.weaponId,build.armorId,...build.accessoryIds].map(itemId=>
+  const gear=[build.weaponId,build.armorId,...list(build.accessoryIds)].map(itemId=>
     itemId>0 ? indexes.equipment.get(itemId)?.name || '#'+itemId : 'Empty');
-  const abilities=build.equippedSkillIds.filter(skillId=>skillId>0).map(skillId=>
+  const abilities=list(build.equippedSkillIds).filter(skillId=>skillId>0).map(skillId=>
     (indexes.skills.get(skillId) || indexes.passives.get(skillId) || indexes.masterSkills.get(skillId))?.name || '#'+skillId);
   const vision=build.visionId>0 ? indexes.visions.get(build.visionId)?.name || '#'+build.visionId : 'No Resonance';
   const action=build.actionRoute?.turn?.recipeLabel || indexes.skills.get(build.actionId)?.name;
@@ -163,88 +178,94 @@ function keptMemberBuild(id,build,indexes,busy) {
       <dt>Equipment</dt><dd>${h(gear.join(' · '))}</dd>
       <dt>Abilities</dt><dd>${abilities.length ? h(abilities.join(' · ')) : 'No equipped abilities'}</dd>
       ${action ? `<dt>Selected action</dt><dd>${h(action)}</dd>` : ''}
-    </dl><button type="button" class="ghost" data-release-party-build="${id}" data-key="release-build-${id}" ${busy?'disabled':''}>Let search change ${h(character)}’s build</button></div>
+    </dl><button type="button" class="ghost" data-release-party-build="${id}" data-key="release-build-${id}" ${busy?'disabled':''}>Let the builder change ${h(character)}’s loadout</button></div>
   </details>`;
 }
 
-function partySetup({people,indexes,fixed,choices,effectPlans,state,busy,result,hasResults,fixedAgainst}) {
-  const off=busy?'disabled':'', selected=people.filter(c=>fixed.includes(Number(c.id))), open=4-selected.length;
+function partySetup({people,indexes,choices,effectPlans,state,busy,hasResults,fixedAgainst}) {
+  const off = busy ? 'disabled' : '';
+  const available = new Set(people.map(c => Number(c.id)));
+  const active = Array.from({length:4}, (_,i) => available.has(Number(state.manualPartyIds?.[i])) ? Number(state.manualPartyIds[i]) : 0);
+  const bench = list(state.benchIds).filter(id => available.has(Number(id))).slice(0,4).map(Number);
+  const activeIds = active.filter(Boolean);
+  const name = id => indexes.characters.get(id)?.name || '#' + id;
+  function seat(id, i, reserve) {
+    const group = reserve ? 'Bench' : 'Active', slot = group + ' slot ' + (i + 1);
+    const key = (reserve ? 'party-bench-' : 'party-seat-') + i;
+    const options = people.map(person => {
+      const other = Number(person.id), activeAt = active.indexOf(other), benchAt = bench.indexOf(other);
+      const location = activeAt >= 0 ? ' · Active ' + (activeAt + 1) : benchAt >= 0 ? ' · Bench ' + (benchAt + 1) : '';
+      return option(other, name(other) + (other === id ? '' : location), other === id);
+    });
+    const effectCount = reserve ? 0 : list(effectPlans[id]).length;
+    const notes = [state.fixedBuilds?.[id] ? 'Kept build' : '', effectCount ? effectCount + ' requested effect' + (effectCount === 1 ? '' : 's') : ''].filter(Boolean);
+    return `<li class="setup-seat${id ? '' : ' empty-seat'}">
+      <label for="${key}"><span>Slot ${i + 1}</span>${id ? face('unit'+id, reserve ? 'sm' : 'md') : '<span class="face empty" aria-hidden="true"></span>'}</label>
+      <div class="seat-controls"><select id="${key}" data-${reserve ? 'party-bench-seat' : 'party-seat'}="${i}" data-key="${key}" aria-label="${slot}" ${off || (!people.length ? 'disabled' : '')}>
+        ${option(0, id ? 'Clear slot' : reserve ? 'Add reserve' : 'Choose member', !id)}${options.join('')}
+      </select>
+      ${id ? `<button type="button" class="ghost" data-edit-party-character="${id}" data-key="edit-seat-${id}" aria-label="Edit ${h(name(id))}’s build" ${off}>Edit build</button>` : ''}
+      ${notes.length ? `<small>${h(notes.join(' · '))}</small>` : ''}</div>
+    </li>`;
+  }
   const goalChip=([id,label])=>`<label class="setup-choice"><input type="checkbox" data-party-goal="${id}" data-key="party-goal-${id}" ${list(state.goals).includes(id)?'checked':''} ${off}><span>${label}</span></label>`;
   const roleCheck=(id,value,label)=>`<label class="setup-role"><input type="checkbox" id="optimizer-${id}" data-key="optimizer-${id}" ${value?'checked':''} ${off}>${label}</label>`;
-  const picker=people.map(member=>{
-    const id=Number(member.id), locked=fixed.includes(id);
-    return `<label class="setup-member"><input type="checkbox" data-optimizer-lock="${id}" data-key="party-lock-${id}" ${locked?'checked':''} ${busy || !locked && open===0 ? 'disabled' : ''}>
-      <span>${face('unit'+id,'sm')}<b>${h(indexes.characters.get(id).name)}</b></span></label>`;
-  }).join('');
-  const effectNames=new Map(choices.map(choice=>[choice.status,choice.name]));
-  const memberPlans=selected.map(member=>{
-    const id=Number(member.id), build=state.fixedBuilds?.[id], effects=list(effectPlans[id]);
-    if(!build && !effects.length)return '';
-    return `<div class="setup-member-plan">${build?keptMemberBuild(id,build,indexes,busy):''}
-      ${effects.length ? `<p><strong>Before ${h(indexes.characters.get(id).name)} acts</strong> ${h(effects.map(key=>effectNames.get(key)||key).join(' · '))}</p>` : ''}
-    </div>`;
-  }).join('');
-  const difficulty=state.difficulty && state.difficulty!=='save'?state.difficulty:'Save difficulty';
-  const rules=[difficulty,(state.mpPercent??100)+'% MP',state.debuffOutcome==='landed'?'Resistible debuffs land':'Guaranteed debuffs'];
-  if(state.incomingMode==='fixed')rules.push('Fixed incoming hit');
-  if(state.broken)rules.push('Enemy broken');
-  if(state.critical)rules.push('Critical hits');
-  const missing=4-people.length;
+  const kept = [...activeIds,...bench].filter(id => state.fixedBuilds?.[id]);
+  const emptyHint = !people.length ? 'A recruited character is needed to build a party.' : 'Choose at least one active member to build.';
   return `<section class="party-controls party-setup" aria-labelledby="party-setup-title">
-    <header class="setup-heading"><h2 id="party-setup-title">Party setup</h2>
-      <div class="setup-run">${!busy?`<button type="button" class="primary" data-solve-party data-key="party-build-action" ${missing>0?'disabled aria-describedby="party-roster-hint"':''}>${result?'Search again':'Find a party'}</button>`
-        : !hasResults?`<button type="button" data-cancel-party data-key="party-build-action">Stop search</button>`:''}
+    <header class="setup-heading"><h2 id="party-setup-title">Active party</h2><div class="setup-run">
+      ${!busy ? `<button type="button" class="primary" data-solve-party data-key="party-build-action" ${activeIds.length ? '' : 'disabled aria-describedby="party-roster-hint"'}>Build</button>`
+        : !hasResults ? '<button type="button" data-cancel-party data-key="party-build-action">Stop build</button>' : ''}
+    </div></header>
+    <ol class="setup-seats" aria-label="Active party slots">${active.map((id,i)=>seat(id,i,false)).join('')}</ol>
+    ${!activeIds.length ? `<p class="setup-hint" id="party-roster-hint">${emptyHint}</p>` : ''}
+    <details class="setup-bench" data-keep="party-bench"><summary data-key="party-bench">Bench
+      <span class="seat-summary">${h(bench.length ? bench.map(name).join(' · ') : 'Optional')}</span></summary>
+      <p class="setup-hint">Equip up to four reserves with the stock left after building the active party.</p>
+      <ol class="setup-seats bench-seats" aria-label="Bench slots">${(bench.length < 4 ? [...bench,0] : bench).map((id,i)=>seat(id,i,true)).join('')}</ol>
+    </details>
+    <details class="setup-settings" data-keep="party-expert"><summary data-key="party-expert">Fight &amp; build settings</summary>
+      <div class="setup-advanced">
+        ${fixedAgainst ? '' : `<label class="against"><span>Against</span><select id="optimizer-against" data-key="optimizer-against" ${off}>${[['enemy','This enemy'],['general','Any fight']].map(([id,label])=>option(id,label,(state.against || 'enemy')===id)).join('')}</select></label>`}
+        <div class="setup-priorities"><h3 id="party-priorities-title">Build priorities</h3>
+          <div class="setup-goals" role="group" aria-labelledby="party-priorities-title">${partyGoals.map(goalChip).join('')}</div>
+          <fieldset class="setup-roles"><legend>Required roles</legend>${roleCheck('healer',state.minHealers,'Healer')}${roleCheck('protector',state.minProtectors,'Protector')}</fieldset>
+        </div>
+        ${partyBattleSetup({characters:indexes.characters,choices,plans:effectPlans,activeIds})}
+        ${kept.length ? `<section class="kept-loadouts"><h3>Kept loadouts</h3>${kept.map(id=>keptMemberBuild(id,state.fixedBuilds[id],indexes,busy)).join('')}</section>` : ''}
+        <section class="party-expert-panel"><h3>Battle assumptions</h3><div class="expert">
+          <label>Difficulty <select id="optimizer-difficulty" data-key="optimizer-difficulty" ${off}>${[['save','From save'],['Easy','Easy'],['Normal','Normal'],['Expert','Expert']].map(([id,label])=>option(id,label,(state.difficulty || 'save')===id)).join('')}</select></label>
+          <label>MP available (%) <input type="number" id="optimizer-mp" data-key="optimizer-mp" min="0" max="100" step="1" value="${h(state.mpPercent??100)}" ${off}></label>
+          ${incomingControls('optimizer', state, state.against!=='general' && Number(state.enemyId)>0, busy)}
+          <label class="check"><input type="checkbox" id="optimizer-broken" data-key="optimizer-broken" ${state.broken?'checked':''} ${off}> Enemy already broken</label>
+          <label class="check"><input type="checkbox" id="optimizer-critical" data-key="optimizer-critical" ${state.critical?'checked':''} ${off}> Assume critical hits</label>
+        </div></section>
       </div>
-    </header>
-    ${fixedAgainst ? '' : `<label class="against"><span>Against</span><select id="optimizer-against" data-key="optimizer-against" ${off}>${[['enemy','This enemy'],['general','Any fight']].map(([id,label])=>option(id,label,(state.against || 'enemy')===id)).join('')}</select></label>`}
-    <div class="setup-columns"><section class="setup-formation" aria-labelledby="party-members-title">
-      <div class="setup-section-title"><h3 id="party-members-title">Party members</h3><span>${open===0?'All four included':selected.length?'Search fills '+open+(open===1?' place':' places'):'Search fills all four places'}</span></div>
-      ${people.length?`<p class="setup-hint">Select anyone who must be in the party.</p><div class="locks setup-roster" role="group" aria-labelledby="party-members-title">${picker}</div>`:''}
-      ${missing>0?`<p class="setup-hint" id="party-roster-hint">Recruit ${missing} more character${missing===1?'':'s'} to search.</p>`:''}
-      ${memberPlans}
-    </section><section class="setup-priorities" aria-labelledby="party-priorities-title">
-      <h3 id="party-priorities-title">Search priorities</h3>
-      <div class="setup-goals" role="group" aria-labelledby="party-priorities-title">${partyGoals.map(goalChip).join('')}</div>
-      <fieldset class="setup-roles"><legend>Required roles</legend>
-        ${roleCheck('healer',state.minHealers,'Healer')}${roleCheck('protector',state.minProtectors,'Protector')}
-      </fieldset>
-    </section></div>
-    <div class="setup-options">
-      ${partyBattleSetup({people,characters:indexes.characters,choices,plans:effectPlans,fixed,busy})}
-      <details class="party-expert-panel" data-keep="party-expert"><summary data-key="party-expert">Battle assumptions <span class="setup-rules">${h(rules.join(' · '))}</span></summary><div class="expert">
-        <label>Difficulty <select id="optimizer-difficulty" data-key="optimizer-difficulty" ${off}>${[['save','From save'],['Easy','Easy'],['Normal','Normal'],['Expert','Expert']].map(([id,label])=>option(id,label,(state.difficulty || 'save')===id)).join('')}</select></label>
-        <label>MP available (%) <input type="number" id="optimizer-mp" data-key="optimizer-mp" min="0" max="100" step="1" value="${h(state.mpPercent??100)}" ${off}></label>
-        ${incomingControls('optimizer', state, state.against!=='general' && Number(state.enemyId)>0, busy)}
-        <label class="check"><input type="checkbox" id="optimizer-broken" data-key="optimizer-broken" ${state.broken?'checked':''} ${off}> Enemy already broken</label>
-        <label class="check"><input type="checkbox" id="optimizer-critical" data-key="optimizer-critical" ${state.critical?'checked':''} ${off}> Assume critical hits</label>
-      </div></details>
-    </div>
+    </details>
   </section>`;
 }
 
 export function renderOptimizer({ catalog, snapshot, state = {}, effectPlans = {}, result = null, busy = false, error = '', canEquip = false, fixedAgainst = false, picture = 'wide', expandedMemberId = null }) {
   const indexes = Object.fromEntries(['characters', 'visions', 'equipment', 'skills', 'passives', 'masterSkills', 'effects'].map(kind => [kind, new Map(list(catalog[kind]).map(item => [Number(item.id), item]))]));
   const people = list(snapshot?.characters).filter(joined).filter(c => indexes.characters.has(Number(c.id)));
-  const fixed = list(state.fixedCharacterIds).map(Number);
   const choices = globalThis.CompanionPassives?.battleEffectOptions(catalog) || [];
   const results = list(result?.results), pick = Math.min(state.partyIndex || 0, Math.max(0, results.length - 1));
-  const settings=partySetup({people,indexes,fixed,choices,effectPlans,state,busy,result,hasResults:results.length>0,fixedAgainst});
+  const settings=partySetup({people,indexes,choices,effectPlans,state,busy,hasResults:results.length>0,fixedAgainst});
   const alert = error ? `<p class="bad small" role="alert">${h(error)}</p>` : '';
   if (results.length) {
-    const note = busy ? '' : result.stopMessage ? result.stopMessage + ' Showing the best party completed so far; characters the search had not reached yet were not compared.'
-      : result.approximate ? 'Best found within the search budget.' : '';
+    const note = busy ? '' : result.stopMessage ? result.stopMessage + ' Showing the best completed loadouts.'
+      : result.approximate ? 'Best loadouts found within the search budget.' : '';
     const forecast = partyView(results[pick], pick, indexes, {canEquip, current:result.current, picture, busy, choices,
       scenario:result.scenario, state, note, expandedMemberId, stopped:!busy && !!result.stopMessage, enemy:state.against!=='general' && catalog.enemies?.find(e=>e.id===state.enemyId)});
     const alternatives = !busy && results.length > 1 ? `<details class="result-disclosure party-alternates" data-keep="party-alternates">
-      <summary data-key="party-alternates">Compare ${results.length} parties</summary><div class="alternate-options">${results.map((party, i) => {
-        const names = list(party.members ?? party.party).map(m => indexes.characters.get(Number(m.characterId))?.name || '#' + m.characterId);
-        return `<button type="button" aria-pressed="${i === pick}" data-party-tab="${i}" data-key="party-option-${i}"><b>${tabName(i)}</b><span>${h(names.join(' · '))}</span><strong>${num((party.evaluation || party).damage)} / round</strong></button>`;
+      <summary data-key="party-alternates">Compare ${results.length} loadouts</summary><div class="alternate-options">${results.map((party, i) => {
+        return `<button type="button" aria-pressed="${i === pick}" data-party-tab="${i}" data-key="party-option-${i}"><b>${tabName(i)}</b><strong>${num((party.evaluation || party).damage)} damage per round</strong></button>`;
       }).join('')}</div></details>` : '';
     return `<div class="party-panel" aria-busy="${busy}">${alert}
-      <details class="result-disclosure party-edit" data-keep="party-edit-setup"><summary data-key="party-edit-setup">Edit search setup</summary>${settings}</details>
+      <details class="result-disclosure party-edit" data-keep="party-edit-setup"><summary data-key="party-edit-setup">Edit party</summary>${settings}</details>
       ${forecast}${alternatives}</div>`;
   }
-  const status = busy ? partyProgress(state, 'Searching your characters, Resonances, gear and abilities…')
-    : result ? '<p role="status">No legal party meeting those requirements was found within the search budget. Try changing a role requirement or unlocking a character.</p>' : '';
+  const status = busy ? partyProgress(state, 'Checking Resonances, gear and abilities…')
+    : result ? '<p role="status">No loadouts met the requirements for this active party within the search budget. Check the kept builds and required roles.</p>' : '';
   return `<div class="party-panel" aria-busy="${busy}">${alert}${status}${settings}</div>`;
 }

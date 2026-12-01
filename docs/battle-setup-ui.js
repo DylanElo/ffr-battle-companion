@@ -9,7 +9,7 @@ export function scenarioDifference(character,team,enemyName,saveDifficulty) {
     s.debuffOutcome==='landed'?'resistible debuffs land':'guaranteed debuffs',
     s.incomingMode==='fixed'?`fixed ${s.incomingType==='Magic'?'magic':'physical'} hit of ${Number(s.incomingDamage || 0).toLocaleString()}`:'enemy move forecast'].join(' · ');
   const before=describe(character),after=describe(team);
-  return before===after?'':`Character forecast uses ${before}. Team Builder uses ${after}.`;
+  return before===after?'':`Character forecast uses ${before}. Party forecast uses ${after}.`;
 }
 
 export function characterBattleSetup({character, choices, opening, selected, busy, loadout, heldLabel, problem, scenarioNote}) {
@@ -21,7 +21,7 @@ export function characterBattleSetup({character, choices, opening, selected, bus
   return `<section class="character-team-build" aria-label="${h(character.name)}’s selected build">
     <div class="character-team-heading"><div><h3>Selected build</h3>${heldLabel?`<p class="small">${h(heldLabel)}</p>`:''}
       ${loadout ? `<p class="selected-loadout">${h(loadout.vision)} · ${h(loadout.weapon)} · ${h(loadout.abilityCount)} equipped ${loadout.abilityCount === 1 ? 'ability' : 'abilities'}${loadout.action ? ' · ' + h(loadout.action) : ''}</p><a class="small" href="#character-loadout">View gear and abilities</a>` : ''}
-    </div><button type="button" data-plan-effects="${h(character.id)}" data-key="handoff-${h(character.id)}" title="Keep this loadout and choose teammates for the selected effects" ${problem?'aria-describedby="handoff-problem"':''} ${busy || problem ? 'disabled' : ''}>Use in Team Builder</button></div>
+    </div><button type="button" data-plan-effects="${h(character.id)}" data-key="handoff-${h(character.id)}" title="Keep this character’s loadout when building your party" ${problem?'aria-describedby="handoff-problem"':''} ${busy || problem ? 'disabled' : ''}>Keep build for party</button></div>
     ${problem?`<p id="handoff-problem" class="note">${h(problem)}</p>`:''}
     ${scenarioNote?`<p class="small">${h(scenarioNote)}</p>`:''}
     <details class="battle-setup" data-keep="battle-setup-${h(character.id)}">
@@ -49,16 +49,14 @@ export function characterEffectResult(requested, active, choices, applied = []) 
   ].filter(Boolean).join('');
 }
 
-export function partyBattleSetup({people, characters, choices, plans, fixed, busy}) {
-  if (!people.length) return '';
+export function partyBattleSetup({characters, choices, plans, activeIds=[]}) {
+  const recipients=activeIds.filter(id=>characters.has(id) && plans[id]?.length);
+  if (!recipients.length) return '';
   const names = new Map(choices.map(item => [item.status, item.name]));
-  const saved = people.filter(member => plans[member.id]?.length);
-  const active = saved.filter(member => fixed.includes(member.id));
-  return `<details class="battle-setup" data-keep="party-effects"><summary>Effects to supply${active.length ? ' · ' + active.map(member => h(characters.get(member.id).name)).join(', ') : ''}</summary>
-    <p class="dim small">Include a character to prioritize their requested effects. The party must supply each effect before that character acts.</p>
-    ${saved.map(member => `<label class="check"><input type="checkbox" data-optimizer-lock="${h(member.id)}" data-key="request-${h(member.id)}" ${fixed.includes(member.id) ? 'checked' : ''} ${busy || fixed.length >= 4 && !fixed.includes(member.id) ? 'disabled' : ''}> <strong>${h(characters.get(member.id).name)}</strong> · ${plans[member.id].map(key => h(names.get(key) || key)).join(', ')}</label>`).join('')}
-    <label>Edit battle setup for <select id="edit-character-effects" ${busy ? 'disabled' : ''}><option value="">Choose a character</option>${people.map(member => `<option value="${h(member.id)}">${h(characters.get(member.id).name)}</option>`).join('')}</select></label>
-  </details>`;
+  return `<section class="battle-setup"><h4>Requested buffs and debuffs</h4>
+    <p class="dim small">The forecast checks whether your active party supplies each effect before the listed character acts.</p>
+    <ul>${recipients.map(id=>`<li><strong>${h(characters.get(id).name)}</strong> · ${plans[id].map(key=>h(names.get(key) || key)).join(', ')}</li>`).join('')}</ul>
+  </section>`;
 }
 
 export function supportTurnDetails(turns, indexes, enemy) {

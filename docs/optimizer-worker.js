@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=32', 'passives.js?v=35', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=5', 'battle.js?v=60', 'search.js?v=47', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=32', 'passives.js?v=35', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=5', 'battle.js?v=60', 'search.js?v=48', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress){
@@ -458,6 +458,42 @@ function exhaustiveSingle(request,makeModel,start){
   self.postMessage({id,type:'result',result:payload(winner?[member(winner)]:[],exhaustive,!coverageComplete)});
 }
 let rulesPromise;
+// Restrict gear search to these characters without changing the battle model's full progression data.
+function manualRoster(catalog,snapshot,options) {
+  const active=options.manualPartyIds, bench=options.benchIds ?? [];
+  const available=new Set(snapshot.characters.filter(Companion.joined).map(c=>c.id));
+  if(!Array.isArray(active) || active.length<1 || active.length>4 || !Array.isArray(bench) || bench.length>4)
+    throw new Error('Choose one to four active characters and up to four reserves.');
+  const ids=[...active,...bench];
+  if(new Set(ids).size!==ids.length || ids.some(id=>!available.has(id) || !catalog.characters.some(c=>c.id===id)))
+    throw new Error('Every active and reserve slot must contain a different available character.');
+  const fixed=options.fixedBuilds || {}, pick=(rows,keys)=>Object.fromEntries(keys.filter(id=>rows[id]).map(id=>[id,rows[id]]));
+  const outside={};
+  for(const person of snapshot.characters)if(Companion.joined(person) && !ids.includes(person.id)){
+    const plan=options.heldPlans?.[person.id] || (options.reserveNonParty?person.equipment:null);
+    if(plan)outside[person.id]=plan;
+  }
+  const benchBuilds=pick(fixed,bench);
+  const fixedRoster=pick(fixed,ids);
+  function pool(selected,held){
+    const stock=Companion.stock(snapshot,0,held,false),visions=Companion.takenVisions(snapshot,0,held,false);
+    // A recorded zero also prevents the search from inventing a copy from stale worn gear.
+    for(const item of snapshot.inventory)if(!stock.has(item.id))stock.set(item.id,0);
+    return {...snapshot,party:selected,characters:selected.map(id=>snapshot.characters.find(c=>c.id===id)),
+      inventory:[...stock].map(([id,quantity])=>({id,quantity})),resonances:snapshot.resonances.filter(v=>!visions.has(v.id))};
+  }
+  // A fixed reserve keeps its exact pieces even while the active party is being built.
+  for(const [key,build] of Object.entries(fixedRoster)){
+    const id=Number(key),saved=snapshot.characters.find(c=>c.id===id),name=catalog.characters.find(c=>c.id===id).name;
+    const why=Companion.validPlan(catalog,snapshot,id,build,{...outside,...fixedRoster},false);
+    if(why)throw new Error(`${name}: ${why}`);
+    if(!Array.isArray(build.equippedSkillIds) || Array.isArray(saved.equippedSkillIds) && build.equippedSkillIds.slice(saved.equippedSkillIds.length).some(id=>id>0))
+      throw new Error(`${name} has a selected ability outside its available slots.`);
+  }
+  return {active,bench,outside,benchBuilds,pool,searchSnapshot:pool(active,{...outside,...benchBuilds}),
+    activeOptions:{fixedCharacterIds:active,partySize:active.length,fixedBuilds:pick(fixed,active),effectRequests:pick(options.effectRequests || {},active),reserveNonParty:false}};
+}
+
 self.onmessage = async event => {
   const {id,catalog,snapshot,enemyId} = event.data;
   const options={...event.data.options};
@@ -467,7 +503,10 @@ self.onmessage = async event => {
       rulesPromise ||= fetch('skill-rules.json?v=1').then(response=>{if(!response.ok)throw new Error('Native skill eligibility rules are unavailable.');return response.json();});
       catalog.skillRules=await rulesPromise;
     }
-    const enemy=enemyId===CompanionBattle.GENERAL_ENEMY_ID?CompanionBattle.generalEnemy(catalog,snapshot):catalog.enemies.find(row=>row.id===Number(enemyId));
+    const manual=event.data.mode!=='single' && event.data.mode!=='unlocks' && options.manualPartyIds!==undefined?manualRoster(catalog,snapshot,options):null;
+    if(manual)Object.assign(options,manual.activeOptions);
+    const battleSnapshot=manual?{...snapshot,party:manual.active}:snapshot;
+    const enemy=enemyId===CompanionBattle.GENERAL_ENEMY_ID?CompanionBattle.generalEnemy(catalog,battleSnapshot):catalog.enemies.find(row=>row.id===Number(enemyId));
     if(!enemy)throw new Error('Select an enemy from the native catalog.');
     if(event.data.mode==='unlocks'){
       const result=CompanionUnlocks.recommend(catalog,snapshot,event.data.characterId,event.data.build,enemy,options,
@@ -486,7 +525,7 @@ self.onmessage = async event => {
       exhaustiveSingle(event.data,makeModel,performance.now());
       return;
     }
-    const model=makeModel(snapshot);
+    const model=makeModel(battleSnapshot);
     const start=performance.now();
     if(event.data.mode==='single'){
       // One character: Resonance, gear, and the best attack with its abilities/passives, for damage or stagger.
@@ -784,7 +823,7 @@ self.onmessage = async event => {
       return {group:Math.min(4,groups.size),immediate,extra:Number(!!extra),single:Number((evaluation.supportActions || []).some(a=>
         a.rootTarget==='Single' && ['damagePercent','statPercent'].includes(a.kind))),enabler:Number((evaluation.supportActions || []).some(a=>a.kind==='bonusPhase'))};
     };
-    const focused=Object.keys(options.fixedBuilds || {}).length>0 && typeof model.supportSelectorAllows==='function' &&
+    const focused=(manual || Object.keys(options.fixedBuilds || {}).length>0) && typeof model.supportSelectorAllows==='function' &&
       typeof Companion!=='undefined' && typeof CompanionStats!=='undefined';
     const preparedModels=new Map();
     const requestedLoadout=member=>{
@@ -805,13 +844,57 @@ self.onmessage = async event => {
       const evaluation=evaluateMember({...args,equippedSkillIds:preview.equippedSkillIds,fixedActionId:preview.skillId,quickSearch:true});
       return {evaluation,preparedScore:preview.score};
     };
+    const ordered=members=>manual?members.slice().sort((a,b)=>manual.active.indexOf(a.characterId)-manual.active.indexOf(b.characterId)):members;
     const scoreParty=(members,context={})=>{
       activity(null,{stage:'Scoring '+members.length+' party members'});
-      const result=model.evaluateParty(members,{...context,onSearchProgress:part=>activity(null,part)});
+      const result=model.evaluateParty(ordered(members),{...context,onSearchProgress:part=>activity(null,part)});
       partyChecks++;return result;
     };
+    const reserveCache=new Map();
+    let reserveModel,checkpointBench,completeCheckpoint,missingReserve;
+    function withRoster(party,quick){
+      if(!manual)return party;
+      const members=ordered(party.members),benchMembers=[];
+      if(!manual.bench.length)return {...party,members,benchMembers};
+      const held={...manual.outside,...manual.benchBuilds};
+      const equipmentOf=m=>({...m.equipment,visionId:m.visionId});
+      for(const m of members)held[m.characterId]=equipmentOf(m);
+      if(quick && checkpointBench){
+        const plans={...held,...Object.fromEntries(checkpointBench.map(m=>[m.characterId,equipmentOf(m)]))};
+        if(checkpointBench.every(m=>!Companion.validPlan(catalog,snapshot,m.characterId,plans[m.characterId],plans,false)))
+          return {...party,members,benchMembers:checkpointBench};
+      }
+      const benchOptions={...options,manualPartyIds:undefined,benchIds:undefined,effectRequests:{},minHealers:0,minProtectors:0,
+        partySize:1,maxResults:1,beamWidth:4,jointOptimization:true};
+      reserveModel ||= CompanionBattle.createModel(catalog,battleSnapshot,enemy,{...benchOptions,fixedBuilds:manual.benchBuilds,includeSupportOptions:true,fillAbilitySlots:true});
+      for(const [i,characterId] of manual.bench.entries()){
+        delete held[characterId];
+        const available=manual.pool([characterId],held),saved=available.characters[0].equipment;
+        const key=JSON.stringify([quick,characterId,available.inventory,available.resonances.map(v=>v.id)]);
+        let member=reserveCache.get(key);
+        if(!member){
+          if(!quick)announce(`Building reserve ${hostNames.get(characterId)} (${i+1} of ${manual.bench.length})…`,{key:'bench',done:i,total:manual.bench.length});
+          const fixed=manual.benchBuilds[characterId];
+          const reserveOptions={...benchOptions,fixedCharacterIds:[characterId],fixedBuilds:fixed?{[characterId]:fixed}:{},
+            maxEvaluations:quick?8:Math.min(options.maxEvaluations ?? 12000,96),perLoadoutBudget:quick?0:16,
+            ...(quick && !fixed?{visionIds:[...new Set([saved.visionId,-1])]}:{})};
+          const evaluate=args=>reserveModel.evaluate({...args,quickSearch:!args.fixedRoute,jointAbilityBudget:quick?4:12});
+          const builds=CompanionSearch.rankParties(catalog,available,{options:reserveOptions,evaluate,enemy});
+          member=builds.results[0]?.members[0];
+          if(!member){
+            missingReserve=hostNames.get(characterId);
+            return null;
+          }
+          reserveCache.set(key,member);
+        }
+        benchMembers.push(member);held[characterId]=equipmentOf(member);
+      }
+      if(quick)checkpointBench=benchMembers;
+      return {...party,members,benchMembers};
+    }
+    const searchSnapshot=manual?.searchSnapshot || snapshot;
     announce(phase);
-    const result=CompanionSearch.rankParties(catalog,snapshot,{
+    const result=CompanionSearch.rankParties(catalog,searchSnapshot,{
       savedMember:(saved,role,evaluate)=>{
         const prepared=model.prep(saved.id,saved.equipment.visionId);
         const paid=new Set([...prepared.learn.learnedActiveIds,...prepared.learn.learnedPassiveIds,...prepared.learn.masterSkillIds]);
@@ -842,31 +925,47 @@ self.onmessage = async event => {
         return null;
       },
       progress:announce,
-      checkpoint:completed=>self.postMessage({id,type:'checkpoint',result:{...describeParties(completed,model),approximate:true,scenario:model.scenario,modelEvidence:model.evidence,
-        reasons:[...(completed.reasons || []),'This legal party was fully scored before the search finished.']}}),
+      checkpoint:completed=>{
+        const rows=completed.results.map(p=>withRoster(p,true)).filter(Boolean);
+        if(!rows.length)return;
+        if(manual?.bench.length)completeCheckpoint=rows[0];
+        self.postMessage({id,type:'checkpoint',result:{...describeParties({...completed,results:rows},model),approximate:true,scenario:model.scenario,modelEvidence:model.evidence,
+          reasons:[...(completed.reasons || []),'This legal party was fully scored before the search finished.']}});
+      },
       evaluate:evaluateMember,
       requestedLoadout,
       providerAssignments,
       supportAssignments,supportProfile,
       supportGearIds:grantGear,
-      ...(focused?{supportCandidates:providerCandidates(catalog,snapshot,model,options,evaluateMember,providerAssignments,commandPlans,grantGear)}:{}),
+      ...(focused?{supportCandidates:providerCandidates(catalog,searchSnapshot,model,options,evaluateMember,providerAssignments,commandPlans,grantGear)}:{}),
       evaluateGear:(args,seed)=>evaluateMember({...args,equippedSkillIds:seed.equippedSkillIds,fixedRoute:seed}),
       refine:evaluateMember,evaluateParty:scoreParty,
       enemy,options
     });
-    const party=(snapshot.party || []).filter(n=>n>0);
+    const party=manual?manual.active:(snapshot.party || []).filter(n=>n>0);
     const known=party.every(id=>!catalog.characters || catalog.characters.some(c=>c.id===id));
     announce('Checking the saved party');
     // The reference score measures what the save actually wore and could cast before this handoff.
     const hasKept=Object.keys(options.fixedBuilds || {}).length>0;
     const savedModel=hasKept && known && party.length===options.partySize?
-      CompanionBattle.createModel(catalog,snapshot,enemy,{...options,fixedBuilds:{},includeSupportOptions:true,fillAbilitySlots:false}):model;
+      CompanionBattle.createModel(catalog,battleSnapshot,enemy,{...options,fixedBuilds:{},includeSupportOptions:true,fillAbilitySlots:false}):model;
     const members=known?party.map(n=>({characterId:n,evaluation:currentOf(savedModel,snapshot,n,part=>activity({characterId:n},part))})):[];
     const completeCurrent=members.length===(options?.partySize ?? 4) && members.every(m=>m.evaluation) && new Set(members.map(m=>m.characterId)).size===members.length;
     result.current=completeCurrent?{...savedModel.evaluateParty(members,{onSearchProgress:part=>activity(null,part)}),characterIds:members.map(m=>m.characterId)}:null;
+    if(manual){
+      const finalists=result.results.map(p=>withRoster(p,false)).filter(Boolean);
+      if(result.results.length && !finalists.length){
+        if(completeCheckpoint)finalists.push(completeCheckpoint);
+        else throw new Error(`No legal reserve build was found for ${missingReserve} with the remaining equipment and Resonances.`);
+      }
+      result.results=finalists;
+    }
     result.elapsedMs=Math.round(performance.now()-start);
     result.approximate=true;
-    result.reasons=[...new Set([...(result.reasons || []),focused?'The selected builds were kept. Teammate gear and effect sources were shortlisted, then checked in party turn order.':'Joint gear and ability assignments use bounded complete-build scoring and whole-party refinement.'])];
+    const searchReason=manual && focused?'Gear and effect sources were shortlisted for the selected active roster, then checked in turn order.':
+      focused?'The selected builds were kept. Teammate gear and effect sources were shortlisted, then checked in party turn order.':'Joint gear and ability assignments use bounded complete-build scoring and whole-party refinement.';
+    result.reasons=[...new Set([...(result.reasons || []),searchReason,
+      ...(manual?.bench.length?['Reserves were built in the selected order from the remaining stock. Only active members contribute to the party forecast.']:[])])];
     result.scenario=model.scenario;
     result.modelEvidence=model.evidence;
     announce('Checking the returned party abilities');

@@ -1,7 +1,7 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=11';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=3';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=86';
+import {createOptimizerController} from './optimizer-controller.js?v=87';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=18';
 import {shareCard, partyImage} from './share-image.js?v=11';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=15';
@@ -12,7 +12,7 @@ import {renderResultExplanations} from './result-explanations.js?v=12';
 import {renderUnlockRecommendations, parameterReward} from './unlock-ui.js?v=13';
 import {buildMetric,buildActionChoices,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=7';
 import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=7';
-import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=7';
+import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=8';
 import {encounterVariantLabels} from './encounter-labels.js?v=1';
 import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=7';
 
@@ -21,14 +21,14 @@ const $ = s => document.querySelector(s);
 const h = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const ELEMENTS = ['Fire', 'Ice', 'Wind', 'Earth', 'Thunder', 'Water', 'Light', 'Dark'];
 const EMPTY = { inventory: [], characters: [], resonances: [], party: [] };
-const VIEWS = [['characters', 'Characters'], ['party', 'Team Builder'], ['bosses', 'Bosses'], ['resonances', 'Resonances'], ['finder', 'Finder']];
+const VIEWS = [['party', 'Builder'], ['bosses', 'Bosses'], ['resonances', 'Resonances'], ['finder', 'Finder']];
 const REPORT_URL = 'https://github.com/DylanElo/ffr-battle-companion/issues/new';
 
 let goals = {};
 const encounterIds = () => catalog.enemies.map(e => e.id);
 const goalsKey = () => 'ffr-companion-goals:' + snapshot.source.sha256;
 // Goals stay in this browser only; they are never written to the save.
-// Until a fight is chosen for a character, it builds for the current fight: the encounter Team Builder shows.
+// Until a fight is chosen for a character, it builds for the current fight: the selected party encounter.
 const currentFight = () => optimizerController.against() === 'general' || !(Number(ui.enemyId) > 0) ? 'general' : Number(ui.enemyId);
 const goalFor = charId => C.normalizeGoal(goals[charId] ?? {enemyId: currentFight()}, encounterIds());
 function effectPlans() {
@@ -40,7 +40,7 @@ function setGoal(charId, patch) {
   goals[charId] = { ...goalFor(charId), ...patch };
   try { localStorage.setItem(goalsKey(), JSON.stringify(goals)); } catch {}
 }
-let saveFile = null, catalog, index = {}, snapshot = EMPTY, plans = {}, draft = null, view = 'characters', pending = null;
+let saveFile = null, catalog, index = {}, snapshot = EMPTY, plans = {}, draft = null, view = 'party', pending = null;
 let builtInCatalog, installedRecord = null, catalogMessage = '', catalogBusy = false;
 // enemyId is the Party page's boss, bossId the one browsed on Bosses; the Characters build target lives in goalFor(charId).
 const ui = { kitId: 0, enemyQ: '', bossOnly: true, enemyId: 0, bossId: 0, perspective: 0, charId: 0,
@@ -131,7 +131,8 @@ export function loadSnapshot(parsed, file = null) {
   rememberWorkspace(browserStorage(), snapshot.source);
   const people = recruited(), first = snapshot.party.find(id => people.some(c => c.id === id)) ?? people[0]?.id ?? 0;
   ui.charId = ui.perspective = first; ui.ownedOnly = true;
-  ui.enemyId = ui.bossId = suggestedBoss()?.id ?? ui.enemyId; ui.fightChosen = false; ui.bossOnly = true; view = 'characters';
+  ui.enemyId = ui.bossId = suggestedBoss()?.id ?? ui.enemyId; ui.fightChosen = false; ui.bossOnly = true;
+  if (view !== 'characters') view = 'party';
   setDraft();
   render();
   toast(`Loaded ${snapshot.source.fileName}.${ui.carried ? ` Carried plans from ${ui.carried.fileName}.` : ''}`);
@@ -297,12 +298,12 @@ const whereHelp = `<details class="where"><summary>Where is my save?</summary><d
 // ---------- next fight: the home page once a save is loaded ----------
 
 // The first boss at or above the party's average level, so the page opens on the fight ahead, not the first one.
-function partyLevel() {
-  const levels = snapshot.party.filter(id => id > 0).map(id => { try { return globalThis.CompanionStats.characterStats(catalog, snapshot, id, snapshot.characters.find(c => c.id === id)?.equipment).level; } catch { return NaN; } }).filter(Number.isFinite);
+function partyLevel(memberIds = snapshot.party) {
+  const levels = memberIds.filter(id => id > 0).map(id => { try { return globalThis.CompanionStats.characterStats(catalog, snapshot, id, snapshot.characters.find(c => c.id === id)?.equipment).level; } catch { return NaN; } }).filter(Number.isFinite);
   return levels.length ? Math.round(levels.reduce((a, b) => a + b, 0) / levels.length) : 1;
 }
-function suggestedBoss() {
-  const level = partyLevel(), bosses = catalog.enemies.filter(e => e.isBoss).sort((a, b) => a.level - b.level);
+function suggestedBoss(memberIds) {
+  const level = partyLevel(memberIds), bosses = catalog.enemies.filter(e => e.isBoss).sort((a, b) => a.level - b.level);
   return bosses.find(e => e.level >= level) ?? bosses.at(-1);
 }
 
@@ -318,11 +319,10 @@ const byEncounter = (a, b) => a.level - b.level || a.name.localeCompare(b.name)
   || (variantDetails.get(a.id) || '').localeCompare(variantDetails.get(b.id) || '', 'en', {numeric: true}) || a.id - b.id;
 
 function welcome() {
-  const team = view === 'party';
   return `<section class="builder-welcome">
     <div class="welcome-portraits" aria-hidden="true">${catalog.characters.slice(0, 4).map(c => charFace(c.id, 'md')).join('')}</div>
-    <h1>${team ? 'Team Builder' : 'Build a character'}</h1>
-    <p>${team ? 'Choose a fight, keep the builds you want, and find teammates who can set them up.' : 'Load a save to choose a character and build with your gear, learned abilities and Resonances.'}</p>
+    <h1>Build your party</h1>
+    <p>Choose who fights and who sits on the bench. Build their loadouts with the gear, abilities and Resonances in your save.</p>
     <div class="toolbar"><label class="load"><input type="file" accept=".sav" data-pick><span>Load your save</span></label>${whereHelp}</div>
     <p class="welcome-local">Your save stays in this browser.</p>
     <div class="welcome-browse"><button type="button" class="ghost" data-view="bosses">Browse bosses</button><button type="button" class="ghost" data-view="finder">Find gear &amp; abilities</button></div>
@@ -331,22 +331,22 @@ function welcome() {
 
 function party() {
   if (!hasSave()) return welcome();
+  const {manualPartyIds,benchIds} = optimizerController.roster();
   optimizerController.setEnemy(ui.enemyId);
-  const general = optimizerController.against() === 'general', enemy = general ? null : index.enemies.get(ui.enemyId), suggested = suggestedBoss();
+  const general = optimizerController.against() === 'general', enemy = general ? null : index.enemies.get(ui.enemyId), suggested = suggestedBoss(manualPartyIds);
   const notice=ui.handoff?.saveHash===snapshot.source.sha256 && optimizerController.getFixedBuild(ui.handoff.characterId) ? teamForecastNote(ui.handoff.goal) : '';
-  const weak = enemy ? enemyRes(enemy).filter(([, resistance]) => resistance === 'Weakness').map(([element]) => element) : [];
   const bosses = catalog.enemies.filter(e => e.isBoss || e.id === ui.enemyId).sort(byEncounter);
   return `<div class="team-workspace">
-    <header class="team-heading"><h1>Team Builder</h1><div class="team-target">
+    <header class="team-heading"><h1>Party builder</h1><div class="team-target">
       ${enemy ? enemyFace(enemy.id, 'sm') : ''}
       <label for="next-enemy">Encounter</label>
-      <select id="next-enemy" data-key="next-enemy"${optimizerController.isBusy() ? ' disabled' : ''}>${opt('general', 'Any fight (party level ' + partyLevel() + ')', general)}${bosses.map(e => opt(e.id, `${e.name} (${encounterLevel(e)})${e.id === suggested?.id && e.id !== ui.enemyId ? ' · Suggested' : ''}`, !general && e.id === ui.enemyId)).join('')}</select>
+      <select id="next-enemy" data-key="next-enemy"${optimizerController.isBusy() ? ' disabled' : ''}>${opt('general', 'Any fight (party level ' + partyLevel(manualPartyIds) + ')', general)}${bosses.map(e => opt(e.id, `${e.name} (${encounterLevel(e)})${e.id === suggested?.id && e.id !== ui.enemyId ? ' · Suggested' : ''}`, !general && e.id === ui.enemyId)).join('')}</select>
       ${enemy ? `<button type="button" class="ghost" data-inspect-boss="${enemy.id}">Boss info</button>` : ''}
     </div></header>
-    ${!ui.fightChosen && !general && enemy && enemy.id === suggested?.id ? `<p class="dim small team-suggestion">Suggested for your party’s average level (${partyLevel()}): the first boss at or above it. Choose another encounter to plan a different fight; characters without a fight of their own follow this one.</p>` : ''}
     ${notice?`<p class="note">${h(name('characters',ui.handoff.characterId))}’s kept build. ${h(notice)}</p>`:''}
-    ${weak.length ? `<div class="team-weakness"><span>Weak to</span> ${weak.map(e => el(e)).join('')}<button type="button" class="ghost" data-find-elements="${h(weak.join(','))}">Find matching gear</button></div>` : ''}
     ${optimizerController.render({ fixedAgainst: true, picture })}
+    ${!manualPartyIds.length && !benchIds.length && recruited().length ? '<div class="toolbar"><button type="button" class="ghost small" data-view="characters">Edit a character loadout</button></div>' : ''}
+    ${ui.carried || ui.transferIssues.length ? workspacePanel() : ''}
   </div>`;
 }
 
@@ -371,7 +371,7 @@ function bosses() {
     </section>
     ${enemy ? `<div class="stack" id="selection-detail">
       <section class="window">${bossCard(enemy)}
-        <div class="toolbar">${hasSave() ? `<button type="button" class="primary" data-party-for="${enemy.id}">Find a party for ${h(enemy.name)}</button>
+        <div class="toolbar">${hasSave() ? `<button type="button" class="primary" data-party-for="${enemy.id}">Build for ${h(enemy.name)}</button>
           <button type="button" data-character-for="${enemy.id}">Build ${h(name('characters', ui.perspective))} for this fight</button>` : ''}
           ${enemyWeak.length ? `<button type="button" class="ghost" data-find-elements="${h(enemyWeak.join(','))}">Find ${h(enemyWeak.join(' / '))} gear & skills</button>` : ''}</div></section>
       <section class="window">${fightDetails(enemy)}</section>
@@ -577,7 +577,7 @@ function blockedByBuild() {
 }
 function blockedByPartySearch() {
   if (!optimizerController.isBusy()) return false;
-  toast('A party search is still running. Stop it in Team Builder first to change the encounter or party members.');
+  toast('The party search is still running. Stop the build before changing the encounter or party.');
   return true;
 }
 
@@ -594,7 +594,7 @@ function findUnlocks() {
     cancelUnlockSearch();ui.unlocks={error:message};if(view==='characters')render();
   };
   let worker;
-  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=80', import.meta.url));}
+  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=81', import.meta.url));}
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
@@ -665,7 +665,7 @@ function deepSearch() {
     else if(exhaustive){ finish({results:[]},'stopped','Stopped before a build completed. Your draft is unchanged.'); }
     else { ui.deep = {note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); refresh(); }
   };
-  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=80', import.meta.url));}
+  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=81', import.meta.url));}
   catch(e){fail(e.message || 'The search worker could not start.');return;}
   deepStop = () => stop(false);
   if (limitMs) deepDeadline = setTimeout(() => stop(true),limitMs);
@@ -750,9 +750,11 @@ function characters() {
   if (!hasSave()) return welcome();
   const people = recruited(), saved = snapshot.characters.find(c => c.id === ui.charId), native = index.characters.get(ui.charId);
   const busy = !!ui.deep?.busy;
+  const selected = optimizerController.roster();
+  const back = '<div class="loadout-back"><button type="button" class="ghost" data-view="party">‹ Back to party</button></div>';
   const roster = `<section class="window roster" aria-label="Characters">
     <label class="compact-roster">Character<select id="build-character" data-key="build-character"${busy ? ' disabled' : ''}>${people.map(c=>opt(c.id,name('characters',c.id),c.id===ui.charId)).join('')}</select></label>
-    <ul class="pick" role="listbox" aria-label="Characters">${people.map(c => `<li role="option" tabindex="${c.id === ui.charId ? 0 : -1}" data-char="${c.id}" data-key="c${c.id}" aria-selected="${c.id === ui.charId}"${busy && c.id !== ui.charId ? ' aria-disabled="true" title="Stop the search to switch characters"' : ''}>${charFace(c.id, 'sm')}<span>${h(name('characters', c.id))}${snapshot.party.includes(c.id) ? '<small>Party</small>' : ''}</span>
+    <ul class="pick" role="listbox" aria-label="Characters">${people.map(c => `<li role="option" tabindex="${c.id === ui.charId ? 0 : -1}" data-char="${c.id}" data-key="c${c.id}" aria-selected="${c.id === ui.charId}"${busy && c.id !== ui.charId ? ' aria-disabled="true" title="Stop the search to switch characters"' : ''}>${charFace(c.id, 'sm')}<span>${h(name('characters', c.id))}${selected.manualPartyIds.includes(c.id) ? '<small>Party</small>' : selected.benchIds.includes(c.id) ? '<small>Bench</small>' : ''}</span>
       ${plans[c.id] ? '<i class="plan-dot" title="Has a gear plan"></i>' : ''}</li>`).join('')}</ul>
     ${workspacePanel()}
     <details class="roster-options" data-keep="roster-options"><summary>Gear sharing & export</summary>
@@ -762,7 +764,7 @@ function characters() {
       <label class="load quiet-load"><input type="file" id="import-plans" accept=".json,application/json"${busy ? ' disabled' : ''}><span>Import plans</span></label></div></details>
     ${ui.plansSessionOnly ? '<p class="note" role="status">This browser could not save the latest plan changes. <button type="button" id="retry-plans">Retry saving</button></p>' : ''}
   </section>`;
-  if (!saved || !native || !draft) return `<h1 class="visually-hidden">Characters</h1><div class="chars">${roster}<section class="window"><p class="dim">Nobody in this save can equip gear yet.</p></section></div>`;
+  if (!saved || !native || !draft) return `${back}<h1 class="visually-hidden">Character loadout</h1><div class="chars">${roster}<section class="window"><p class="dim">Nobody in this save can equip gear yet.</p></section></div>`;
 
   // What to gear for: suggested from the character's usable skills and role, until the player picks.
   const { keys } = gearPriorities(), goal = C.priorityGoal(catalog, keys);
@@ -840,7 +842,7 @@ function characters() {
   const buildGoal = goalFor(ui.charId), selectedBuild = selectedPartyBuild(ui.charId,buildGoal);
   const problem=handoffProblem(ui.charId,selectedBuild);
   const held=optimizerController.getFixedBuild(ui.charId);
-  const heldLabel=held && (sameDraft(selectedBuild,held,saved)?'Held in Team Builder':'Changed since the last handoff');
+  const heldLabel=held && (sameDraft(selectedBuild,held,saved)?'Kept for your party':'Edited since you kept this build');
   const learned = globalThis.CompanionStats.learned(catalog,snapshot,ui.charId,draft.visionId);
   const passiveIds = globalThis.CompanionStats.passiveIdOccurrences(catalog,learned.alwaysPassiveIds,draft,draft.equippedSkillIds);
   const setup = characterBattleSetup({character:native,heldLabel,problem,scenarioNote:teamForecastNote(buildGoal),choices:globalThis.CompanionPassives.battleEffectOptions(catalog),
@@ -848,7 +850,7 @@ function characters() {
     loadout:{vision:draft.visionId>0?name('visions',draft.visionId):'No Resonance',weapon:draft.weaponId>0?name('equipment',draft.weaponId):'No weapon',
       abilityCount:draft.equippedSkillIds.filter(id=>id>0).length,action:!problem && selectedBuild.actionId>0?
         selectedBuild.actionRoute?.turn?.recipeLabel || name('skills',selectedBuild.actionId):''}});
-  return `<h1 class="visually-hidden">Characters</h1><div class="chars">${roster}<div class="character-workspace">${guide}<section class="window character-overview">${card}${setup}</section><section class="window build-controls">${deepPanel(native, step === 'build')}</section>
+  return `${back}<h1 class="visually-hidden">Character loadout</h1><div class="chars">${roster}<div class="character-workspace">${guide}<section class="window character-overview">${card}${setup}</section><section class="window build-controls">${deepPanel(native, step === 'build')}</section>
     ${result ? `<details class="window build-analysis" data-keep="build-analysis" open><summary data-key="build-analysis">${h(resultSummary)}</summary>${result}</details>` : ''}
     <div class="loadout-grid">${equip}<section class="window ability-panel" aria-labelledby="ability-panel-title">${abilityPanel()}</section></div>
     <details class="window unlock-wrap" data-keep="unlock-wrap"${unlockOpen ? ' open' : ''}><summary>Next useful Sync unlocks <span class="dim small">— preview upcoming Resonance milestones</span></summary>${renderUnlockRecommendations({state: ui.unlocks, indexes: index, parameterNames: globalThis.CompanionStats.parameterNames, buildBusy: !!ui.deep?.busy})}</details></div></div>${picker}`;
@@ -898,7 +900,7 @@ function deepPanel(native, buildIsNext = true) {
     <div class="build-intro"><h3>Optimize ${h(native.name)}’s build</h3></div>
     <div class="chips" role="group" aria-label="Build for">${[['damage', 'Damage'], ['stagger', 'Stagger'], ['limit', 'Limit Burst'], ['durability', 'Durability'], ['healing', 'Ally healing'], ['protection', 'Ally protection']].map(([id, label]) =>
       `<label class="chip-check"><input type="checkbox" name="deep-goal" value="${id}" ${g.goals.includes(id) ? 'checked' : ''} ${busy ? 'disabled' : ''}><span>${label}</span></label>`).join('')}</div>
-    <label class="against"><span class="dim small"${goals[ui.charId] ? '' : ' title="Until you choose a fight for this character, it uses Team Builder’s encounter."'}>Against${goals[ui.charId] ? '' : ' · follows Team Builder'}</span>
+    <label class="against"><span class="dim small"${goals[ui.charId] ? '' : ' title="Until you choose a fight for this character, it uses your party’s encounter."'}>Against${goals[ui.charId] ? '' : ' · uses party encounter'}</span>
       <select id="deep-enemy" ${busy ? 'disabled' : ''}>${opt('general', 'Any fight (a typical boss at your level)', g.enemyId === 'general')}${enemies.map(e => opt(e.id, `${e.name} (${encounterLevel(e)})`, e.id === g.enemyId)).join('')}</select>
     </label>
     ${targetBoss ? `<div class="character-fight-links">${targetWeak.length ? `<span class="deep-weak">Weak to ${targetWeak.map(x => el(x)).join('')}</span>` : ''}
@@ -1098,7 +1100,7 @@ function about(openDetails = false) {
     <h2 id="about-title">How it works</h2>
     <ul class="plain">
       <li>Your save is read in this browser tab and never uploaded. It only changes when you press Equip, as a new file you download.</li>
-      <li><b>Team Builder</b> tries the parties of four you can field, with your Resonances, gear and abilities, and estimates their damage over a five-round boss fight.</li>
+      <li>Choose the active party and optional reserves. The builder estimates damage over five rounds for the active party. Reserves use the remaining gear.</li>
       <li>Numbers come from the game’s own damage formulas and data: ${catalog.visions.length} Resonances, ${catalog.equipment.length} items, ${catalog.enemies.filter(e => e.isBoss).length} boss entries, including separate forms. They are estimates; a real fight can differ.</li>
       <li>You can stop the search and keep its best completed party while it compares more gear and abilities.</li>
       <li>Boss entries are base data. Some fights change stats or actions, and boss data can spoil later content.</li>
@@ -1129,7 +1131,7 @@ function partyPlans(members) {
   return next;
 }
 const optimizerController = createOptimizerController({ getCatalog: () => catalog, getSnapshot: () => snapshot, getFaces: () => faces, rerender: () => render(), isVisible:()=>view==='party',
-  getEffectPlans:effectPlans,
+  getEffectPlans:effectPlans, getHeldPlans:()=>plans,
   stageParty: members => {
     const next = partyPlans(members);
     const changes = [];
@@ -1156,11 +1158,11 @@ const optimizerController = createOptimizerController({ getCatalog: () => catalo
     setDraft(next[ui.charId]); view = 'characters'; scrollTo({ top: 0 });
     if (stored) toast('Party planned. You can adjust their gear here.');
   },
-  canEquip: () => !!saveFile, equipParty: members => applyPlans(partyPlans(members)), shareParty });
+  canEquip: () => !!saveFile, equipParty: (members,activeIds) => applyPlans(partyPlans(members),activeIds), shareParty });
 
 // Copies a picture of the party for Discord in the chosen shape. A single build is already compact, so it stays wide.
 // Browsers without image clipboard support get it as a download instead.
-async function shareParty(party, { enemyId, against, current, heading = 'Best party' }) {
+async function shareParty(party, { enemyId, against, current, heading = 'Your party' }) {
   const boss = against === 'general' ? null : index.enemies.get(Number(enemyId));
   const weak = boss ? enemyRes(boss).filter(([, r]) => r === 'Weakness').map(([e]) => e) : [];
   const single = party.members.length === 1, square = !single && picture === 'square';
@@ -1309,8 +1311,8 @@ function sameControl({selector, className}) {
 }
 
 // Each page has its own address, so Back and Forward move between pages and a boss or Resonance can be linked.
-const PAGE_NAMES = Object.fromEntries(VIEWS);
-const pageAddress = () => '#' + view + (view === 'bosses' && ui.bossId ? '/' + ui.bossId : view === 'resonances' && ui.kitId ? '/' + ui.kitId : '');
+const PAGE_NAMES = { ...Object.fromEntries(VIEWS), characters: 'Character loadout' };
+const pageAddress = () => '#' + (view === 'party' ? 'builder' : view) + (view === 'bosses' && ui.bossId ? '/' + ui.bossId : view === 'resonances' && ui.kitId ? '/' + ui.kitId : '');
 let addressedView = null;
 function syncAddress() {
   const subject = view === 'bosses' && index.enemies?.has(ui.bossId) ? fightName(ui.bossId)
@@ -1323,14 +1325,15 @@ function syncAddress() {
   addressedView = view;
 }
 function openAddress(hash) {
-  const [page, id] = String(hash || '').replace(/^#/, '').split('/');
-  if (!PAGE_NAMES[page]) return false;
+  const [route, id] = String(hash || '').replace(/^#/, '').split('/');
+  const page = route === 'builder' ? 'party' : route;
+  if (!Object.hasOwn(PAGE_NAMES, page)) return false;
   if (page === 'bosses' && index.enemies.has(Number(id))) inspectBoss(Number(id));
   else if (page === 'resonances' && index.visions.has(Number(id))) showResonance(Number(id));
   else view = page;
   return true;
 }
-addEventListener('popstate', () => { if (catalog) go(() => { ui.openSlot = null; if (!openAddress(location.hash)) view = 'characters'; }); });
+addEventListener('popstate', () => { if (catalog) go(() => { ui.openSlot = null; if (!openAddress(location.hash)) view = 'party'; }); });
 // Leaving the page drops the loaded save, so warn while work would be lost with it.
 addEventListener('beforeunload', e => {
   if (ui.deep?.busy || ui.unlocks?.busy || optimizerController.isBusy() || ui.plansSessionOnly) { e.preventDefault(); e.returnValue = ''; }
@@ -1350,7 +1353,7 @@ function render() {
   if (!nav.firstElementChild) nav.innerHTML = `<ul>${VIEWS.map(([id, label]) =>
     `<li><button type="button" data-view="${id}">${label}</button></li>`).join('')}</ul>`;
   for (const item of nav.querySelectorAll('button')) {
-    if (item.dataset.view === view) item.setAttribute('aria-current', 'page');
+    if (item.dataset.view === (view === 'characters' ? 'party' : view)) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
   }
   $('#app').dataset.view = view;
@@ -1419,7 +1422,7 @@ const download = (bytes, fileName) => {
 // Writes plans into a copy of the loaded save, then walks the player through swapping it in. Each download is its
 // own click: browsers ask before letting a page start a second download, and players miss that prompt.
 let equipRun=0;
-async function applyPlans(toWrite = plans) {
+async function applyPlans(toWrite = plans, activeIds) {
   const id=++equipRun, source=saveFile, data=snapshot, gameCatalog=catalog;
   const active=()=>id===equipRun && source===saveFile && data===snapshot && gameCatalog===catalog;
   error();pending=null;
@@ -1431,7 +1434,9 @@ async function applyPlans(toWrite = plans) {
     if(!active())return;
     const file = source.name, base = file.replace(/\.sav$/i, '');
     pending = { backup: [original, `${base} (backup).sav`], save: [bytes, file] };
-    const swapIn = new Intl.ListFormat('en').format(Object.keys(toWrite).map(Number).filter(id => !snapshot.party.includes(id)).map(id => name('characters', id)));
+    const savedParty = (data.party || []).filter(id => id > 0);
+    const lineupChanged = activeIds?.length && (activeIds.length !== savedParty.length || activeIds.some((id, i) => id !== savedParty[i]));
+    const lineup = lineupChanged ? activeIds.map(id => h(name('characters', id))).join(' → ') : '';
     $('#about-body').innerHTML = `<h2 id="about-title">Equip in your save</h2>
       <ol class="checklist">
         <li>Close the game.</li>
@@ -1439,7 +1444,7 @@ async function applyPlans(toWrite = plans) {
         <li><button type="button" class="primary" data-download="save">Download the new save</button></li>
         <li>Open <code>${h(SAVE_DIR)}</code> <button type="button" class="ghost" data-copy-path>Copy</button>, then the numbered folder.
           Replace <b>${h(file)}</b> with the new one. <span class="dim small">If your browser added a number to its name, remove it.</span></li>
-        <li>Start the game${swapIn ? ` and put ${h(swapIn)} in your party` : ''}.</li>
+        <li>Start the game${lineup ? ` and set your active party in this order: <b>${lineup}</b>` : ' and check your equipped loadouts'}.</li>
       </ol>
       ${removed.length ? `<details><summary>Taken off other characters (${removed.length})</summary><ul class="notes">${removed.map(r => `<li>${h(r)}</li>`).join('')}</ul></details>` : ''}
       <p class="dim small">Something wrong? Put the backup back under the name ${h(file)}.</p>`;
@@ -1483,7 +1488,7 @@ document.addEventListener('click', e => {
     if (!draft || id!==ui.charId || ui.deep?.busy || blockedByPartySearch()) return;
     const build=selectedPartyBuild(id,goal),problem=handoffProblem(id,build);
     if (problem) { toast(problem); return; }
-    if (!optimizerController.includeCharacter(id,build,goal)) { toast('Four characters are already locked. Free a slot in Team Builder to include this character.'); return; }
+    if (!optimizerController.includeCharacter(id,build,goal)) { toast('Your active party is full. Choose this character in a party or bench slot first.'); return; }
     go(() => {
       const target=optimizerController.teamScenario().enemyId;
       if (target !== 'general') ui.enemyId = target;
@@ -1499,6 +1504,17 @@ document.addEventListener('click', e => {
       blockedByPartySearch(); go(() => { view = 'party'; scrollTo({top: 0}); }); return;
     }
     go(() => { ui.enemyId = +t.dataset.partyFor; ui.fightChosen = true; optimizerController.setAgainst('enemy'); view = 'party'; scrollTo({ top: 0 }); }); return; }
+  if (t.dataset.editPartyCharacter) {
+    const id = Number(t.dataset.editPartyCharacter);
+    if (!recruited().some(c => c.id === id) || (id !== ui.charId && blockedByBuild())) return;
+    go(() => {
+      if (ui.charId !== id) {
+        cancelDeep(); ui.deep = null; ui.charId = ui.perspective = id; setDraft();
+      }
+      view = 'characters'; scrollTo({top: 0});
+    });
+    return;
+  }
   if (t.dataset.characterFor) {
     if (blockedByBuild()) return;
     go(() => {
@@ -1663,7 +1679,7 @@ document.addEventListener('click', e => {
       }
       const idx = draft.accessoryIds.findIndex((id, i) => !(id > 0) && !draft.locks.accessories[i]);
       const pickIdx = idx >= 0 ? idx : draft.accessoryIds.findIndex((_, i) => !draft.locks.accessories[i]);
-      if (pickIdx < 0) { toast('All accessory slots are locked. Unlock one on Characters first.'); return; }
+      if (pickIdx < 0) { toast('All accessory slots are locked. Unlock one in the character loadout first.'); return; }
       if (draft.accessoryIds[pickIdx]!==itemId) clearDraftCommand();
       draft.accessoryIds[pickIdx] = itemId;
     } else {

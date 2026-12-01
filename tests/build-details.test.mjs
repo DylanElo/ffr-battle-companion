@@ -59,6 +59,7 @@ test('standby distinguishes idle turns from the MP paid when Cure is cast',()=>{
 
 test('the before/after states the change against the current setup',()=>{
   assert.match(comparison({damage:100},{damage:138}),/\+38% damage<\/b>[\s\S]*vs your current setup \(100 per round\)/);
+  assert.match(comparison({damage:100},{damage:138},'the selected party on saved gear'),/vs the selected party on saved gear \(100 per round\)/);
 });
 
 test('native description placeholders show their effect values instead of template keys',()=>{

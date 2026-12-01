@@ -26,8 +26,8 @@ test('a wrong file says which file to pick; an unreadable save keeps its own mes
 test('pages get their own address and title; Back and links reopen the page and its selection', () => {
   const calls = [], listeners = {};
   const ctx = vm.createContext({
-    VIEWS: [['characters', 'Characters'], ['party', 'Team Builder'], ['bosses', 'Bosses'], ['resonances', 'Resonances'], ['finder', 'Finder']],
-    view: 'characters', ui: {bossId: 0, kitId: 0, charId: 1001}, hasSave: () => true,
+    VIEWS: [['party', 'Builder'], ['bosses', 'Bosses'], ['resonances', 'Resonances'], ['finder', 'Finder']],
+    view: 'party', ui: {bossId: 0, kitId: 0, charId: 1001}, hasSave: () => true,
     index: {enemies: new Map([[631, {}]]), visions: new Map([[13027, {}]]), characters: new Map([[1001, {}]])},
     name: (kind, id) => ({1001: 'Rain', 13027: 'Victoria'})[id], fightName: () => 'Sadalsuud · Form 1 · variant 1',
     document: {title: ''}, location: {hash: ''},
@@ -37,7 +37,14 @@ test('pages get their own address and title; Back and links reopen the page and 
   });
   vm.runInContext(slice('const PAGE_NAMES', 'function render()') + 'Object.assign(this, {syncAddress, openAddress, get view() { return view; }});', ctx);
   ctx.syncAddress();
-  assert.deepEqual(calls.at(-1), ['replace', '#characters']); assert.equal(ctx.document.title, 'Rain · Characters · Resonance Battle Companion');
+  assert.deepEqual(calls.at(-1), ['replace', '#builder']);
+  assert.equal(ctx.document.title, 'Builder · Resonance Battle Companion');
+  for (const hash of ['#party', '#builder']) {
+    assert.ok(ctx.openAddress(hash)); assert.equal(vm.runInContext('view', ctx), 'party');
+  }
+  assert.ok(ctx.openAddress('#characters')); ctx.syncAddress();
+  assert.deepEqual(calls.at(-1), ['push', '#characters']);
+  assert.equal(ctx.document.title, 'Rain · Character loadout · Resonance Battle Companion');
   vm.runInContext("view = 'bosses'; ui.bossId = 631", ctx); ctx.syncAddress();
   assert.deepEqual(calls.at(-1), ['push', '#bosses/631']); assert.match(ctx.document.title, /^Sadalsuud · Form 1 · variant 1 · Bosses/);
   vm.runInContext("ui.bossId = 632", ctx); ctx.syncAddress();
@@ -57,6 +64,27 @@ test('a search in progress or session-only plans warn before the page is left', 
   ctx.ui.deep = {busy: true}; assert.equal(leave(), true); ctx.ui.deep = null;
   ctx.ui.plansSessionOnly = true; assert.equal(leave(), true); ctx.ui.plansSessionOnly = false;
   ctx.optimizerController.isBusy = () => true; assert.equal(leave(), true);
+});
+
+test('equipping reserve gear only asks the player to field the selected active lineup', async () => {
+  const writes = [], body = {}, dialog = {open:true};
+  const ctx = vm.createContext({
+    equipRun:0, saveFile:{name:'GameSaveData0.sav', arrayBuffer:async () => new ArrayBuffer(8)},
+    snapshot:{party:[1,2,-1,-1]}, catalog:{}, C:{}, h, SAVE_DIR:'Steam', error(){},
+    name:(_,id)=>({1:'Sakura',2:'Nichol',3:'Fina'})[id],
+    $:selector=>selector === '#about-body' ? body : dialog,
+    savedWithPlans:async (bytes, data, plans)=>{writes.push(Object.keys(plans)); return {bytes,removed:[]};},
+  });
+  vm.runInContext(slice('async function applyPlans(', 'function exportPlans()'), ctx);
+  const gear = {1:{},2:{},3:{}};
+  await ctx.applyPlans(gear, [2,1]);
+  assert.deepEqual(writes[0], ['1','2','3']);
+  assert.match(body.innerHTML, /set your active party in this order: <b>Nichol → Sakura<\/b>/);
+  assert.doesNotMatch(body.innerHTML, /Fina/);
+  await ctx.applyPlans(gear, [1,2]);
+  assert.doesNotMatch(body.innerHTML, /set your active party/);
+  await ctx.applyPlans(gear);
+  assert.doesNotMatch(body.innerHTML, /set your active party/);
 });
 
 test('the step guide ticks off each step and offers Equip as the main action only when it is next', () => {

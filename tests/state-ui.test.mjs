@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import core from '../docs/core.js';
 import {commandPlan} from '../docs/build-details.js';
 import {renderOptimizer} from '../docs/optimizer-ui.js';
 import {createOptimizerController} from '../docs/optimizer-controller.js';
@@ -42,11 +43,13 @@ test('a selected enemy defaults to its moves and a fixed-hit override describes 
 });
 
 test('party event settings are clamped and passed to the worker as explicit scenario options',()=>{
- const previousDocument=globalThis.document,previousWorker=globalThis.Worker,handlers={};let posted;
+ const previousDocument=globalThis.document,previousWorker=globalThis.Worker,previousCore=globalThis.Companion,handlers={};let posted;
+ const characters=[{id:1001,usable:true,joinStatus:'Join'}],partyCatalog={...catalog,characters},save={...snapshot,characters,party:[1001]};
+ globalThis.Companion=core;
  globalThis.document={addEventListener:(name,handler)=>handlers[name]=handler,getElementById:()=>null};
  globalThis.Worker=class{terminate(){}postMessage(value){posted=value;}};
  try{
-  createOptimizerController({getCatalog:()=>catalog,getSnapshot:()=>snapshot,rerender:()=>{},stageParty:()=>{}});
+  createOptimizerController({getCatalog:()=>partyCatalog,getSnapshot:()=>save,rerender:()=>{},stageParty:()=>{}});
   handlers.change({target:{id:'optimizer-incoming-mode',type:'select-one',value:'fixed'}});
   handlers.change({target:{id:'optimizer-incoming-damage',type:'number',value:'9999999999'}});
   handlers.change({target:{id:'optimizer-incoming-type',type:'select-one',value:'Magic'}});
@@ -59,7 +62,7 @@ test('party event settings are clamped and passed to the worker as explicit scen
  }finally{
   // Stop the search this test started, so its progress clock does not outlive the test.
   handlers.click({target:{closest:()=>({hasAttribute:name=>name==='data-cancel-party'})}});
-  globalThis.document=previousDocument;globalThis.Worker=previousWorker;
+  globalThis.document=previousDocument;globalThis.Worker=previousWorker;globalThis.Companion=previousCore;
  }
 });
 

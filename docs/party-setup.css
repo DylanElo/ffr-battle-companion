@@ -1,176 +1,90 @@
-/* Party setup uses the same controls for a free roster and for a kept character build. */
+/* Manual party seats share the native selects, portraits and menu frame used by Characters. */
 .party-setup {
-  --setup-border: var(--edge);
-  display: grid;
-  gap: 18px;
   min-width: 0;
   margin: 0;
-  padding: clamp(16px, 2.6vw, 28px);
+  padding: clamp(14px, 2.3vw, 24px);
+  gap: .85rem;
   border: 1px solid var(--edge);
-  border-radius: 9px;
-  background: linear-gradient(115deg, var(--win-bottom), var(--panel));
+  border-radius: 8px;
+  background: var(--win-bottom);
+  container-type: inline-size;
 }
-.party-panel [data-keep="party-edit-setup"] .party-setup { border: 0; background: none; }
-.party-setup .setup-heading,
-.party-setup .setup-section-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  flex-wrap: wrap;
-}
-.party-setup .setup-heading h2 {
-  margin: 0;
-  font-size: clamp(21px, 2.3vw, 29px);
-  letter-spacing: -.025em;
-}
+.party-edit .party-setup { padding: .6rem 0 1rem; border: 0; background: none; }
+.party-setup .setup-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.party-setup .setup-heading h2 { font-size: clamp(1.25rem,2.2vw,1.65rem); }
 .party-setup .setup-run:empty { display: none; }
-.party-setup .setup-run button {
-  min-height: 44px;
-  min-width: 136px;
-  padding-inline: 20px;
-}
-.party-setup .setup-run button.primary {
-  color: var(--night);
-  background: var(--gold);
-  border-color: var(--gold);
-}
-.party-setup .setup-run button.primary:enabled:hover { background: var(--ink); border-color: var(--ink); }
-.party-setup .setup-columns {
+.party-setup .setup-run button { min-height: 44px; min-width: 6.5rem; }
+.party-setup .setup-run .primary:enabled { color: var(--night); background: var(--gold); border-color: var(--gold); }
+.party-setup .setup-run .primary:enabled:hover { background: var(--ink); border-color: var(--ink); }
+.setup-seats {
   display: grid;
-  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
-  align-items: start;
-  border-block: 1px solid var(--line);
-  padding-block: 16px;
-}
-.party-setup .setup-formation,
-.party-setup .setup-priorities { min-width: 0; }
-.party-setup .setup-formation { padding-right: 22px; }
-.party-setup .setup-priorities { padding-left: 22px; border-left: 1px solid var(--line); }
-.party-setup .setup-section-title h3,
-.party-setup .setup-priorities h3 { font-size: 17px; margin: 0; letter-spacing: -.015em; }
-.party-setup .setup-section-title > span { color: var(--dim); font-size: 13px; }
-.party-setup .setup-hint { margin: 4px 0 10px; color: var(--dim); font-size: 14px; }
-.party-setup .setup-roster,
-.party-setup .setup-goals {
-  display: grid;
-  gap: 7px;
-}
-.party-setup .setup-roster { grid-template-columns: repeat(4,minmax(0,1fr)); }
-.party-setup .setup-goals {
-  display: flex;
-  flex-wrap: wrap;
-  margin-top: 10px;
-}
-.party-setup .setup-member,
-.party-setup .setup-choice {
-  min-width: 0;
-  position: relative;
-  cursor: pointer;
-}
-.party-setup .setup-member > input,
-.party-setup .setup-choice > input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  z-index: 1;
-  cursor: pointer;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: .55rem;
+  list-style: none;
+  padding: 0;
   margin: 0;
-  padding: 0;
 }
-.party-setup .setup-member > span,
-.party-setup .setup-choice > span {
+.setup-seat {
+  min-width: 0;
   display: flex;
-  height: 100%;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  background: var(--panel);
-  border: 1px solid var(--setup-border);
+  align-items: flex-start;
+  gap: .55rem;
+  padding: .65rem;
+  border: 1px solid var(--edge);
   border-radius: 6px;
-  font-size: 14px;
-  line-height: 1.25;
-}
-.party-setup .setup-member > span { min-height: 44px; }
-.party-setup .setup-member .face { width: 30px; height: 30px; }
-.party-setup .setup-member b { font-weight: 600; overflow-wrap: anywhere; }
-.party-setup .setup-choice > span { min-height: 37px; padding-inline: 11px; }
-.party-setup :is(.setup-member,.setup-choice):hover > input:enabled + span { border-color: var(--frame); }
-.party-setup :is(.setup-member,.setup-choice) input:checked + span {
-  border-color: var(--gold);
-  background: var(--gold-soft);
-  color: var(--gold);
-}
-.party-setup :is(.setup-member,.setup-choice) input:checked + span::after {
-  content: '';
-  width: 5px;
-  height: 10px;
-  margin-inline-start: auto;
-  border: solid currentColor;
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
-  flex: none;
-}
-.party-setup :is(.setup-member,.setup-choice) input:focus-visible + span { outline: 2px solid var(--gold); outline-offset: 2px; }
-.party-setup :is(.setup-member,.setup-choice) input:disabled + span { opacity: .62; cursor: default; }
-.party-setup :is(.setup-member,.setup-choice) input:disabled { cursor: default; }
-.party-setup .setup-roles {
-  display: flex;
-  gap: 6px 16px;
-  flex-wrap: wrap;
-  margin: 13px 0 0;
-  padding: 0;
-  border: 0;
-}
-.party-setup .setup-roles legend { padding: 0; color: var(--dim); font-size: 13px; font-weight: 700; }
-.party-setup .setup-role { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; font-size: 14px; }
-.party-setup .setup-role input { margin: 0; }
-.party-setup .setup-member-plan {
-  margin-top: 11px;
-  border-inline-start: 2px solid var(--gold);
-  padding: 8px 12px;
   background: var(--panel);
-  border-radius: 0 5px 5px 0;
 }
-.party-setup .setup-member-plan > p { margin: 4px 0 0; color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
-.party-setup .setup-member-plan > p strong { color: var(--ink); margin-right: 3px; }
-.party-setup .setup-kept { margin: 0; }
-.party-setup .setup-kept summary { color: var(--ink); font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
-.party-setup .setup-kept summary img { width: 24px; height: 24px; margin-right: 5px; vertical-align: middle; }
-.party-setup .setup-kept-body { padding-top: 7px; }
-.party-setup .setup-kept-body dl { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 4px 9px; font-size: 13px; margin: 0; }
-.party-setup .setup-kept-body dt { color: var(--dim); }
-.party-setup .setup-kept-body dd { margin: 0; overflow-wrap: anywhere; }
-.party-setup .setup-kept-body button { margin-top: 4px; padding-left: 0; font-size: 13px; }
-.party-setup .setup-options { display: grid; gap: 0; min-width: 0; }
-.party-setup .setup-options > details { margin: 0; min-width: 0; }
-.party-setup .setup-options > details + details { border-top: 1px solid var(--line); }
-.party-setup .setup-options > details > summary {
-  color: var(--ink);
-  padding: 8px 2px;
-  font-size: 14px;
-  font-weight: 650;
-  overflow-wrap: anywhere;
+.setup-seat.empty-seat { background: transparent; border-style: dashed; }
+.setup-seat > label { display: grid; justify-items: center; gap: .25rem; flex: none; color: var(--dim); font-size: .76rem; }
+.setup-seat .face { image-rendering: pixelated; }
+.setup-seat .face.md { width: 54px; height: 54px; }
+.setup-seat .face.empty { width: 42px; height: 42px; margin: 6px; }
+.setup-seat .seat-controls { flex: 1 1 0; min-width: 0; padding-top: 1.3rem; }
+.setup-seat select { display: block; width: 100%; min-height: 38px; font-weight: 650; }
+.setup-seat .ghost { margin-top: .1rem; min-height: 32px; padding: 2px 4px; font-size: .82rem; }
+.setup-seat small { display: block; color: var(--dim); font-size: .73rem; overflow-wrap: anywhere; }
+.party-setup .setup-hint { margin: 0; color: var(--dim); font-size: .85rem; }
+.party-setup > details { border-top: 1px solid var(--line); margin: 0; }
+.party-setup > details > summary { padding: .65rem .1rem .25rem; font-size: .97rem; font-weight: 650; color: var(--ink); }
+.party-setup > details > summary:hover { color: var(--gold); }
+.seat-summary { padding-left: .6em; color: var(--dim); font-size: .86rem; font-weight: 400; }
+.setup-bench[open] .setup-hint { margin: .25rem 0 .6rem; }
+.bench-seats .setup-seat { padding: .5rem; }
+.bench-seats .face.empty { width: 30px; height: 30px; margin: 3px; }
+.bench-seats select { font-size: .9rem; }
+.setup-advanced { display: grid; gap: 1rem; margin: .65rem 0 .15rem; min-width: 0; }
+.setup-advanced h3 { margin: 0; font-size: 1rem; }
+.setup-advanced .expert { margin-top: .45rem; }
+.setup-advanced .expert p { grid-column: 1/-1; margin: 0; }
+.setup-advanced .expert :is(select,input[type=number]) { width: 100%; }
+.setup-advanced .setup-goals { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+.setup-choice { display: inline-flex; align-items: center; gap: .45rem; padding: .25rem .6rem; color: var(--ink); border: 1px solid var(--edge); border-radius: 6px; font-size: .88rem; }
+.setup-choice:has(:checked) { color: var(--gold); border-color: var(--gold); }
+.setup-choice input, .setup-role input { margin: 0; }
+.setup-roles { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem 1rem; margin: .6rem 0 0; border: 0; padding: 0; }
+.setup-roles legend { color: var(--dim); padding: 0; font-size: .84rem; }
+.setup-role { display: flex; align-items: center; gap: .4rem; min-height: 32px; font-size: .9rem; }
+.setup-kept { margin: .25rem 0 0; }
+.setup-kept summary { color: var(--ink); font-size: .9rem; overflow-wrap: anywhere; }
+.setup-kept summary img { width: 24px; height: 24px; margin-right: .4rem; vertical-align: middle; }
+.setup-kept-body { padding-top: .4rem; }
+.setup-kept-body dl { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: .25rem .5rem; margin: 0; font-size: .86rem; }
+.setup-kept-body dt { color: var(--dim); }
+.setup-kept-body dd { margin: 0; overflow-wrap: anywhere; }
+.setup-kept-body button { margin-top: .25rem; font-size: .85rem; }
+
+@container (max-width: 850px) {
+  .setup-seats { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
-.party-setup .setup-rules { margin-inline-start: 8px; color: var(--dim); font-size: 12px; font-weight: 400; }
-.party-setup .setup-options > details[open] { padding-bottom: 10px; }
-.party-setup .setup-options .expert { margin-top: 2px; }
-.party-setup .setup-options .expert p { grid-column: 1/-1; margin: 0; }
-.party-setup .setup-options .expert :is(select,input[type=number]) { width: 100%; }
-.party-setup .setup-options select { max-width: 100%; }
-@media (max-width: 860px) {
-  .party-setup .setup-columns { grid-template-columns: minmax(0,1fr); gap: 16px; }
-  .party-setup .setup-formation { padding-right: 0; }
-  .party-setup .setup-priorities { padding: 15px 0 0; border: 0; border-top: 1px solid var(--line); }
-}
-@media (max-width: 540px) {
-  .party-setup { gap: 12px; }
-  .party-setup .setup-heading { gap: 8px; }
-  .party-setup .setup-run button { min-width: 0; padding-inline: 15px; }
-  .party-setup .setup-roster { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .party-setup .setup-choice > span { min-height: 42px; padding-inline: 9px; }
-  .party-setup .setup-role { min-height: 44px; }
-  .party-setup .setup-rules { display: block; margin: 2px 0 0 15px; }
+@container (max-width: 460px) {
+  .setup-seats { gap: .4rem; }
+  .setup-seat { display: block; padding: .5rem; }
+  .setup-seat > label { display: flex; justify-content: space-between; min-height: 40px; margin-bottom: .3rem; }
+  .setup-seat .face.md { width: 42px; height: 42px; }
+  .setup-seat .face.empty { width: 38px; height: 38px; margin: 2px; }
+  .setup-seat .seat-controls { padding: 0; }
+  .setup-seat select, .setup-seat .ghost { min-height: 44px; }
+  .setup-seat select { padding-inline: 4px; font-size: .87rem; }
+  .setup-seat .ghost { padding-inline: 2px; }
+  .setup-advanced .expert { grid-template-columns: minmax(0,1fr); }
 }

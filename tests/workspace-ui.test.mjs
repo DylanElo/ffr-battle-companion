@@ -14,7 +14,7 @@ function fixture() {
   const snapshot = {schemaVersion: 1, source: {sha256: 'current', fileName: 'Current.sav'}, party: [1, 2], characters: [1, 2].map(id => ({id, joinStatus: 'Join', usable: true, equipment: plan(id * 10)})), inventory: [{id: 10, quantity: 1}, {id: 20, quantity: 1}], resonances: []};
   const plans = {1: plan(10)};
   const catalog = {characters: [1, 2].map(id => ({id, weaponType: 'Sword'})), equipment: [10, 20].map(id => ({id, name: `Sword ${id}`, type: 'Weapon', detailType: 'Sword'})), enemies: []};
-  const context = vm.createContext({structuredClone, localStorage, readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace,
+  const context = vm.createContext({structuredClone, localStorage, readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace, view: 'party',
     C: core, withAbilities, sameDraft, error(){}, catalog, snapshot, plans, goals: {}, index: {skills: new Map(), passives: new Map(), masterSkills: new Map()},
     CompanionStats: {learned: () => ({learnedActiveIds: [], maxSkillSlots: 3}), characterStats: () => ({skillBudget: 10})},
     ui: {charId: 1, transferHash: 'previous', reserve: true, deep: {marker: 'old'}},

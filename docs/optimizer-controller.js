@@ -1,9 +1,9 @@
-import {renderOptimizer, partyTimeText, partyStepText, partyStepPercent} from './optimizer-ui.js?v=56';
+import {renderOptimizer, partyTimeText, partyStepText, partyStepPercent} from './optimizer-ui.js?v=57';
 
-export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
-  const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',fixedCharacterIds:[],progress:'',partyIndex:0};
+export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),getHeldPlans=()=>({}),rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
+  const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',manualPartyIds:[0,0,0,0],benchIds:[],progress:'',partyIndex:0};
   let result=null,busy=false,error='',worker=null,run=0,sourceHash='',checkpoint=null,clock=null;
-  let sourceCatalog,sourceSnapshot,expandedMemberId=null,teamOwnsScenario=false;
+  let sourceCatalog,sourceSnapshot,heldSignature='',expandedMemberId=null,teamOwnsScenario=false,availableIds=new Set();
   const scenarioDefaults={difficulty:'save',mpPercent:100,critical:false,broken:false,debuffOutcome:'guaranteed',incomingMode:'boss',incomingDamage:0,incomingType:'Physic'};
   state.fixedBuilds={};
   state.debuffOutcome='guaranteed';
@@ -26,25 +26,64 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     else error=message+' No legal party completed; try fewer requirements.';
     refresh();
   }
+  function outsidePlans(){
+    const selected=new Set([...state.manualPartyIds,...state.benchIds]);
+    return Object.fromEntries(Object.entries(getHeldPlans() || {}).filter(([id,build])=>build && !selected.has(Number(id)))
+      .map(([id,build])=>[id,{weaponId:build.weaponId,armorId:build.armorId,accessoryIds:[...(build.accessoryIds || [])],visionId:build.visionId}]));
+  }
   function syncSource(){
     const snapshot=getSnapshot(),hash=snapshot.source?.sha256 || '',catalog=getCatalog();
     if(snapshot!==sourceSnapshot || hash!==sourceHash || catalog!==sourceCatalog){
-      if(hash!==sourceHash){
-        state.fixedCharacterIds=[]; teamOwnsScenario=false;
+      const known=new Set((catalog?.characters || []).map(c=>c.id));
+      availableIds=new Set((snapshot.characters || []).filter(c=>known.has(c.id) && globalThis.Companion.joined(c)).map(c=>c.id));
+      if(snapshot!==sourceSnapshot || hash!==sourceHash || !sourceCatalog?.characters?.length){
+        const active=[...new Set(snapshot.party || [])].filter(id=>availableIds.has(id)).slice(0,4);
+        state.manualPartyIds=[...active,...Array(4-active.length).fill(0)];
+        state.benchIds=[];teamOwnsScenario=false;
         Object.assign(state,scenarioDefaults,{against:'enemy',enemyId:0});
+      }else{
+        state.manualPartyIds=state.manualPartyIds.map(id=>availableIds.has(id)?id:0);
+        state.benchIds=state.benchIds.filter(id=>availableIds.has(id));
       }
       state.fixedBuilds={};
-      cancel();sourceHash=hash;sourceCatalog=catalog;sourceSnapshot=snapshot;result=null;error='';
+      invalidate();sourceHash=hash;sourceCatalog=catalog;sourceSnapshot=snapshot;
     }
+    const signature=JSON.stringify(outsidePlans());
+    if(signature!==heldSignature){invalidate();heldSignature=signature;}
   }
-  function invalidate(){cancel();result=null;error='';}
+  function invalidate(){cancel();result=null;error='';state.partyIndex=0;expandedMemberId=null;}
+  function roster(){
+    syncSource();
+    return {manualPartyIds:state.manualPartyIds.filter(Boolean),benchIds:state.benchIds.slice()};
+  }
+  function setRosterSeat(group,index,id){
+    syncSource();
+    if(busy || !['active','bench'].includes(group) || !Number.isInteger(index) || index<0 ||
+      index>=4 || group==='bench' && index>state.benchIds.length || id!==0 && !availableIds.has(id))return false;
+    const active=state.manualPartyIds.slice(),bench=state.benchIds.slice(),target=group==='active'?active:bench;
+    const old=target[index] || 0;
+    if(old===id)return true;
+    // Selecting a member already in either row exchanges the two visible positions.
+    const previous=id && (active.includes(id)?active:bench.includes(id)?bench:null);
+    if(previous)previous[previous.indexOf(id)]=old;
+    target[index]=id;
+    invalidate();state.manualPartyIds=active;state.benchIds=bench.filter(Boolean);
+    if(old && !active.includes(old) && !state.benchIds.includes(old))delete state.fixedBuilds[old];
+    return true;
+  }
+  function moveRosterSeat(group,index,direction){
+    syncSource();
+    const seats=group==='active'?state.manualPartyIds:group==='bench'?state.benchIds:[];
+    if(![-1,1].includes(direction) || !seats[index] || index+direction<0 || index+direction>=seats.length)return false;
+    return setRosterSeat(group,index+direction,seats[index]);
+  }
   function includeCharacter(id,build,scenario){
     syncSource();
-    const included=state.fixedCharacterIds.includes(id);
-    if(!included && state.fixedCharacterIds.length>=4)return false;
+    if(busy || !availableIds.has(id))return false;
+    const included=state.manualPartyIds.includes(id) || state.benchIds.includes(id);
+    if(!included && !setRosterSeat('active',state.manualPartyIds.indexOf(0),id))return false;
     if(included && !build)return true;
     invalidate();
-    if(!included)state.fixedCharacterIds=[...state.fixedCharacterIds,id];
     if(build)state.fixedBuilds={...state.fixedBuilds,[id]:structuredClone(build)};
     if(scenario && !teamOwnsScenario){
       for(const key of Object.keys(scenarioDefaults))state[key]=scenario[key] ?? scenarioDefaults[key];
@@ -75,10 +114,17 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     return renderOptimizer({catalog:getCatalog(),snapshot:getSnapshot(),state,effectPlans:getEffectPlans(),result:busy?checkpoint:result,busy,error,faces:getFaces(),canEquip:canEquip(),expandedMemberId,...view});
   }
   // Opened from a boss page: search that encounter, and show it even if it isn't a boss.
-  function setEnemy(id){if(Number(id)===state.enemyId)return;cancel();state.enemyId=Number(id);state.enemyQ='';state.bossOnly=!!getCatalog().enemies.find(e=>e.id===Number(id))?.isBoss;result=null;error='';}
-  function setAgainst(value){teamOwnsScenario=true;if(value===state.against)return;cancel();state.against=value;result=null;error='';}
+  function setEnemy(id){syncSource();if(Number(id)===state.enemyId)return;invalidate();state.enemyId=Number(id);state.enemyQ='';state.bossOnly=!!getCatalog().enemies.find(e=>e.id===Number(id))?.isBoss;}
+  function setAgainst(value){syncSource();teamOwnsScenario=true;if(value===state.against)return;invalidate();state.against=value;}
+  const matchesLineup=(party,active,bench)=>{
+    const same=(members,ids)=>Array.isArray(members) && members.length===ids.length && members.every((m,i)=>m.characterId===ids[i]);
+    return same(party?.members,active) && same(party.benchMembers || [],bench);
+  };
   function start(){
     syncSource();
+    if(busy)return;
+    const {manualPartyIds,benchIds}=roster();
+    if(!manualPartyIds.length){error='Choose at least one active party member.';refresh();return;}
     teamOwnsScenario=true;
     const catalog=getCatalog(),snapshot=getSnapshot();
     const selected=document.getElementById('optimizer-enemy');
@@ -87,17 +133,22 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     busy=true;error='';result=null;state.partyIndex=0;expandedMemberId=null;state.progress='Preparing progression, passive packages and legal equipment…';
     state.startedAt=Date.now();state.stage=null;
     const plans=getEffectPlans();
-    const effectRequests=Object.fromEntries(state.fixedCharacterIds.filter(id=>plans[id]?.length).map(id=>[id,plans[id]]));
-    const options={...state,effectRequests,partySize:4,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
+    const effectRequests=Object.fromEntries(manualPartyIds.filter(id=>plans[id]?.length).map(id=>[id,[...plans[id]]]));
+    const selectedIds=new Set([...manualPartyIds,...benchIds]);
+    const fixedBuilds=Object.fromEntries(Object.entries(state.fixedBuilds).filter(([id])=>selectedIds.has(Number(id))));
+    const heldPlans=outsidePlans();
+    const options={...state,manualPartyIds,benchIds,effectRequests,fixedBuilds,heldPlans,partySize:manualPartyIds.length,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
     const failed=message=>{
-      if(id!==run)return;
+      syncSource();
+      if(id!==run || getSnapshot()!==snapshot || getSnapshot().source?.sha256!==hash || getCatalog()!==catalog)return;
       if(checkpoint){keepCompleted(message);return;}
       error=message;cancel();refresh();
     };
-    try{worker=new Worker(new URL('./optimizer-worker.js?v=80',import.meta.url));}
+    try{worker=new Worker(new URL('./optimizer-worker.js?v=81',import.meta.url));}
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
-      if(event.data.id!==run || getSnapshot().source?.sha256!==hash)return;
+      syncSource();
+      if(event.data.id!==run || getSnapshot()!==snapshot || getSnapshot().source?.sha256!==hash || getCatalog()!==catalog)return;
       if(event.data.type==='progress'){
         state.progress=event.data.message;
         const stage=event.data.stage;
@@ -108,8 +159,18 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
         showProgress();
         return;
       }
-      else if(event.data.type==='checkpoint'){checkpoint=event.data.result;state.progress='A legal party is ready. Refining gear and abilities…';}
-      else if(event.data.type==='result'){if(!event.data.result.results?.length && checkpoint){keepCompleted('Search ended without a stronger party.');return;}result=event.data.result;cancel();}
+      else if(event.data.type==='checkpoint' || event.data.type==='result'){
+        const report=event.data.result,results=(report.results || []).filter(p=>matchesLineup(p,manualPartyIds,benchIds));
+        if(event.data.type==='checkpoint'){
+          if(!results.length)return;
+          checkpoint={...report,results};state.progress='A build is ready for your lineup. Comparing gear and abilities…';
+        }else{
+          if(!results.length && checkpoint){keepCompleted('Search ended without a stronger party.');return;}
+          result={...report,results};
+          if(!results.length && report.results?.length)error='The worker returned a different lineup. Run the analysis again.';
+          cancel();
+        }
+      }
       else if(event.data.type==='error'){if(checkpoint){keepCompleted(event.data.message);return;}error=event.data.message;cancel();}
       refresh();
     };
@@ -118,6 +179,16 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     catch(e){failed(e.message || 'The search could not be sent to the worker.');return;}
     refresh();
     clock=setTimeout(tick,1000);
+  }
+  function selectedParty(index){
+    syncSource();
+    const party=result?.results?.[Number(index)];
+    if(busy || !party)return null;
+    const {manualPartyIds,benchIds}=roster();
+    return matchesLineup(party,manualPartyIds,benchIds)?party:null;
+  }
+  function focusSeat(group,index){
+    document.querySelector(`[data-key="party-${group==='active'?'seat':'bench'}-${index}"]`)?.focus();
   }
   document.addEventListener('click',async event=>{
     const button=event.target.closest('button');if(!button)return;
@@ -128,24 +199,36 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       expandedMemberId=expandedMemberId===id?null:id;
       rerender();
     }
-    else if(button.hasAttribute('data-cancel-party')){keepCompleted('Search stopped early.');}
+    else if(button.hasAttribute('data-cancel-party')){if(busy)keepCompleted('Search stopped early.');}
+    else if(button.hasAttribute('data-clear-party-seat') || button.hasAttribute('data-clear-party-bench')){
+      const active=button.hasAttribute('data-clear-party-seat'),group=active?'active':'bench';
+      const index=Number(active?button.dataset.clearPartySeat:button.dataset.clearPartyBench);
+      if(setRosterSeat(group,index,0)){rerender();focusSeat(group,index);}
+    }
+    else if(button.hasAttribute('data-party-move')){
+      const {partyMove:group,partyIndex,direction}=button.dataset,index=Number(partyIndex),step=Number(direction);
+      if(moveRosterSeat(group,index,step)){rerender();focusSeat(group,index+step);}
+    }
     else if(button.hasAttribute('data-release-party-build')){
+      if(busy)return;
       const id=Number(button.dataset.releasePartyBuild);
+      if(!state.fixedBuilds[id])return;
       invalidate();delete state.fixedBuilds[id];rerender();
-      document.querySelector(`[data-key="party-lock-${id}"]`)?.focus();
+      const active=state.manualPartyIds.includes(id),group=active?'active':'bench';
+      focusSeat(group,(active?state.manualPartyIds:state.benchIds).indexOf(id));
     }
     else if(button.hasAttribute('data-apply-party-index')){
-      const party=result?.results?.[Number(button.dataset.applyPartyIndex)];
-      if(party){try{stageParty(party.members);error='';}catch(e){error=e.message;}rerender();}
+      const party=selectedParty(button.dataset.applyPartyIndex);
+      if(party){try{stageParty([...party.members,...(party.benchMembers || [])],roster().manualPartyIds);error='';}catch(e){error=e.message;}rerender();}
     }else if(button.hasAttribute('data-equip-party-index')){
-      const party=result?.results?.[Number(button.dataset.equipPartyIndex)];
+      const party=selectedParty(button.dataset.equipPartyIndex);
       if(party){
         const id=run;
-        try{error='';await equipParty(party.members);}catch(e){if(id===run)error=e.message;}
+        try{error='';await equipParty([...party.members,...(party.benchMembers || [])],roster().manualPartyIds);}catch(e){if(id===run)error=e.message;}
         if(id===run)refresh();
       }
     }else if(button.hasAttribute('data-share-party-index')){
-      const party=result?.results?.[Number(button.dataset.sharePartyIndex)];
+      const party=selectedParty(button.dataset.sharePartyIndex);
       if(party)shareParty(party,{enemyId:state.enemyId,against:state.against,current:result.current});
     }
   });
@@ -154,11 +237,16 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   });
   document.addEventListener('change',event=>{
     const input=event.target;
+    if(input.dataset?.partySeat!==undefined || input.dataset?.partyBenchSeat!==undefined){
+      const active=input.dataset.partySeat!==undefined,group=active?'active':'bench';
+      const index=Number(active?input.dataset.partySeat:input.dataset.partyBenchSeat);
+      if(setRosterSeat(group,index,Number(input.value))){rerender();focusSeat(group,index);}return;
+    }
     const fields={'optimizer-enemy':'enemyId','optimizer-against':'against','optimizer-boss-only':'bossOnly',
       'optimizer-healer':'minHealers','optimizer-protector':'minProtectors','optimizer-difficulty':'difficulty',
       'optimizer-incoming-mode':'incomingMode','optimizer-incoming-damage':'incomingDamage','optimizer-incoming-type':'incomingType','optimizer-broken':'broken','optimizer-critical':'critical','optimizer-mp':'mpPercent','optimizer-debuff-landed':'debuffOutcome'};
     if(fields[input.id]){
-      cancel();
+      syncSource();cancel();
       const key=fields[input.id];
       if(Object.hasOwn(scenarioDefaults,key) || ['enemyId','against'].includes(key))teamOwnsScenario=true;
       if(key==='mpPercent'){
@@ -168,19 +256,13 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       else state[key]=input.type==='checkbox'?(key.startsWith('min')?Number(input.checked):input.checked):
         key==='incomingDamage'?Math.max(0,Math.min(99999999,Math.trunc(Number(input.value)||0))):key==='enemyId'?Number(input.value):key==='incomingType'?(input.value==='Magic'?'Magic':'Physic'):input.value;
       result=null;error='';rerender();
-    }else if(input.dataset.partyGoal){
-      cancel();
+    }else if(input.dataset?.partyGoal){
+      syncSource();cancel();
       const goal=input.dataset.partyGoal;
       state.goals=input.checked?[...new Set([...state.goals,goal])]:state.goals.filter(g=>g!==goal);
       if(!state.goals.length)state.goals=[goal];
       result=null;error='';rerender();
-    }else if(input.dataset.optimizerLock){
-      cancel();
-      const id=Number(input.dataset.optimizerLock);
-      state.fixedCharacterIds=input.checked?[...new Set([...state.fixedCharacterIds,id])]:state.fixedCharacterIds.filter(n=>n!==id);
-      if(!input.checked)delete state.fixedBuilds[id];
-      result=null;rerender();
     }
   });
-  return {render,cancel,invalidate,includeCharacter,getFixedBuild,heldGear,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy};
+  return {render,cancel,invalidate,includeCharacter,getFixedBuild,heldGear,roster,setRosterSeat,moveRosterSeat,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy};
 }

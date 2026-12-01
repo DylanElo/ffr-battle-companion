@@ -1,22 +1,21 @@
 # Resonance Battle Companion
 
-**Build your FINAL FANTASY RESONANCE characters one at a time, with every piece explained, and equip them in one click.**
-**https://dylanelo.github.io/ffr-battle-companion/**
+Choose your FINAL FANTASY RESONANCE party and build its loadouts for a fight. [Open the Battle Companion](https://dylanelo.github.io/ffr-battle-companion/).
 
-![A party built for Gogmagog](docs/img/readme-party.webp)
+![Choosing Sakura, Lasswell, Lid and Jake for Omega with Fina on the bench](docs/img/readme-party.webp)
 
-1. **Load your save.** It's in `%LOCALAPPDATA%\FFRS\Steam`, inside the numbered folder.
-2. **Pick your encounter.** Open **Bosses**, select the enemy, then choose a character build or **Find a party**. You can also change **Against** in the character builder; a character you haven't chosen a fight for follows Team Builder's encounter. **Lock** any pieces or abilities you want to keep.
-3. **Keep as plan**, then move on to the next character: gear you have kept is reserved.
-4. **Equip in my save**, then swap the downloaded file into your save folder.
-
-The Characters page shows these steps and ticks them off as you go. Each page has its own address, so Back and Forward move between pages and you can link to a boss or Resonance.
+1. **Load your save.** Choose a GameSaveData file from the numbered folder inside `%LOCALAPPDATA%\FFRS\Steam`.
+2. **Choose your party.** Builder opens with the active characters from your save. Choose the encounter and up to four characters in the order you want. Open **Bench** to add reserves.
+3. **Build.** Review the active party’s forecast and open any member’s card to see their equipment, Resonance and abilities.
+4. **Equip in my save.** Download the backup and the updated save, then follow the installation steps. If you changed the active lineup, set that party order in the game.
 
 The **Bosses** page includes every unit flagged as a boss in the game’s Enemy and Boss categories. Alternate forms and rematches keep their own stats. Entries that share an English name and level show their base HP and unit ID. Clear **Bosses only** to find unflagged targets such as limbs and adds.
 
-In a character’s **Battle setup**, check which effects your gear supplies at the start, then choose the buffs and enemy debuffs to assume in the individual forecast. After choosing your build, select **Use in Team Builder**. **Team Builder** keeps the displayed Resonance, gear, abilities and selected attack sequence, and reserves those items while it searches for teammates. You can also bring a build across with no requested effects. When you request effects, the result names the providers and shows how often each effect was active before the character acted and how often the whole requested setup was ready together. Teammates can combine support casts through equipped commands such as Arms Akimbo or Dualcast. Expand the support sequence to see the cast order, recipients and MP spent in a sample fight. Enemy resistance follows your encounter settings.
+The builder equips the active party first. Reserves use the remaining inventory in bench order. A reserve with a kept loadout holds its gear and Resonance. Only active members contribute to the forecast.
 
-**Team Builder** compares damage and durability by default. It can spend a character’s turn healing a wounded ally or protecting the party if that improves the forecast. Select **Ally healing**, **Ally protection**, or **Offensive support** to prioritise a role. **Must have** requires an affordable command that can help a teammate. Expand a result to see the caster, skill, targets and costs.
+To tune an individual character, use **Edit build** on their slot. Pick **Keep build for party** to hold the displayed gear, Resonance, abilities and selected attack sequence. Under **Buffs and debuffs**, you can ask for effects such as Faith on the character or Deshell on the enemy. The solo forecast assumes those effects are active. The party result shows who supplied each effect and how often it was active before the recipient acted. Expand a support sequence to see the cast order, targets and MP spent in a sample fight.
+
+The party builder compares damage and durability by default. A character can spend a turn healing a wounded ally or protecting the party if that improves the forecast. You can also prioritize healing, protection or offensive support. A required healer or protector needs an affordable command that can help a teammate.
 
 **Game data** shows how many of your owned Resonances the builder recognises. The built-in catalog covers the stock game. To use a Studio installation, run `python tools/export-installed-catalog.py --output ../installed-catalog.json` from this checkout, then choose **Game data → Import installed catalog**. You can specify a Studio engine directory with `--engine`. The catalog and save stay in the browser. Unknown owned IDs are listed so you can see which kits and permanent bonuses the estimate misses.
 
@@ -41,7 +40,7 @@ Fan-made, not affiliated with Square Enix. Something wrong? [Open an issue](http
 <details>
 <summary>How the estimates work</summary>
 
-The party search compares legal teams of four over five modeled rounds, using owned gear, unlocked actions, eligible repeats, and available AP and MP. Named encounters use supported enemy moves, targeting, elemental resistance and defenses. The result lists the moves used in the forecast. **Expert scenario** also lets you set a fixed hit. The search works within a finite budget and offers completed builds while it continues.
+The party search compares legal gear, abilities and actions for your selected lineup over five modeled rounds, using owned equipment, unlocked commands, eligible repeats and available AP and MP. Named encounters use supported enemy moves, targeting, elemental resistance and defenses. The result lists the moves used in the forecast. Fight settings also let you set a fixed hit. The search works within a finite budget and offers completed builds while it continues.
 
 The damage arithmetic was checked against isolated instruction blocks of the installed game executable: 1,009 attack/defense pairs, 5,000 HP cases, 5,000 stagger cases and all 9,801 level pairs from 1 to 99. Turn order, stagger, Limit Bursts, Finish attacks, HP/MP costs, luck and form states follow verified native rules; random turn order and Gamble outcomes are averaged over reproducible samples. Enemy entries are base data, so a specific fight can differ.
 
@@ -52,7 +51,7 @@ Evidence and limits: [model notes](docs/model-notes.md), [combat](docs/combat-ve
 
 Static files in [`docs/`](docs), no build step: `python -m http.server -d docs`. Tests: `node --test` (Node 22+); CI runs the same command. Tests that need the local desktop importer and a real save skip without it.
 
-- [`docs/app.js`](docs/app.js): the interface. Characters (home), Team Builder, Bosses, Resonances and Finder.
+- [`docs/app.js`](docs/app.js) contains the Builder, its character editor, and the Bosses, Resonances and Finder pages.
 - [`docs/optimizer-ui.js`](docs/optimizer-ui.js) and [`docs/build-details.js`](docs/build-details.js): results as the move, gear, abilities and always-on effects; each opens to the game's description and what it adds.
 - [`docs/piece-details.js`](docs/piece-details.js), [`docs/slot-ui.js`](docs/slot-ui.js) and [`docs/abilities.js`](docs/abilities.js): the game's description of a piece, one gear or Resonance slot with its choices, and manually equipped abilities with their AP cost.
 - [`docs/core.js`](docs/core.js): stock, reservations, recommendations and mastery rules.
@@ -61,7 +60,7 @@ Static files in [`docs/`](docs), no build step: `python -m http.server -d docs`.
 - [`docs/unlock-recommendations.js`](docs/unlock-recommendations.js) and [`docs/unlock-ui.js`](docs/unlock-ui.js): isolated future Sync comparisons and their preview cards.
 - [`docs/save.js`](docs/save.js): the encrypted save format. [`docs/save-io.js`](docs/save-io.js) reads a save into a snapshot and writes plans into a copy of it, refusing a save that changed after it was loaded.
 - [`docs/damage.js`](docs/damage.js), [`docs/passives.js`](docs/passives.js) and [`docs/stats.js`](docs/stats.js): native-formula damage, supported effect rules and saved-progression stat derivation.
-- [`docs/battle.js`](docs/battle.js) and [`docs/search.js`](docs/search.js): legal loadouts and the shared-inventory party search, in a Web Worker. Every character gets a share of the candidate time budget before teams are ranked. The beam ranks parties on a few reproducible samples (members' own scores after its deadline), and every party shown is re-scored on all of them.
+- [`docs/battle.js`](docs/battle.js) and [`docs/search.js`](docs/search.js) evaluate loadouts for the selected lineup in a Web Worker. The search shares the available inventory across characters and compares shortlisted loadouts over reproducible battle samples.
 - [`docs/data/catalog.json`](docs/data/catalog.json): game tables (Resonances, skills, passives, equipment, characters, enemies), generated locally from an installed copy of the game.
 - Run `python tools/export-stock-enemies.py --check` to compare the bundled hostile units and portrait map against the extracted game tables and English localization. Omit `--check` to refresh them.
 - Asset links carry `?v=` cache versions. Bump a file's version in every reference when it changes; `tests/asset-versions.test.cjs` fails on unversioned or mismatched references.

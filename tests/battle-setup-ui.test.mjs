@@ -14,10 +14,10 @@ test('the handoff shows its blocking reason and distinguishes an existing team f
   const note=scenarioDifference(solo,{enemyId:401,difficulty:'Easy',mpPercent:20,broken:true,critical:true,incomingMode:'fixed',incomingDamage:12345,incomingType:'Magic',debuffOutcome:'landed'},boss,'Expert');
   assert.match(note,/Omega · Expert · 100% MP/);
   assert.match(note,/Belmodar · Easy · 20% MP · starts staggered · forced critical hits · resistible debuffs land · fixed magic hit/);
-  const view=characterBattleSetup({character:nichol,choices,opening:[],selected:[],heldLabel:'Held in Team Builder',problem:'Not enough AP',scenarioNote:note});
+  const view=characterBattleSetup({character:nichol,choices,opening:[],selected:[],heldLabel:'Held for this party',problem:'Not enough AP',scenarioNote:note});
   assert.match(view,/aria-describedby="handoff-problem" disabled/);
   assert.match(view,/id="handoff-problem"[^>]*>Not enough AP/);
-  assert.match(view,/Held in Team Builder/);assert.match(view,/Belmodar/);
+  assert.match(view,/Held for this party/);assert.match(view,/Party forecast uses Belmodar/);
 });
 
 test('saved character goals keep valid unique status keys and support older workspaces',()=>{
@@ -25,15 +25,20 @@ test('saved character goals keep valid unique status keys and support older work
   assert.deepEqual(core.normalizeGoal({}).assumedEffects,[]);
 });
 
-test('character setup distinguishes equipment duration from an assumed effect and carries a recipient to Team ideas',()=>{
+test('the active party’s requested effects exclude reserves and respect the selected order',()=>{
   const view=characterBattleSetup({character:sakura,choices,opening:[{name:'Concentrate',duration:3}],selected:['MindDown']});
   assert.match(view,/Active at the start.*Concentrate \(3 turns\)/);
   assert.match(view,/data-assume-effect="MindDown"[^>]*checked/);
   assert.match(view,/data-plan-effects="1005"/);
-  const party=partyBattleSetup({people:[sakura,nichol],characters,plans:{1005:['MindDown']},choices,fixed:[1005]});
-  assert.match(party,/Effects to supply · Sakura/);
-  assert.match(party,/data-optimizer-lock="1005"[^>]*checked/);
+  const plans={1005:['MindDown'],1006:['AttackUp']};
+  const party=partyBattleSetup({characters,plans,choices,activeIds:[sakura.id]});
+  assert.match(party,/Requested buffs and debuffs/);
+  assert.match(party,/Sakura/);
   assert.match(party,/Deshell/);
+  assert.doesNotMatch(party,/Nichol|Bravery|data-optimizer-lock|<select/);
+  const both=partyBattleSetup({characters,plans,choices,activeIds:[nichol.id,sakura.id]});
+  assert.match(both,/Nichol[\s\S]*Bravery[\s\S]*Sakura[\s\S]*Deshell/);
+  assert.equal(partyBattleSetup({characters,plans,choices,activeIds:[]}), '');
 });
 
 test('party result distinguishes first-turn and all-round timing, actual sources and grouped shortages for each recipient',()=>{
@@ -67,12 +72,12 @@ test('character result reports effective assumptions, immunity and additive pass
   assert.match(view,/Tip-Top Shape \+45 \/ Aggravation \+0</);
 });
 
-test('the selected build can go to Team Builder before opening or selecting any effects',()=>{
+test('a character’s build can be kept for the party without requesting any effects',()=>{
   const view=characterBattleSetup({character:nichol,choices,opening:[],selected:[],busy:false,
     loadout:{vision:'A & B',weapon:'Rod',abilityCount:1,action:'Water'}});
   assert.match(view,/Nichol’s selected build/);
   assert.match(view,/A &#38; B · Rod · 1 equipped ability · Water/);
-  assert.match(view,/data-plan-effects="1006"[^>]*>Use in Team Builder</);
+  assert.match(view,/data-plan-effects="1006"[^>]*>Keep build for party</);
   assert.ok(view.indexOf('data-plan-effects=')<view.indexOf('<details'));
   assert.match(view,/No assumed effects/);
   assert.match(characterBattleSetup({character:nichol,choices,opening:[],selected:['MindDown'],busy:true}),/data-plan-effects="1006"[^>]*disabled/);

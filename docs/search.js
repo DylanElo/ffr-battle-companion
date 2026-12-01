@@ -711,7 +711,7 @@
     const reservedGear=countsOf([...chosen.values()].flatMap(m=>C.equipmentIds(m.equipment)));
     const heldVisions=C.takenVisions(snapshot,0,builds,false);
     const openVisions=(options.visionIds || [-1,...(snapshot.resonances || []).map(v=>v.id)]).filter(id=>!heldVisions.has(id));
-    const focused=chosen.size>0 && typeof callbacks.supportCandidates==='function';
+    const focused=(chosen.size>0 || options.manualPartyIds?.length>0) && typeof callbacks.supportCandidates==='function';
     const forTeammates=stock=>{
       if(!reservedGear.size)return stock;
       const available=new Map(stock);
