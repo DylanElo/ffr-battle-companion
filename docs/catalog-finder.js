@@ -832,8 +832,10 @@ function renderCard(row, { catalog, indexes, snapshot, available, state, charId,
       .map(([k, v]) => `<span class="finder-stat">${h(statLabels[k] || k)} <b>${Number(v) > 0 ? '+' : ''}${Number(v)}</b></span>`).join('')
     : '';
   const hasSave = Boolean(snapshot && (snapshot.characters || []).length);
+  // `available` is the same pool the Equip button checks, so the pill and button agree.
+  const freeNow = available?.has(entry.id) ? available.get(entry.id) || 0 : freeCount;
   const statusPill = !hasSave ? '' : entry.kind === 'equipment'
-    ? `<span class="finder-own ${unlocked ? 'owned' : 'dim'}">${ownedCount > 0 ? `Owned ×${ownedCount} · ${freeCount} free` : 'Not owned'}</span>`
+    ? `<span class="finder-own ${unlocked ? 'owned' : 'dim'}">${ownedCount > 0 ? `Owned ×${ownedCount} · ${freeNow} free` : 'Not owned'}</span>`
     : `<span class="finder-own ${unlocked ? 'owned' : 'dim'}">${unlocked ? 'Unlocked ✓' : 'Locked'}</span>`;
 
   let body = '';

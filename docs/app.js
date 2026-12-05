@@ -14,7 +14,7 @@ import {buildMetric,buildActionChoices,renderBuildRequest,renderRequirementCheck
 import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=9';
 import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=9';
 import {encounterVariantLabels} from './encounter-labels.js?v=1';
-import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=9';
+import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=10';
 import * as wbUi from './workbench-ui.js?v=1';
 
 const C = globalThis.Companion;
