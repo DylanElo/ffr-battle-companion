@@ -644,6 +644,13 @@ export function renderWorkbench({
         abilityFilters: state.abilityFilters || {}, slotDeltas, statsApi,
       }) : '';
 
+    // The move the live draft uses, under the stats, so gear swaps show their effect on it here.
+    const draftMove = list(draftEval?.members).find(m => Number(m.characterId) === Number(selectedId))?.evaluation;
+    const moveStrip = draftMove?.skillId
+      ? `<p class="wb-active-move small"><span class="dim">Active move${draftEval?.pending ? ' (updating…)' : ''}:</span> ${moveDetails(draftMove, indexes)}</p>` : '';
+    // An ability picker opens beside the abilities, so a lower slot does not open it off-screen.
+    const pickerByAbilities = String(state.workbenchOpenSlot || '').startsWith('skill:');
+
     centerStage = `<section id="workbench-stage" class="wb-pane workbench-stage" aria-label="${h(selNative.name)} loadout workbench">
       <div class="wb-card">
         <div class="wb-stage-header">
@@ -660,10 +667,11 @@ export function renderWorkbench({
           </div>
         </div>
         <dl class="wb-stat-strip">${statCells}</dl>
+        ${moveStrip}
         ${planWarning ? `<p class="note small">${h(planWarning)}</p>` : ''}
       </div>
 
-      ${dockedPicker}
+      ${pickerByAbilities ? '' : dockedPicker}
 
       <div class="wb-card wb-slot-sections">
         <div class="wb-card-head">
@@ -678,6 +686,7 @@ export function renderWorkbench({
         <div class="wb-card-head"><h3>Equipped Abilities</h3></div>
         ${abilitySection}
       </div>
+      ${pickerByAbilities ? dockedPicker : ''}
     </section>`;
   }
 

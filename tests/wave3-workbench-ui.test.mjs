@@ -367,3 +367,71 @@ test('worker options carry no Workbench view state; option tabs leave the live d
     globalThis.document = origDoc;
   }
 });
+
+test('a partial Apply scores the party once after the release, keeps the release message, counts undrafted teammates and spares Kept seats', async () => {
+  const { catalog, snapshot, wA, wB } = makeFixture();
+  // Rain's saved build wears the only Excalibur, and Rain has no Workbench draft yet.
+  snapshot.characters[0].equipment = { ...snapshot.characters[0].equipment, weaponId: wB.id };
+  const handlers = {};
+  const workers = [];
+  const toasts = [];
+  let renders = 0;
+  class MockWorker {
+    constructor() { workers.push(this); this.sent = []; }
+    postMessage(msg) { this.sent.push(msg); }
+    terminate() { this.terminated = true; }
+  }
+  const origWorker = globalThis.Worker, origDoc = globalThis.document;
+  globalThis.Worker = MockWorker;
+  globalThis.document = { addEventListener: (k, fn) => { handlers[k] = fn; }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] };
+  try {
+    const ctrl = createOptimizerController({
+      getCatalog: () => catalog, getSnapshot: () => snapshot, getEffectPlans: () => ({}), rerender: () => { renders++; }, isVisible: () => true,
+      stageParty: () => {}, equipParty: () => {}, shareParty: () => {}, onToast: t => toasts.push(t), getReserveOthers: () => false,
+      workbenchUi: { ...wbUi, dropUnavailable, learnedForBuild, canEquipAbility: () => '' },
+    });
+    const clickBtn = (attrs = {}, ds = {}) => handlers.click({ target: { closest: () => ({ hasAttribute: n => Boolean(attrs[n]), dataset: ds, closest: () => null }) } });
+    ctrl.setEnemy(99000);
+    clickBtn({ 'data-solve-party': true });
+    const party = workers.at(-1), search = party.sent.at(-1);
+    const member = (characterId, weaponId) => ({ characterId, visionId: -1, equipment: { visionId: -1, weaponId, armorId: -1, accessoryIds: [-1, -1] }, evaluation: { damage: 1, equippedSkillIds: [] } });
+    const optimized = { valid: true, members: [member(1, wA.id), member(2, wB.id)], evaluation: { damage: 2 } };
+    party.onmessage({ data: { id: search.id, type: 'result', result: { results: [optimized] } } });
+    // Draft scoring runs on a warm worker: settle any job from the search's own render first.
+    const drafts = () => workers.flatMap(w => w.sent).filter(m => m.mode === 'evaluate-draft');
+
+    const before = drafts().length, rendersBefore = renders;
+    clickBtn({}, { diffApplySlot: '2:weaponId' });
+    assert.equal(ctrl.draftFor(1).weaponId, -1, 'an undrafted teammate wearing the copy still gives it up');
+    assert.equal(ctrl.draftFor(2).weaponId, wB.id);
+    const scored = drafts().slice(before);
+    assert.ok(scored.length >= 1);
+    const last = scored.at(-1).partyMembers;
+    assert.equal(last.find(m => m.characterId === 1).equipment.weaponId, -1, 'the worker scores the party after the release');
+    assert.equal(last.find(m => m.characterId === 2).equipment.weaponId, wB.id);
+    assert.equal(scored.length, 1, 'the apply is scored once');
+    assert.equal(renders - rendersBefore, 1, 'and rendered once');
+    assert.ok(toasts.some(t => /Moved Excalibur from Rain to Fina/.test(t)));
+
+    // Apply character: one message that keeps the move.
+    ctrl.setDraftSlot(2, 'weapon', -1);
+    ctrl.setDraftSlot(1, 'weapon', wB.id);
+    toasts.length = 0;
+    clickBtn({}, { diffApplyChar: '2' });
+    assert.equal(toasts.length, 1);
+    assert.match(toasts[0], /Applied the optimized Fina to the draft\. Moved Excalibur from Rain to Fina\./);
+
+    // A Kept teammate keeps its copy: the apply is undone.
+    ctrl.setDraftSlot(2, 'weapon', -1);
+    ctrl.setDraftSlot(1, 'weapon', wB.id);
+    ctrl.state.fixedBuilds[1] = structuredClone(ctrl.draftFor(1));
+    clickBtn({}, { diffApplySlot: '2:weaponId' });
+    assert.equal(ctrl.draftFor(1).weaponId, wB.id);
+    assert.equal(ctrl.draftFor(2).weaponId, -1);
+    const opts = drafts().at(-1).options;
+    assert.deepEqual(Object.keys(opts.fixedBuilds[1]).sort(), ['actionId', 'actionRoute'], 'only a Kept build\'s command reaches the worker');
+  } finally {
+    globalThis.Worker = origWorker;
+    globalThis.document = origDoc;
+  }
+});

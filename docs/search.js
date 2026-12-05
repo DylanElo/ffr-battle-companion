@@ -626,7 +626,9 @@
     visit(0,[]);return out;
   }
   // Complete returned builds after bounded search. Both single and party results use the same stock checks.
-  function finalizeBuilds(catalog,snapshot,members,stock,callbacks,state) {
+  // explainOnly measures the gear without filling empty slots: a focused (Workbench) search has
+  // already filled them in refinePartyGear, but its results still need their gear explanations.
+  function finalizeBuilds(catalog,snapshot,members,stock,callbacks,state,{explainOnly=false}={}) {
     const gear=new Map(catalog.equipment.map(e=>[e.id,e]));
     const used=countsOf(members.flatMap(m=>C.equipmentIds(m.equipment)));
     const owned=inventory(snapshot);
@@ -646,7 +648,7 @@
       return Number.isFinite(result?.score)?{score:result.score,coverage:result.effectCoverageFraction,evaluation:result}:null;
     };
     for(let memberIndex=0;memberIndex<out.length;memberIndex++){
-      if(stopped(fillState))break;
+      if(explainOnly || stopped(fillState))break;
       const member=out[memberIndex];
       if(fillState.options.fixedBuilds?.[member.characterId])continue;
       const native=catalog.characters.find(c=>c.id===member.characterId);
@@ -676,14 +678,18 @@
     for(const [memberIndex,member] of out.entries()){
       if(fillState.options.fixedBuilds?.[member.characterId])continue;
       const native=catalog.characters.find(c=>c.id===member.characterId);
+      // A focused search re-scores with the member's own route and abilities (evaluateGear), the
+      // same measure the explanation claims, without re-searching the member's commands.
+      const seed=explainOnly && callbacks.evaluateGear?member.evaluation:undefined;
       const gearReasons=slotsOf(member.equipment).map(([slot,index,get,set])=>{
         const itemId=Number(get(member.equipment));
         const base={slot,index,itemId,status:itemId>0?'selected':'empty',unmodeledEffects:unmodeled(member.evaluation,gear.get(itemId))};
         if(stopped(fillState))return {...base,reason:'budget-exhausted'};
         if(itemId>0){
           fillState.evaluations++;
-          const without=callbacks.evaluate({characterId:member.characterId,visionId:member.visionId,equipment:set(member.equipment,-1),
-            equippedSkillIds:member.evaluation.equippedSkillIds,enemy:callbacks.enemy,options:fillState.options});
+          const withoutArgs={characterId:member.characterId,visionId:member.visionId,equipment:set(member.equipment,-1),
+            equippedSkillIds:member.evaluation.equippedSkillIds,enemy:callbacks.enemy,options:fillState.options};
+          const without=seed?callbacks.evaluateGear(withoutArgs,seed):callbacks.evaluate(withoutArgs);
           if(!without || without.valid===false || !Number.isFinite(Number(without.score)))return {...base,reason:'required-for-evaluation'};
           const metrics=e=>({damage:e.fightDamage ?? e.damage,stagger:e.fightBreakDamage ?? e.breakDamage});
           const current=metrics(member.evaluation),empty=metrics(without);
@@ -701,7 +707,7 @@
         let supported=false,roleLoss=false;
         for(const item of remaining){
           if(stopped(fillState))return {...base,reason:'budget-exhausted'};
-          const candidate=evaluateOne(fillState,callbacks,member.characterId,member.visionId,set(member.equipment,item.id));
+          const candidate=evaluateOne(fillState,callbacks,member.characterId,member.visionId,set(member.equipment,item.id),false,seed);
           if(!candidate || unmodeled(candidate.evaluation,item).length)continue;
           supported=true;
           if(!member.roles.every(role=>candidate.roles.includes(role)))roleLoss=true;
@@ -1453,7 +1459,7 @@
     for(const result of results) {
       if(unique.length>=options.maxResults)break;
       const previousMembers=result.members;
-      if(!focused && !stopped(state))result.members=finalizeBuilds(catalog,snapshot,result.members,result.stock,callbacks,state);
+      if(!stopped(state))result.members=finalizeBuilds(catalog,snapshot,result.members,result.stock,callbacks,state,{explainOnly:focused});
       const key=partyKey(result.members);
       if(seen.has(key)){result.members=previousMembers;continue;}
       let scored=partyScore(result.members,undefined,true,focused);
@@ -1469,9 +1475,9 @@
     // exact incumbent even when the shortlist is nonempty or reuses the same gear.
     if(checkpointBest){
       let cb=checkpointBest;
-      if(!focused && !stopped(state) && !cb.members.some(m=>m.gearReasons)){
+      if(!stopped(state) && !cb.members.some(m=>m.gearReasons)){
         const prevMembers=cb.members;
-        const finMembers=finalizeBuilds(catalog,snapshot,cb.members,cb.stock,callbacks,state);
+        const finMembers=finalizeBuilds(catalog,snapshot,cb.members,cb.stock,callbacks,state,{explainOnly:focused});
         const finScore=partyScore(finMembers,undefined,true,focused);
         cb=finScore && comparePartyScores(finScore,cb)<=0?{...cb,members:finMembers,...finScore}:{...cb,members:prevMembers};
       }

@@ -62,7 +62,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   function getWarmWorker(){
     if(typeof Worker==='undefined')return null;
     if(warmWorker && warmWorker instanceof Worker)return warmWorker;
-    warmWorker=new Worker(new URL('./optimizer-worker.js?v=85',import.meta.url));
+    warmWorker=new Worker(new URL('./optimizer-worker.js?v=86',import.meta.url));
     warmToken=null;
     attachWarmHandlers(warmWorker);
     return warmWorker;
@@ -150,8 +150,10 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const effectRequests=Object.fromEntries(manualPartyIds.filter(id=>plans[id]?.length).map(id=>[id,[...plans[id]]]));
     // Only search parameters go to the worker: its model cache is keyed on these options, so
     // Workbench view state (open slot, tab, drafts…) must not be in them or every click rebuilds it.
-    const {enemyQ,bossOnly,progress,partyIndex,workbenchCharId,workbenchTab,diffMode,workbenchOpenSlot,slotQuery,slotSort,abilityFilters,preferDraftInspector,draftBuilds,startedAt,stage,...params}=state;
-    return {...params,reserveNonParty:Boolean(getReserveOthers?.()),manualPartyIds,benchIds,effectRequests,partySize:manualPartyIds.length};
+    const {enemyQ,bossOnly,progress,partyIndex,workbenchCharId,workbenchTab,diffMode,workbenchOpenSlot,slotQuery,slotSort,abilityFilters,preferDraftInspector,draftBuilds,startedAt,stage,fixedBuilds,...params}=state;
+    // The model reads only a Kept build's command; sending whole builds would change the key on every edit.
+    const keptCommands=Object.fromEntries(Object.entries(fixedBuilds || {}).map(([id,b])=>[id,{actionRoute:b?.actionRoute,actionId:b?.actionId}]));
+    return {...params,fixedBuilds:keptCommands,reserveNonParty:Boolean(getReserveOthers?.()),manualPartyIds,benchIds,effectRequests,partySize:manualPartyIds.length};
   }
   function evaluateDraft(){
     syncSource();
@@ -218,7 +220,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       slotQuery:state.slotQuery,slotSort:state.slotSort,abilityFilters:state.abilityFilters,slotDeltas,
     });
   }
-  function setDraftSlot(charId,slotKey,rawChoiceId){
+  function setDraftSlot(charId,slotKey,rawChoiceId,{silent=false}={}){
     const d=draftFor(charId);if(!d)return false;
     const id=Number(rawChoiceId),catalog=getCatalog(),snapshot=getSnapshot(),indexes=indexesFor(catalog);
     const C=globalThis.Companion;
@@ -268,7 +270,8 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     delete d.actionRoute;delete d.recommendedActionId;
     if(state.fixedBuilds[charId])state.fixedBuilds={...state.fixedBuilds,[charId]:structuredClone(d)};
     state.workbenchOpenSlot=null;slotScoreRun=newRequestId();slotDeltas=null;
-    clearDraftEval(true);evaluateDraft();rerender();
+    // A silent edit is part of a larger change; its caller scores and renders once at the end.
+    if(!silent){clearDraftEval(true);evaluateDraft();rerender();}
     return true;
   }
   // An optimized member's whole build, with its chosen command, replaces that character's draft.
@@ -296,19 +299,30 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const roster=new Set([...state.manualPartyIds,...state.benchIds].map(Number).filter(id=>id>0 && id!==cid));
     const charName=id=>indexes.characters.get(Number(id))?.name || `#${id}`;
     const itemName=id=>(catalog.equipment || []).find(e=>e.id===Number(id))?.name || `#${id}`;
-    const vid=Number(d.visionId);
-    if(vid>0 && C.takenVisions(snapshot,cid,stockPlans(),reserve).has(vid)){
-      const holder=[...roster].map(id=>[id,draftFor(id)]).find(([,hd])=>Number(hd?.visionId)===vid && !hd.locks?.vision);
-      if(!holder)return {moves,blocked:indexes.visions?.get?.(vid)?.name || 'That Resonance'};
-      const [hid,hd]=holder;
-      hd.visionId=-1;
+    // A Kept teammate keeps every piece; otherwise only its pinned pieces stay.
+    const kept=hid=>Boolean(state.fixedBuilds[hid]);
+    // Taking a piece away can cost a teammate a Resonance ability or the AP an item gave:
+    // keep the abilities that still fit, in order.
+    const refit=(hid,hd)=>{
       try{
         const learned=workbenchUi?.learnedForBuild?.(globalThis.CompanionStats,catalog,snapshot,hid,hd);
-        if(learned && workbenchUi?.dropUnavailable){
-          const {kept}=workbenchUi.dropUnavailable((hd.equippedSkillIds || []).filter(x=>x>0),learned);
-          hd.equippedSkillIds=kept;hd.locks.skillIds=(hd.locks?.skillIds || []).filter(x=>kept.includes(x));
+        if(!learned)return;
+        let ids=(hd.equippedSkillIds || []).filter(x=>x>0);
+        if(workbenchUi?.dropUnavailable)ids=workbenchUi.dropUnavailable(ids,learned).kept;
+        if(workbenchUi?.canEquipAbility){
+          const fit=[];
+          for(const x of ids)if(!workbenchUi.canEquipAbility(x,fit,learned,indexes))fit.push(x);
+          ids=fit;
         }
+        hd.equippedSkillIds=ids;hd.locks.skillIds=(hd.locks?.skillIds || []).filter(x=>ids.includes(x));
       }catch{}
+    };
+    const vid=Number(d.visionId);
+    if(vid>0 && C.takenVisions(snapshot,cid,stockPlans(),reserve).has(vid)){
+      const holder=[...roster].map(id=>[id,draftFor(id)]).find(([hid,hd])=>Number(hd?.visionId)===vid && !hd.locks?.vision && !kept(hid));
+      if(!holder)return {moves,blocked:indexes.visions?.get?.(vid)?.name || 'That Resonance'};
+      const [hid,hd]=holder;
+      hd.visionId=-1;refit(hid,hd);
       delete hd.actionRoute;delete hd.recommendedActionId;
       moves.push([indexes.visions?.get?.(vid)?.name || 'Resonance',hid]);
     }
@@ -318,34 +332,38 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       let short=count-(C.stock(snapshot,cid,stockPlans(),reserve).get(id) || 0);
       for(const hid of roster){
         if(short<=0)break;
-        const hd=draftFor(hid);if(!hd)continue;
+        const hd=draftFor(hid);if(!hd || kept(hid))continue;
         const slots=[['weapon',hd.weaponId,hd.locks?.weapon],['armor',hd.armorId,hd.locks?.armor],
           ...(hd.accessoryIds || []).map((x,i)=>[i,x,hd.locks?.accessories?.[i]])];
         for(const [slot,x,locked] of slots){
           if(short<=0 || Number(x)!==id || locked)continue;
           if(typeof slot==='number')hd.accessoryIds[slot]=-1;else hd[slot+'Id']=-1;
-          delete hd.actionRoute;delete hd.recommendedActionId;
+          refit(hid,hd);delete hd.actionRoute;delete hd.recommendedActionId;
           moves.push([itemName(id),hid]);short--;
         }
       }
       if(short>0)return {moves,blocked:itemName(id)};
     }
-    for(const hid of new Set(moves.map(([,h])=>h)))if(state.fixedBuilds[hid])state.fixedBuilds[hid]=structuredClone(state.draftBuilds[hid]);
     return {moves,toast:moves.length?moves.map(([what,hid])=>`Moved ${what} from ${charName(hid)} to ${charName(cid)}.`).join(' '):''};
   }
   // Runs an apply for one character; undoes it when a contested piece cannot be freed.
+  // `apply` must not score or render: the draft is scored and rendered once, after the release.
+  // Returns the release's toast text ('' when nothing moved), or null when the apply was undone.
   function applyWithRelease(cid,apply){
+    // Every roster seat needs its draft before stock is counted: without one (and without
+    // reserving others' gear) a teammate's worn copy would not count as held.
+    for(const id of [...state.manualPartyIds,...state.benchIds])if(Number(id)>0)draftFor(id);
     const before=structuredClone(state.draftBuilds),fixedBefore=structuredClone(state.fixedBuilds);
-    if(apply()===false)return false;
+    if(apply()===false){rerender();return null;}
     const r=releaseContested(Number(cid));
     if(r.blocked){
       state.draftBuilds=before;state.fixedBuilds=fixedBefore;
-      onToast(`${r.blocked} is worn by a pinned or non-Workbench character; apply the whole party instead.`);
+      onToast(`${r.blocked} is worn by a Kept, pinned or non-Workbench character; apply the whole party instead.`);
       clearDraftEval(true);evaluateDraft();rerender();
-      return false;
+      return null;
     }
-    if(r.toast)onToast(r.toast);
-    return true;
+    clearDraftEval(true);evaluateDraft();rerender();
+    return r.toast || '';
   }
   // The optimized member the Diff Inspector is comparing against (the selected option).
   function optimizedMember(cid){
@@ -484,7 +502,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     warmJobs.clear();slotJobs.clear();
     try{
       if(warmWorker && warmWorker instanceof Worker){worker=warmWorker;}
-      else {worker=new Worker(new URL('./optimizer-worker.js?v=85',import.meta.url));warmWorker=worker;warmToken=null;}
+      else {worker=new Worker(new URL('./optimizer-worker.js?v=86',import.meta.url));warmWorker=worker;warmToken=null;}
     }
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
@@ -659,12 +677,8 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
         const m=optimizedMember(ds.diffApplyChar);
         if(m){
           const cname=indexesFor(getCatalog()).characters.get(Number(m.characterId))?.name || `#${m.characterId}`;
-          let moved=false;
-          if(applyWithRelease(m.characterId,()=>{applyOptimizedMember(m);moved=true;})){
-            clearDraftEval(true);evaluateDraft();
-            if(moved)onToast(`Applied the optimized ${cname} to the draft.`);
-            rerender();
-          }
+          const moved=applyWithRelease(m.characterId,()=>applyOptimizedMember(m));
+          if(moved!==null)onToast(`Applied the optimized ${cname} to the draft.${moved?' '+moved:''}`);
         }
       }else if(ds.diffApplySlot){
         if(busy || getSoloBusy())return;
@@ -690,7 +704,10 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
             const pickerSlot=slotKey==='visionId'?'vision':slotKey==='weaponId'?'weapon':slotKey==='armorId'?'armor':
               slotKey.startsWith('accessory')?`accessory:${Number(slotKey.slice(9))}`:null;
             const value=slotKey.startsWith('accessory')?eq.accessoryIds?.[Number(slotKey.slice(9))]:eq[slotKey];
-            if(pickerSlot && value!==undefined)applyWithRelease(cid,()=>setDraftSlot(cid,pickerSlot,Number(value)));
+            if(pickerSlot && value!==undefined){
+              const moved=applyWithRelease(cid,()=>setDraftSlot(cid,pickerSlot,Number(value),{silent:true}));
+              if(moved)onToast(moved);
+            }
           }
         }
       }else if(ds.diffRevertChar){
