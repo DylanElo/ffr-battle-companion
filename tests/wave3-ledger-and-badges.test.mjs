@@ -147,3 +147,26 @@ test('Phase 4: renderDiffInspector shows KPI shifts and slot-by-slot revert acti
   assert.match(html, /data-diff-revert-char="1"/);
   assert.doesNotMatch(html, /\bstyle=/i);
 });
+
+test('Diff Inspector stat shift reads the catalog stat names for equipment and Resonances', () => {
+  const idx = makeIndexes();
+  idx.equipment.set(1003, { id: 1003, name: 'Bronze Blade', stats: { PhysicalAttack: 30, HitPoint: 50 } });
+  idx.equipment.set(1004, { id: 1004, name: 'Silver Blade', stats: { PhysicalAttack: 75, Divine: 10 } });
+  idx.visions.set(2003, { id: 2003, name: 'Ramuh', stats: { Divine: 20, MaxHitPoint: 300 } });
+  const member = (weaponId, visionId) => ({ characterId: 1, visionId, equipment: { weaponId, armorId: -1, accessoryIds: [-1, -1] }, evaluation: { equippedSkillIds: [10] } });
+  const html = renderDiffInspector({ baseline: { members: [member(1003, 2001)], evaluation: {} }, candidate: { members: [member(1004, 2003)], evaluation: {} }, indexes: idx });
+  assert.match(html, /−50 HP · \+45 ATK · \+10 DIV/);
+  assert.match(html, /\+300 HP · −50 ATK · \+20 DIV/);
+});
+
+test('Diff Inspector offers Revert only when the draft is the candidate', () => {
+  const idx = makeIndexes();
+  const member = weaponId => ({ characterId: 1, visionId: 2001, equipment: { weaponId, armorId: -1, accessoryIds: [-1, -1] }, evaluation: { equippedSkillIds: [10] } });
+  const pair = { baseline: { members: [member(1001)], evaluation: {} }, candidate: { members: [member(1002)], evaluation: {} }, indexes: idx };
+  assert.match(renderDiffInspector({ ...pair, mode: 'saved-vs-draft' }), /data-diff-revert-slot/);
+  for (const mode of ['draft-vs-optimized', 'saved-vs-optimized']) {
+    const html = renderDiffInspector({ ...pair, mode, candidateLabel: 'Optimized' });
+    assert.doesNotMatch(html, /data-diff-revert/);
+    assert.match(html, /Mythril Sword/);
+  }
+});

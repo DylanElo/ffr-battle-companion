@@ -1,13 +1,13 @@
 // 3-pane Workbench UI: Left Rail (Roster & Scenario), Center Stage (Loadout + Inline Docked Picker), Right Inspector (Summary / Ledger / Diff).
 import { h, abilityList, alwaysOnList, gearExplanation, moveDetails, partySupportPolicies, supportMoves } from './build-details.js?v=20';
 import { renderSlot, renderAbilityList, filterAvailableAbilities } from './slot-ui.js?v=17';
-import { renderCombatLedger, renderDiffInspector } from './ledger-ui.js?v=1';
+import { renderCombatLedger, renderDiffInspector } from './ledger-ui.js?v=2';
 import { renderCompactExplanation } from './result-explanations.js?v=14';
 import { renderUnlockRecommendations } from './unlock-ui.js?v=15';
 import { incomingControls } from './encounter-ui.js?v=9';
 import { partyBattleSetup } from './battle-setup-ui.js?v=9';
 import { describeItem } from './piece-details.js?v=8';
-import { abilityLoad, equippableAbilities, canEquip, sameDraft } from './abilities.js?v=12';
+import { abilityLoad, equippableAbilities, canEquip, sameDraft } from './abilities.js?v=13';
 import { partyTimeText, partyStepText, partyStepPercent } from './optimizer-ui.js?v=59';
 
 const list = v => (Array.isArray(v) ? v : []);
@@ -393,6 +393,7 @@ export function renderWorkbench({
   busy = false,
   soloBusy = false,
   soloProgress = '',
+  soloNote = '',
   error = '',
   faces = {},
   canEquip: canSaveFile = false,
@@ -520,7 +521,8 @@ export function renderWorkbench({
     <p id="party-step">${h(partyStepText(state.stage))}</p>
     <progress id="party-bar" max="100"${partyStepPercent(state.stage) == null ? '' : ` value="${partyStepPercent(state.stage)}"`}></progress>
     <p class="dim small"><span id="party-progress">${h(state.progress || '')}</span> · <span id="party-time">${h(partyTimeText(state))}</span></p>
-  </div>` : soloBusy ? `<p class="dim small" role="status" id="wb-solo-status">${h(soloProgress || 'Optimizing selected member…')}</p>` : '';
+  </div>` : soloBusy ? `<p class="dim small" role="status" id="wb-solo-status">${h(soloProgress || 'Optimizing selected member…')}</p>`
+    : soloNote ? `<p class="small" role="status" id="wb-solo-status">${h(soloNote)}</p>` : '';
 
   const goalChip = ([gid, label]) => `<label class="setup-choice"><input type="checkbox" data-party-goal="${gid}" data-key="party-goal-${gid}"${list(state.goals).includes(gid) ? ' checked' : ''}${off}><span>${label}</span></label>`;
   const roleCheck = (rid, val, label) => `<label class="setup-role"><input type="checkbox" id="optimizer-${rid}" data-key="optimizer-${rid}"${val ? ' checked' : ''}${off}>${label}</label>`;
@@ -631,11 +633,13 @@ export function renderWorkbench({
       busy: anyLocked,
     }) : '<p class="dim small">Abilities unavailable for this build.</p>';
 
-    const planWarning = C.validPlan(catalog, snapshot, selectedId, selDraft, { ...plans, ...Object.fromEntries(Object.entries(draftBuilds).map(([k, v]) => [k, v])) }, reserve);
+    // Teammates' unsaved drafts hold their gear too: the picker offers only what is still free.
+    const stockPlans = { ...plans, ...draftBuilds };
+    const planWarning = C.validPlan(catalog, snapshot, selectedId, selDraft, stockPlans, reserve);
 
     const dockedPicker = desktopPicker && state.workbenchOpenSlot
       ? renderDockedPicker({
-        catalog, snapshot, indexes, charId: selectedId, draftBuild: selDraft, plans, reserve,
+        catalog, snapshot, indexes, charId: selectedId, draftBuild: selDraft, plans: stockPlans, reserve,
         slotKey: state.workbenchOpenSlot, slotQuery: state.slotQuery || '', slotSort: state.slotSort || 'default',
         abilityFilters: state.abilityFilters || {}, slotDeltas, statsApi,
       }) : '';

@@ -800,10 +800,10 @@
       for(const leaf of leafContexts){const key=JSON.stringify(leaf),entry=contextCounts.get(key);if(entry)entry.count++;else contextCounts.set(key,{...leaf,count:1});}
       const gcd=(a,b)=>b?gcd(b,a%b):a;
       const divisor=[...contextCounts.values()].reduce((factor,entry)=>gcd(factor,entry.count),0);
-      // Surrogate values average the leaves: repetition count and sibling order do not change that average.
+      // Sibling order does not change the surrogate, but referenceDamage sums every leaf, so the leaf count stays in the key.
       const projectUptime=scenario.rounds>1 && !turn.stateful && (goals.has('damage') || goals.has('stagger'));
       const contextKey=JSON.stringify([...contextCounts].sort(([a],[b])=>a.localeCompare(b)).map(([key,entry])=>[key,entry.count/divisor]))+
-        (scoreRepeats || projectUptime?`:mp=${turn.mp}:${leafContexts.length}`:'');
+        `:leaves=${leafContexts.length}`+(scoreRepeats || projectUptime?`:mp=${turn.mp}`:'');
       const baselineKey=freeOccurrences.slice().sort((a,b)=>a-b).join(',');
       const gearKey=JSON.stringify([equipment.weaponId,equipment.armorId,equipment.accessoryIds]);
       const key=`${quick}:${prepared.saved.id}:${visionId}:${prepared.current}:${skill.id}:${effectiveElement}:${totalBudget}:${totalSlots}:${goalKey}:${!!turn.stateful}:${turn.mp}:${(turn.wrapperIds || []).join(',')}:${turn.reservedIds.join(',')}:${contextKey}:free=${baselineKey}:gear=${gearKey}${locked.length?`:pins=${locked.join(',')}`:''}`;
@@ -2168,7 +2168,7 @@
                   }
                 }
                 paidSupport=!plan?.turn.roleStandby;
-                if(s.m.setupDuration && act.hits?.length>=0 && !selectionIssue)s.setupUntil=round+s.m.setupDuration;
+                if(s.m.setupDuration)s.setupUntil=round+s.m.setupDuration;
               }
             }
             consume(s,lb,act.hits || [act]);
