@@ -1,20 +1,20 @@
-import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=11';
+import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=12';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=3';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=87';
-import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=18';
-import {shareCard, partyImage} from './share-image.js?v=11';
-import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=15';
-import {equippableAbilities, abilityLoad, canEquip, validateAbilities, validatePlannedAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft, candidateActionRoute} from './abilities.js?v=11';
-import {describeItem, describeAbility} from './piece-details.js?v=7';
-import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=8';
-import {renderResultExplanations} from './result-explanations.js?v=12';
-import {renderUnlockRecommendations, parameterReward} from './unlock-ui.js?v=13';
-import {buildMetric,buildActionChoices,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=7';
-import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=7';
-import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=8';
+import {createOptimizerController} from './optimizer-controller.js?v=88';
+import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=19';
+import {shareCard, partyImage} from './share-image.js?v=12';
+import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=16';
+import {equippableAbilities, abilityLoad, canEquip, validateAbilities, validatePlannedAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft, candidateActionRoute} from './abilities.js?v=12';
+import {describeItem, describeAbility} from './piece-details.js?v=8';
+import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=9';
+import {renderResultExplanations} from './result-explanations.js?v=13';
+import {renderUnlockRecommendations, parameterReward} from './unlock-ui.js?v=14';
+import {buildMetric,buildActionChoices,renderBuildRequest,renderRequirementChecks} from './build-goal-ui.js?v=8';
+import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=8';
+import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=9';
 import {encounterVariantLabels} from './encounter-labels.js?v=1';
-import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=7';
+import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=8';
 
 const C = globalThis.Companion;
 const $ = s => document.querySelector(s);
@@ -594,7 +594,7 @@ function findUnlocks() {
     cancelUnlockSearch();ui.unlocks={error:message};if(view==='characters')render();
   };
   let worker;
-  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=81', import.meta.url));}
+  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=82', import.meta.url));}
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
@@ -627,8 +627,10 @@ function deepSearch() {
   const pinned = !!(pins.locks.visionId || pins.locks.weaponId || pins.locks.armorId || pins.locks.accessoryIds.length || pins.locks.skillIds.length);
   const exhaustive=ui.characterSearchMethod==='exhaustive';
   const source = warmCandidate;
-  const baselineRoute=exhaustive && !beforeReason && source?.catalog===catalog && source.snapshot===snapshot &&
-    source.charId===charId && source.request===JSON.stringify(g) ? draftCommandRoute(source.member,before):null;
+  const recentRoute=source?.catalog===catalog && source.snapshot===snapshot && source.charId===charId && source.request===JSON.stringify(g)
+    ? draftCommandRoute(source.member,before) : null;
+  const baselineRoute=!beforeReason && (recentRoute || (!exhaustive && before.actionRoute &&
+    draftCommandRoute({visionId:before.visionId,equipment:before,evaluation:before.actionRoute},before)));
   const limitMs=exhaustive?0:characterSearchMs(), startedAt=Date.now();
   ui.deep = { busy: true, progress: 'Starting…', exhaustive:exhaustive?{completed:false}:null, startedAt, limitMs, before, beforeReason, enemyId, goals, pinned, request: g, pick: 0 };
   const refresh=()=>{if(view==='characters')render();};
@@ -665,7 +667,7 @@ function deepSearch() {
     else if(exhaustive){ finish({results:[]},'stopped','Stopped before a build completed. Your draft is unchanged.'); }
     else { ui.deep = {note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); refresh(); }
   };
-  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=81', import.meta.url));}
+  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=82', import.meta.url));}
   catch(e){fail(e.message || 'The search worker could not start.');return;}
   deepStop = () => stop(false);
   if (limitMs) deepDeadline = setTimeout(() => stop(true),limitMs);

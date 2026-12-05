@@ -786,16 +786,49 @@
       const gcd=(a,b)=>b?gcd(b,a%b):a;
       const divisor=[...contextCounts.values()].reduce((factor,entry)=>gcd(factor,entry.count),0);
       // Surrogate values average the leaves: repetition count and sibling order do not change that average.
+      const projectUptime=scenario.rounds>1 && !turn.stateful && (goals.has('damage') || goals.has('stagger'));
       const contextKey=JSON.stringify([...contextCounts].sort(([a],[b])=>a.localeCompare(b)).map(([key,entry])=>[key,entry.count/divisor]))+
-        (scoreRepeats?`:repeatMp=${turn.mp}:${leafContexts.length}`:'');
+        (scoreRepeats || projectUptime?`:mp=${turn.mp}:${leafContexts.length}`:'');
       const baselineKey=freeOccurrences.slice().sort((a,b)=>a-b).join(',');
       const gearKey=options.jointOptimization?JSON.stringify([equipment.weaponId,equipment.armorId,equipment.accessoryIds]):'';
       const key=`${quick}:${prepared.saved.id}:${visionId}:${prepared.current}:${skill.id}:${effectiveElement}:${totalBudget}:${totalSlots}:${goalKey}:${turn.reservedIds.join(',')}:${contextKey}:free=${baselineKey}:gear=${gearKey}${locked.length?`:pins=${locked.join(',')}`:''}`;
       if(packageCache.has(key))return packageCache.get(key);
       const reference=options.jointOptimization?equipment:prepared.saved.equipment;
+      const requiredIds=unique([skill.id,...turn.reservedIds]);
+      const freeSkills=ids=>new Set([...prepared.free,...ids.flatMap(id=>indexes.masterSkills.get(id)?.grants?.activeIds || [])]);
+      const physical=requiredIds.filter(id=>indexes.skills.has(id) && !prepared.free.has(id) && !locked.includes(id));
+      const initialCount=equippedCommandActiveCount(prepared.saved.id,equipment,unique([...locked,...physical]));
+      function castCountFor(sources){
+        return initialCount-physical.filter(id=>sources.some(source=>indexes.masterSkills.get(source)?.grants?.activeIds?.includes(id))).length;
+      }
       const baseIds=unique(freeIds),baseAnalysis=analysis(baseIds,skill,{...turn.context,passiveIdOccurrences:freeOccurrences});
       const baseFinal=S.characterStats(catalog,snapshot,prepared.saved.id,reference,baseAnalysis.terms);
-      const baseThreat=bossThreat && (goals.has('durability') || requirements.survive)?averageThreat(bossDefense(prepared.saved.id,baseFinal.stats,baseFinal.level,baseAnalysis)):0;
+      const checkThreat=!!bossThreat?.skills.length && (projectUptime || goals.has('durability') || requirements.survive);
+      const incoming=(state,effects)=>checkThreat?averageThreat(bossDefense(prepared.saved.id,state.stats,state.level,effects)):0;
+      const baseThreat=incoming(baseFinal,baseAnalysis);
+      // Estimate how many ordinary casts a package can fund and survive. The complete fight
+      // still resolves actual boss selections, initiative, stagger, LB and recovery timing.
+      const costBySource=new Map();
+      function ordinaryRounds(state,occurrences,threat){
+        if(!projectUptime)return 1;
+        const maxMp=number(state.stats.MaxMagicPoint ?? state.stats.MagicPoint);
+        const costSources=occurrences.filter(id=>mpCostPassiveIds.has(id) || openingSourceIds.has(id));
+        const priceKey=costSources.join(',');
+        if(!costBySource.has(priceKey))costBySource.set(priceKey,turn.steps?.length?priceTurn(turn,costSources,{lbPercent:0}).turn.mp:number(turn.mp));
+        const cost=costBySource.get(priceKey);
+        let mp=Math.floor(maxMp*scenario.mpPercent/100),casts=scenario.rounds;
+        if(cost*casts>mp){
+          const regen=mpRecoveryEntries(occurrences).reduce((sum,g)=>sum+D.mpRecoveryAmount(maxMp,g.value,g.ratio),0);
+          casts=0;
+          for(let round=0;round<scenario.rounds;round++){
+            mp=Math.min(maxMp,mp+regen);
+            if(mp>=cost){mp-=cost;casts++;}
+          }
+        }
+        const survival=threat>0?Math.max(1,state.stats.MaxHitPoint/threat):scenario.rounds;
+        return Math.min(casts,survival)/scenario.rounds;
+      }
+      const baseUptime=ordinaryRounds(baseFinal,freeOccurrences,baseThreat);
       // Reuse reference rolls only for the same gear, leaf context and passive sources.
       function referenceRoll(ids,leafSkill,context,occurrences){
         context={accuracyModeled:isAttack(leafSkill),...context,passiveIdOccurrences:occurrences};
@@ -813,12 +846,12 @@
         if(referenceRollCache.size<200000)referenceRollCache.set(rollKey,result);
         return result;
       }
-      function referenceDamage(ids,occurrences){
+      function referenceDamage(ids,occurrences,commandCount,health){
         let cloneMpSpent=0,selectedMp;
         const rolls=[...contextCounts.values()].map(({skillId,context,count})=>{
           const leafSkill=indexes.skills.get(skillId);
           if(turn.leaves?.find(leaf=>leaf.skillId===skillId && leaf.kind==='support'))return {damage:0,breakDamage:0};
-          const roll=referenceRoll(ids,leafSkill,context,occurrences);
+          const roll=referenceRoll(ids,leafSkill,{...context,...health,equippedCommandActiveCount:commandCount},occurrences);
           let casts=count;
           if(scoreRepeats && roll.repeatProbability>0){
             selectedMp ??= priceTurn(turn,occurrences,{lbPercent:0}).turn.mp;
@@ -830,7 +863,7 @@
         });
         return {damage:rolls.reduce((sum,roll)=>sum+roll.damage,0)/leafContexts.length,breakDamage:rolls.reduce((sum,roll)=>sum+roll.breakDamage,0)/leafContexts.length};
       }
-      const baseline=referenceDamage(baseIds,freeOccurrences);
+      const baseline=referenceDamage(baseIds,freeOccurrences,initialCount);
       const roleGoals=goals.has('healing') || goals.has('protection');
       const supportScoreFor=(sourceIds,occurrences,stats,roll)=>{
         let score=0;
@@ -853,20 +886,21 @@
       };
       const baselineSupport=roleGoals || goals.has('limit')?supportScoreFor(baseIds,freeOccurrences,baseFinal.stats,baseline):0;
       // This is an ordering hint; the joint path keys it by actual gear and scores complete sets below.
-      const valuePrefix=`${prepared.saved.id}:${visionId}:${skill.id}:${effectiveElement}:${contextKey}:free=${baselineKey}:gear=${gearKey}:`;
-      function valueOf(ids,occurrences=ids){
-        const valueKey=valuePrefix+occurrences.slice().sort((a,b)=>a-b).join(',');
-        if(!valueCache.has(valueKey) && valueCache.size<200000)valueCache.set(valueKey,computeValue(ids,occurrences));
-        return valueCache.get(valueKey) ?? computeValue(ids,occurrences);
+      const valuePrefix=`${prepared.saved.id}:${visionId}:${skill.id}:${effectiveElement}:${contextKey}:free=${baselineKey}:gear=${gearKey}:count=${initialCount}:`;
+      function valueOf(ids,occurrences,sources){
+        const count=castCountFor(sources),valueKey=valuePrefix+count+':'+occurrences.slice().sort((a,b)=>a-b).join(',');
+        if(!valueCache.has(valueKey) && valueCache.size<200000)valueCache.set(valueKey,computeValue(ids,occurrences,count));
+        return valueCache.get(valueKey) ?? computeValue(ids,occurrences,count);
       }
-      function computeValue(ids,occurrences){
+      function computeValue(ids,occurrences,commandCount){
         const allOccurrences=[...freeOccurrences,...occurrences];
         const candidateAnalysis=analysis(unique([...baseIds,...ids]),skill,{normalAttackSkillId:NORMAL_ATTACK_IDS[prepared.saved.id],element:effectiveElement,...turn.context,passiveIdOccurrences:allOccurrences});
         const final=S.characterStats(catalog,snapshot,prepared.saved.id,reference,candidateAnalysis.terms);
-        const calculated=referenceDamage(unique([...baseIds,...ids]),allOccurrences);
-        const avoided=bossThreat && (goals.has('durability') || requirements.survive)?
-          Math.max(0,baseThreat-averageThreat(bossDefense(prepared.saved.id,final.stats,final.level,candidateAnalysis)))*scenario.rounds:0;
-        const value=goalScore({damage:Math.max(0,calculated.damage-baseline.damage),breakDamage:Math.max(0,calculated.breakDamage-baseline.breakDamage),
+        const calculated=referenceDamage(unique([...baseIds,...ids]),allOccurrences,commandCount);
+        const threat=incoming(final,candidateAnalysis),uptime=ordinaryRounds(final,allOccurrences,threat);
+        const avoided=Math.max(0,baseThreat-threat)*scenario.rounds;
+        const value=goalScore({damage:Math.max(0,calculated.damage*uptime-baseline.damage*baseUptime),
+          breakDamage:Math.max(0,calculated.breakDamage*uptime-baseline.breakDamage*baseUptime),
           durability:(bossThreat?.skills.length ? .5 : .05)*(avoided+Math.max(0,number(final.stats.MaxHitPoint)-number(baseFinal.stats.MaxHitPoint)))+
           ['PhysicalDefense','MagicalDefense'].reduce((sum,key)=>sum+Math.max(0,
             (candidateAnalysis.modifiers.dominantDefence?defenseSum(final.stats,candidateAnalysis.modifiers)/2:number(final.stats[key]))-
@@ -883,8 +917,6 @@
       const source=id=>indexes.passives.get(id) || indexes.masterSkills.get(id);
       const expanded=ids=>unique(ids.flatMap(id=>indexes.masterSkills.get(id)?.grants?.passiveIds || [id]));
       const expandedOccurrences=ids=>S.passiveIdOccurrences(catalog,[],null,ids);
-      const freeSkills=ids=>new Set([...prepared.free,...ids.flatMap(id=>indexes.masterSkills.get(id)?.grants?.activeIds || [])]);
-      const requiredIds=unique([skill.id,...turn.reservedIds]);
       const grantors=masters.filter(m=>(m.grants.activeIds || []).some(id=>requiredIds.includes(id)));
       // The seed tries inexpensive Spirits that supply otherwise unavailable required commands first.
       if(quick)grantors.sort((a,b)=>requiredIds.filter(id=>!prepared.free.has(id) && b.grants.activeIds.includes(id)).length-
@@ -900,8 +932,9 @@
         const leafContext=leafContexts.find(leaf=>leaf.skillId===skill.id)?.context || turn.context;
         const magic=clean(skill.calcType)==='Magic',primary=magic?(clean(skill.element)==='Light'?'Divine':'Intelligence'):'Attack';
         const relevant=[primary,magic?'MagicalAttack':'PhysicalAttack'];
+        const incomingElements=new Set((bossThreat?.skills || []).map(move=>clean(indexes.skills.get(move.id)?.element)));
         const ranks=sourceIds.map(id=>{
-          const passiveIds=expanded([id]),m=analysis(passiveIds,skill,{...leafContext,level:baseFinal.level,element:effectiveElement,
+          const passiveIds=expanded([id]),m=analysis(passiveIds,skill,{...leafContext,level:baseFinal.level,element:effectiveElement,equippedCommandActiveCount:castCountFor([id]),
             normalAttackSkillId:NORMAL_ATTACK_IDS[prepared.saved.id],lbCapacity:prepared.limitMax}).modifiers;
           const statGain=key=>number(m.statPercent[key])+number(m.statFlat[key])*100/Math.max(1,number(baseFinal.stats[key]));
           let score=relevant.reduce((sum,key)=>sum+statGain(key),0)+m.damagePercent+m.elementDamagePercent+m.coefficientScalePercent+
@@ -914,12 +947,41 @@
           if(goals.has('durability') || requirements.survive || requirements.minHp)score+=statGain('HitPoint')+statGain('Defence')+statGain('Mind')+
             m.physicalReductionPercent+m.magicReductionPercent+m.physicalEvasionPercent+m.magicEvasionPercent;
           if(goals.has('healing'))score+=statGain('Divine');
-          return {id,score,cost:number(source(id)?.equipCost)};
+          // A resistance or resource source may enable another cast without increasing damage per hit.
+          const economy=baseUptime<1 && (statGain('MagicPoint')>0 || passiveIds.some(pid=>mpCostPassiveIds.has(pid)) ||
+            mpRecoveryEntries(passiveIds).length || [...incomingElements].some(element=>m.resistances[element]));
+          const economicValue=economy?valueOf(passiveIds,expandedOccurrences([id]),[id]):0;
+          return {id,score,cost:number(source(id)?.equipCost),economicValue};
         }).sort((a,b)=>b.score-a.score || a.cost-b.cost);
-        sourceIds=unique([...ranks.slice(0,20).map(row=>row.id),...(prepared.saved.equippedSkillIds || []).filter(id=>source(id))]);
+        const economy=ranks.filter(row=>row.economicValue>0).sort((a,b)=>b.economicValue-a.economicValue || a.cost-b.cost);
+        sourceIds=unique([...ranks.slice(0,20).map(row=>row.id),...economy.slice(0,4).map(row=>row.id),...(prepared.saved.equippedSkillIds || []).filter(id=>source(id))]);
       }
       let result=null,bestValue=-Infinity,packageTruncated=false,valuedSources=0;
       const stopPackage=()=>{if(shouldStop()){packageTruncated=true;return true;}return false;};
+      function fundedPackage(equippedIds){
+        const masterIds=equippedIds.filter(id=>indexes.masterSkills.has(id)),ids=equippedIds.filter(id=>indexes.passives.has(id));
+        const granted=freeSkills(masterIds),activeFree=granted.has(skill.id);
+        const activeCost=activeFree?0:number(skill.equipCost),activeSlots=Number(!activeFree);
+        const cost=equipCostOf(equippedIds)+activeCost;
+        const reservedIds=[...turn.reservedIds.filter(id=>!granted.has(id)),...pinActives.filter(id=>!granted.has(id))];
+        if(cost+equipCostOf(reservedIds)>stats0.skillBudget || equippedIds.length+activeSlots+reservedIds.length>stats0.maxSkillSlots)return null;
+        return {ids,passiveIds:expanded(equippedIds),masterIds,equippedIds,freeActiveIds:[...granted],cost,activeCost,activeSlots,reservedIds};
+      }
+      const packageValue=p=>valueOf(p.passiveIds,expandedOccurrences(p.equippedIds),p.equippedIds);
+      // If equally costly additions tie on the full-HP opening, compare their outgoing
+      // damage after a damaging encounter selection. An absorb on a different selection
+      // does not guarantee the caster is at full HP when its next command resolves.
+      function valueAfterHit(p){
+        if(scenario.rounds<=1 || !hasIncoming)return 0;
+        const ids=unique([...baseIds,...p.passiveIds]),occurrences=[...freeOccurrences,...expandedOccurrences(p.equippedIds)];
+        const effects=analysis(ids,skill,{...turn.context,passiveIdOccurrences:occurrences});
+        const state=S.characterStats(catalog,snapshot,prepared.saved.id,reference,effects.terms);
+        const defender=bossDefense(prepared.saved.id,state.stats,state.level,effects);
+        const hit=bossThreat?.skills.length?Math.max(0,...bossThreat.skills.map(move=>Boss.expected(threatHit(move,defender)))):
+          scenario.incomingDamage*fixedReductionFactor(effects,scenario.incomingType);
+        const maxHp=state.stats.MaxHitPoint,currentHp=Math.max(1,maxHp-Math.max(0,hit));
+        return goalScore(referenceDamage(ids,occurrences,castCountFor(p.equippedIds),{maxHp,currentHp,hpPercent:100*currentHp/maxHp}));
+      }
       for(const fixed of forced){
         if(result && stopPackage())break;
         const fixedIds=unique([...(fixed?[fixed.id]:[]),...pinPackage]),fixedPassives=expanded(fixedIds),activeFree=freeSkills(fixedIds).has(skill.id);
@@ -929,13 +991,16 @@
         const fixedCost=(fixed?number(fixed.equipCost):0)+pinPackage.filter(id=>id!==fixed?.id).reduce((sum,id)=>sum+number(source(id)?.equipCost),0)+equipCostOf(pinnedActives);
         const budget=number(stats0.skillBudget)-equipCostOf(reservedIds)-activeCost-fixedCost,slots=number(stats0.maxSkillSlots,8)-reservedIds.length-activeSlots-fixedIds.length-pinnedActives.length;
         if(budget<0 || slots<0)continue;
-        const fixedValue=valueOf(fixedPassives,expandedOccurrences(fixedIds)),entries=[];
+        const fixedValue=valueOf(fixedPassives,expandedOccurrences(fixedIds),fixedIds),entries=[];
         for(const id of sourceIds){
           report?.('ability sources',valuedSources++,sourceIds.length*forced.length);
           if(stopPackage())break;
-          if(fixedIds.includes(id) || fixedPassives.includes(id) || baseIds.includes(id) || turn.reservedIds.includes(id))continue;
+          // One paid slot per learned source. Gear and Spirits can supply separate instances;
+          // the native effect evaluator decides whether the additional occurrence stacks.
+          if(fixedIds.includes(id) || turn.reservedIds.includes(id))continue;
           const item=source(id);if(!item)continue;
-          const value=Math.max(0,valueOf(unique([...fixedPassives,...expanded([id])]),expandedOccurrences([...fixedIds,id]))-fixedValue);
+          const sources=[...fixedIds,id];
+          const value=Math.max(0,valueOf(unique([...fixedPassives,...expanded([id])]),expandedOccurrences(sources),sources)-fixedValue);
           if(value>0)entries.push({id,cost:Math.max(0,number(item.equipCost)),value});
         }
         const selected=unique([...fixedIds,...knapsack(entries,budget,slots,stopPackage)]);
@@ -945,21 +1010,33 @@
           if(!indexes.passives.has(id))return false;
           if(!covered.has(id) || pinPackage.includes(id))return true;
           const without=selected.filter(other=>other!==id);
-          return valueOf(expanded(selected),expandedOccurrences(selected))>valueOf(expanded(without),expandedOccurrences(without));
+          return valueOf(expanded(selected),expandedOccurrences(selected),selected)>valueOf(expanded(without),expandedOccurrences(without),without);
         });
-        const equippedIds=unique([...masterIds,...ids]);
-        const allPassiveIds=expanded(equippedIds);
-        const finalFree=freeSkills(masterIds),finalActiveFree=finalFree.has(skill.id);
-        const cost=equippedIds.reduce((sum,id)=>sum+number(source(id)?.equipCost),0)+(finalActiveFree?0:number(skill.equipCost));
-        const count=equippedIds.length+(finalActiveFree?0:1);
-        // Pinned actives ride with the reserved ids so evaluate charges and reports them.
-        const finalReservedIds=[...turn.reservedIds.filter(id=>!finalFree.has(id)),...pinActives.filter(id=>!finalFree.has(id))];
-        if(cost+equipCostOf(finalReservedIds)>number(stats0.skillBudget) || count+finalReservedIds.length>number(stats0.maxSkillSlots,8))continue;
-        const value=valueOf(allPassiveIds,expandedOccurrences(equippedIds));
-        if(value>bestValue || value===bestValue && (!result || cost<result.cost)){
-          bestValue=value;result={ids,passiveIds:allPassiveIds,masterIds,equippedIds,freeActiveIds:[...finalFree],cost,
-            activeCost:finalActiveFree?0:number(skill.equipCost),activeSlots:finalActiveFree?0:1,reservedIds:finalReservedIds};
+        let proposal=fundedPackage([...masterIds,...ids]);
+        if(!proposal)continue;
+        let value=packageValue(proposal);
+        // Singleton estimates can charge two slots for the same resistance or status.
+        // Spend any slots recovered above on real marginal gains against the retained sources.
+        while(proposal.equippedIds.length<selected.length && !stopPackage()){
+          let next=null,nextValue=value,nextAfterHit;
+          for(const entry of entries){
+            if(stopPackage())break;
+            if(proposal.equippedIds.includes(entry.id))continue;
+            const trial=fundedPackage([...proposal.equippedIds,entry.id]);
+            if(!trial)continue;
+            const score=packageValue(trial);
+            if(score>nextValue || next && score===nextValue && trial.cost<next.cost){
+              next=trial;nextValue=score;nextAfterHit=undefined;
+            }else if(next && score===nextValue && trial.cost===next.cost){
+              nextAfterHit ??=valueAfterHit(next);
+              const afterHit=valueAfterHit(trial);
+              if(afterHit>nextAfterHit){next=trial;nextAfterHit=afterHit;}
+            }
+          }
+          if(!next)break;
+          proposal=next;value=nextValue;
         }
+        if(value>bestValue || value===bestValue && (!result || proposal.cost<result.cost)){bestValue=value;result=proposal;}
       }
       // With pins, no affordable package means this attack cannot be used (evaluate skips a null package).
       if(!result && !locked.length)result={ids:[],passiveIds:[],masterIds:[],equippedIds:[],freeActiveIds:[...prepared.free],cost:prepared.free.has(skill.id)?0:number(skill.equipCost),activeCost:prepared.free.has(skill.id)?0:number(skill.equipCost),activeSlots:prepared.free.has(skill.id)?0:1};
@@ -2895,14 +2972,20 @@
         }
         let considered=active;
         if(quickSearch && active.length>8){
-          // Keep high-damage, weakness, stagger and free-action leaders from the full legal list.
-          const base=active.map(skill=>({skill,roll:rollState(freeIds,skill,characterId,equipment,{passiveIdOccurrences:occurrences})})).filter(x=>x.roll.supported);
+          // A lower-tier paid attack can win a long fight even if eight moves hit harder per cast.
+          const base=active.map(skill=>{
+            const roll=rollState(freeIds,skill,characterId,equipment,{passiveIdOccurrences:occurrences});
+            const cost=mpCostForStep(skill,costSources,{lbPercent:0}).cost;
+            const uses=cost>0?Math.min(scenario.rounds,Math.floor(availableMp/cost)):scenario.rounds;
+            return {skill,roll,sustained:goalScore(roll)*uses};
+          }).filter(x=>x.roll.supported);
           base.sort((a,b)=>goalScore(b.roll)-goalScore(a.roll) || b.skill.mag-a.skill.mag);
           const bestPhysical=base.find(x=>clean(x.skill.calcType)==='Physic'),bestMagic=base.find(x=>clean(x.skill.calcType)==='Magic');
+          const sustained=base.slice().sort((a,b)=>b.sustained-a.sustained);
           const byBreak=base.slice().sort((a,b)=>b.roll.breakDamage-a.roll.breakDamage)[0];
           const requiredElement=requirements.element && base.find(x=>x.roll.element===requirements.element && x.roll.damage>0);
-          considered=[...new Set([requiredElement,base[0],bestPhysical,bestMagic,base.find(x=>x.roll.resistance==='Weakness'),byBreak,
-            base.find(x=>prepared.free.has(x.skill.id)),...base].filter(Boolean).map(x=>x.skill))].slice(0,8);
+          considered=[...new Set([requiredElement,sustained[0],base[0],bestPhysical,bestMagic,base.find(x=>x.roll.resistance==='Weakness'),byBreak,
+            base.find(x=>prepared.free.has(x.skill.id)),...sustained].filter(Boolean).map(x=>x.skill))].slice(0,8);
         }
         const streams=considered.map((skill,i)=>{
           if(quickSearch)onSearchProgress?.({stage:'actions',checked:i+1,total:considered.length});
@@ -3630,7 +3713,7 @@
     }
     function explainAbilities({characterId,visionId,equipment,evaluation},{quickSearch=false,onSearchProgress,shouldStop=()=>false}={}){
       const ids=evaluation.equippedSkillIds || [];
-      const args={characterId,visionId,equipment,...(quickSearch?{fixedRoute:evaluation}:{})};
+      const args={characterId,visionId,equipment,fixedRoute:evaluation};
       const fixed=quickSearch?evaluation:evaluate({...args,equippedSkillIds:ids});
       const reasons=[];
       for(const [index,id] of ids.entries()){
@@ -3649,7 +3732,30 @@
       return reasons;
     }
     const supportSelectorAllows=(wrapperId,skillId,hierarchy=[])=>P.supportSelectorAllows(wrapperId,skillId,hierarchy,indexes.skills,catalog.skillRules);
-    return {evaluate,evaluateParty,explainAbilities,scenario,evidence,globalWarnings,prep,requestedPassives,openingInitiative,supportSelectorAllows,requestError};
+    // Pick a second gear layout for a fresh command/ability search. A cheap opening
+    // route can gain nothing from an MP discount that makes a different spell sustainable.
+    const costliestAttack=new WeakMap();
+    function castsFromGear(member){
+      const prepared=prep(member.characterId,member.visionId);
+      if(!costliestAttack.has(prepared)){
+        let highestCost=0,choice=null;
+        for(const skill of prepared.active){
+          if(options.actionId && skill.id!==options.actionId || !(skill.cost>0))continue;
+          const cost=mpCostForStep(skill,[],{lbPercent:0}).cost;
+          if(cost>highestCost){choice=skill;highestCost=cost;}
+        }
+        costliestAttack.set(prepared,choice);
+      }
+      const attack=costliestAttack.get(prepared);
+      if(!attack)return 0;
+      const maxMp=number(member.evaluation.stats?.MaxMagicPoint);
+      const sources=S.passiveIdOccurrences(catalog,prepared.borrowed,member.equipment,member.evaluation.equippedSkillIds);
+      const cost=mpCostForStep(attack,sources.filter(id=>mpCostPassiveIds.has(id)),{lbPercent:0}).cost;
+      const restored=mpRecoveryEntries(sources)
+        .reduce((sum,gain)=>sum+D.mpRecoveryAmount(maxMp,gain.value,gain.ratio),0);
+      return (maxMp*scenario.mpPercent/100+restored*Math.max(0,scenario.rounds-1))/Math.max(1,cost);
+    }
+    return {evaluate,evaluateParty,explainAbilities,scenario,evidence,globalWarnings,prep,requestedPassives,openingInitiative,supportSelectorAllows,requestError,castsFromGear};
   }
   // "Any fight": a neutral boss at the party's average level, with the median stats of the bosses nearest that level
   // and no elemental weaknesses, resistances, passives or status resistances, so no element or matchup is favoured.

@@ -126,13 +126,13 @@ function roleOf(id, ev, moves) {
 }
 
 const emptyReasons = {
-  'budget-exhausted': 'Comparison not run within the search time.',
+  'budget-exhausted': 'The search reached its limit before checking this slot.',
   'no-owned-compatible': 'You own nothing for this slot.',
   'reserved-or-used': 'Your copies are used by other characters.',
-  'lowers-model': 'Nothing you own improves this build here.',
+  'lowers-model': 'The tested replacements did not improve the forecast.',
   unsupported: 'Your options have effects this tool can’t estimate yet.',
   'preserves-role': 'Your options would cost this character a healing or protection role.',
-  'no-safe-fill': 'Nothing you own fits without weakening the build.'
+  'no-safe-fill': 'The search found no replacement that preserved this build’s score and roles.'
 };
 
 export function gearExplanation(member, indexes) {
@@ -148,7 +148,7 @@ export function gearExplanation(member, indexes) {
     return `<details class="gear-choice"><summary><span class="dim">${label}</span><b>${h(title)}</b></summary>
       ${item ? `${gainText(reason) ? `<p>${h(gainText(reason))}</p>` : ''}${stats ? `<p class="dim">${h(stats)}</p>` : ''}
       ${effects.map(p => `<p><b>${h(p.name)}</b>${uncounted.has(p.id) ? ' <span class="dim">(not counted)</span>' : ''}${description(p, indexes) ? ` — ${h(description(p, indexes))}` : ''}</p>`).join('')}`
-      : `<p>${h(emptyReasons[reason?.reason] || 'Empty.')}</p>`}
+      : `<p>${h(emptyReasons[reason?.reason] || 'This result has no item comparison for this slot.')}</p>`}
     </details>`;
   }).join('')}</div>`;
 }
@@ -156,8 +156,9 @@ export function gearExplanation(member, indexes) {
 /** The equipped abilities with their AP; each opens to what it does and what it adds here. */
 export function abilityList(member, indexes, moves = []) {
   const ev = member.explanationEvaluation || member.evaluation || {}, ids = list(ev.equippedSkillIds), reasons = list(member.abilityReasons);
-  if (!ids.length) return '<p class="dim small">None needed: the move comes with the Resonance.</p>';
-  return `<div class="build-gear" aria-label="Abilities">${ids.map(id => {
+  if (!ids.length) return '<p class="dim small">No paid abilities equipped.</p>';
+  const scope = member.explanationEvaluation && reasons.length ? '<p class="dim small">Ability gains show what changes when this character acts alone. The party forecast includes effects supplied by teammates.</p>' : '';
+  return `${scope}<div class="build-gear" aria-label="Abilities">${ids.map(id => {
     const a = ability(indexes, id), reason = reasons.find(r => Number(r.id) === Number(id));
     const grants = a?.grants ? [...list(a.grants.activeIds), ...list(a.grants.passiveIds)].map(g => ability(indexes, g)?.name).filter(Boolean) : [];
     const value = roleOf(Number(id), ev, moves) || gainText(reason);

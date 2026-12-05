@@ -32,6 +32,26 @@ test('a one-evaluation mage seed prefers stronger neutral defense over a low ite
   const [result]=Search.buildCandidates(catalog,snapshot,1,{evaluate:()=>({valid:true,score:10})},options);
   assert.equal(result.equipment.armorId,9);
 });
+test('a long weapon list cannot crowd boss-survival armor out of the gear trials',()=>{
+  const {catalog,snapshot}=fixture();
+  const cloak={id:50,type:'Armor',detailType:'Robe',stats:{MagicalAttack:30}};
+  const guard={id:51,type:'Armor',detailType:'Robe',stats:{Agility:20,MagicalDefense:50}};
+  const weapons=Array.from({length:30},(_,i)=>({id:100+i,type:'Weapon',detailType:'Staff',stats:{MagicalAttack:20+i}}));
+  catalog.equipment.push(cloak,guard,...weapons);
+  snapshot.inventory.push(...[cloak,guard,...weapons].map(({id})=>({id,quantity:1})));
+  const tried=[];
+  function evaluate({equipment}){
+    tried.push({...equipment});
+    const damage=equipment.weaponId>0?100:0;
+    return {valid:true,score:equipment.armorId===guard.id?damage*3:damage,equippedSkillIds:[]};
+  }
+  const candidates=Search.buildCandidates(catalog,snapshot,1,{evaluate,evaluateGear:evaluate},
+    {...options,rounds:5,incomingMode:'boss',maxEvaluations:18,perLoadoutBudget:18});
+  const [winner]=candidates.sort(Search.compareCandidates);
+  assert.equal(tried[0].armorId,cloak.id);
+  assert.equal(winner.equipment.armorId,guard.id);
+  assert.ok(new Set(tried.filter(g=>g.weaponId>0).map(g=>g.weaponId)).size>1);
+});
 test('sequential builds use only stock remaining after the first kept plan',()=>{
   const {catalog,snapshot}=fixture(),evaluate=()=>({valid:true,score:10});
   const first=Search.buildCandidates(catalog,snapshot,1,{evaluate},options)[0];

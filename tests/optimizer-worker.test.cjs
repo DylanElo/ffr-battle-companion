@@ -5,6 +5,41 @@ const path=require('node:path');
 const vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../docs/optimizer-worker.js'),'utf8');
 
+test('standard build keeps a better hand-equipped accessory pair and paid command when the search misses them',async()=>{
+  const catalog={skillRules:{},enemies:[{id:2}],characters:[{id:1}],visions:[],equipment:[{id:7,type:'Accessory'}]};
+  const base={visionId:-1,weaponId:-1,armorId:-1,accessoryIds:[-1,-1]};
+  const baseline={...base,accessoryIds:[7,7],equippedSkillIds:[71,72]}, turn={recipeLabel:'Hand sequence'};
+  const snapshot={characters:[{id:1,joinStatus:'Join',usable:true,equipment:base,equippedSkillIds:[]}],
+    inventory:[{id:7,quantity:2}],resonances:[]};
+  const automatic={characterId:1,visionId:-1,equipment:base,score:20,key:'auto',evaluation:{valid:true,skillId:71,score:20,equippedSkillIds:[71]}};
+  async function build(copies,freshScore=90){
+    const messages=[];
+    const model={evaluate:({equipment,fixedRoute,equippedSkillIds})=>({valid:true,skillId:71,equippedSkillIds,
+      score:fixedRoute?150:equipment.accessoryIds.includes(7)?freshScore:20,tieBreakDamage:fixedRoute?30:80,turn:fixedRoute?.turn}),explainAbilities:()=>[]};
+    const context={importScripts(){},performance:{now:()=>0},self:{postMessage:m=>messages.push(m)},
+      Companion:require('../docs/core.js'),CompanionBattle:{createModel:()=>model},CompanionSearch:{
+        compareCandidates:require('../docs/search.js').compareCandidates,
+        buildCandidates:(_catalog,_snapshot,_id,callbacks)=>{callbacks.candidate(automatic);return [automatic];},
+        finalizeBuilds:(_catalog,_snapshot,members)=>members}};
+    vm.runInNewContext(source,context);
+    await context.self.onmessage({data:{id:1,mode:'single',characterId:1,catalog,snapshot,enemyId:2,available:[[7,copies]],baseline,
+      baselineRoute:{skillId:71,turn,equippedSkillIds:[71,72]},options:{characterSearchMs:0}}});
+    assert.equal(messages.at(-1).type,'result',messages.at(-1).message);
+    return messages.filter(m=>['checkpoint','result'].includes(m.type)).map(m=>m.result);
+  }
+  const legal=await build(2);
+  assert.ok(legal.length>=2);
+  for(const result of legal){
+    assert.equal(result.results[0].score,150);
+    assert.deepEqual([...result.results[0].equipment.accessoryIds],[7,7]);
+    assert.deepEqual([...result.results[0].evaluation.equippedSkillIds],[71,72]);
+    assert.equal(result.before.score,150);
+  }
+  for(const result of await build(1))assert.equal(result.results[0].score,20);
+  const sameScore=await build(2,150);
+  assert.equal(sameScore[0].before.tieBreakDamage,80,'same-goal draft routes use the normal damage tiebreaker');
+});
+
 test('single worker checkpoints only improving owned, unreserved completed candidates without extra evaluations',async()=>{
   const messages=[];let evaluated=0,modelOptions;
   const model={evaluate:()=>{evaluated++;return {valid:true};},explainAbilities:()=>[],

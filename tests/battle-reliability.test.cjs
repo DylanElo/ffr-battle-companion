@@ -35,6 +35,32 @@ test('ability explanations hold the rest of the loadout fixed and report zero fo
   assert.equal(reasons.find(r=>r.id===900003).cost,30);
 });
 
+test('a removal comparison credits Magic Attack only on the displayed magic or physical command', () => {
+  const {catalog,snapshot,enemy,input} = fixture([1275]);
+  const attack = 401010, fire = 220010, magicAttack = 1275;
+  catalog.skills = native.skills.filter(s => [attack,fire].includes(s.id));
+  catalog.passives = native.passives.filter(p => p.id === magicAttack);
+  catalog.effects = native.effects;
+  snapshot.characters[0].activeSkillIds = [attack,fire];
+  enemy.stats.Defence = 1000;
+  enemy.stats.Mind = 1;
+  const model = B.createModel(catalog,snapshot,enemy,{goals:['damage'],rounds:1});
+  const paid = {...input,equippedSkillIds:[magicAttack]};
+  assert.equal(model.evaluate(paid).skillId,fire);
+  for (const skillId of [attack,fire]) {
+    const evaluation = model.evaluate({...paid,fixedActionId:skillId});
+    const without = model.evaluate({...paid,fixedActionId:skillId,equippedSkillIds:[]});
+    const delta = evaluation.fightDamage - without.fightDamage;
+    assert.equal(evaluation.skillId,skillId);
+    assert.equal(delta > 0,skillId === fire);
+    for (const quickSearch of [false,true]) {
+      const [reason] = model.explainAbilities({...paid,evaluation},{quickSearch});
+      assert.equal(reason.damageDelta,delta);
+      assert.equal(reason.without.damage,without.fightDamage);
+    }
+  }
+});
+
 test('removing the last equipped ability does not reuse the unrestricted optimizer cache', () => {
   const {catalog,snapshot,enemy,input} = fixture([900002]);
   catalog.effects = catalog.effects.map(e=>({...e,params:e.params.map((v,i)=>i===1?5:v)}));

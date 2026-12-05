@@ -76,7 +76,7 @@ test('the single worker compares gear on a Cure-only standby without treating Cu
   f.input.equipment.accessoryIds=[savedRing.id];
   f.snapshot.inventory=[{id:betterRing.id,quantity:1}];
   const response=[];
-  const context={importScripts:()=>{},performance,self:{postMessage:m=>response.push(m)},CompanionBattle:Battle,CompanionSearch:Search};
+  const context={importScripts:()=>{},performance,self:{postMessage:m=>response.push(m)},Companion:require('../docs/core.js'),CompanionBattle:Battle,CompanionSearch:Search};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../docs/optimizer-worker.js'),'utf8'),context);
   await context.self.onmessage({data:{id:1,mode:'single',characterId:1001,enemyId:f.enemy.id,catalog:f.catalog,snapshot:f.snapshot,
     taken:[],available:[[savedRing.id,1],[betterRing.id,1]],baseline:f.input.equipment,

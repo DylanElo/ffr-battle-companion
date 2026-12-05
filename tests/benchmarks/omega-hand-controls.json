@@ -1,0 +1,162 @@
+{
+  "1001": {
+    "visionId": 13100,
+    "weaponId": 10197,
+    "armorId": 11329,
+    "accessoryIds": [
+      12096,
+      12103
+    ],
+    "equippedSkillIds": [
+      400650,
+      400710,
+      1414,
+      1234,
+      1038,
+      1347,
+      1493,
+      1358
+    ],
+    "actionId": 420090
+  },
+  "1002": {
+    "visionId": 13105,
+    "weaponId": 10297,
+    "armorId": 11329,
+    "accessoryIds": [
+      12096,
+      12097
+    ],
+    "equippedSkillIds": [
+      400650,
+      400710,
+      1383,
+      1308000,
+      1340,
+      1464,
+      1038,
+      1347
+    ],
+    "actionId": 420090
+  },
+  "1003": {
+    "visionId": 13113,
+    "weaponId": 10397,
+    "armorId": 11015,
+    "accessoryIds": [
+      12096,
+      12080
+    ],
+    "equippedSkillIds": [
+      400650,
+      400710,
+      400350,
+      1234,
+      1038,
+      1347,
+      1493,
+      1421
+    ],
+    "actionId": 400350
+  },
+  "1004": {
+    "visionId": 13100,
+    "weaponId": 10496,
+    "armorId": 11329,
+    "accessoryIds": [
+      12096,
+      12103
+    ],
+    "equippedSkillIds": [
+      400650,
+      400710,
+      1414,
+      1234,
+      1038,
+      1347,
+      1493,
+      1358
+    ],
+    "actionId": 420090
+  },
+  "1005": {
+    "visionId": 13127,
+    "weaponId": 10597,
+    "armorId": 11097,
+    "accessoryIds": [
+      12096,
+      12097
+    ],
+    "equippedSkillIds": [
+      400650,
+      1464,
+      1445,
+      1340,
+      1310,
+      1038,
+      1347,
+      1480
+    ],
+    "actionId": 220510
+  },
+  "1006": {
+    "visionId": 13128,
+    "weaponId": 10696,
+    "armorId": 11512,
+    "accessoryIds": [
+      12096,
+      12097
+    ],
+    "equippedSkillIds": [
+      400650,
+      1312700,
+      1445,
+      1340,
+      1049,
+      1038,
+      1358,
+      1310
+    ],
+    "actionId": 220110
+  },
+  "1007": {
+    "visionId": 13105,
+    "weaponId": 10797,
+    "armorId": 11329,
+    "accessoryIds": [
+      12096,
+      12097
+    ],
+    "equippedSkillIds": [
+      400650,
+      400710,
+      1383,
+      1308000,
+      1340,
+      1464,
+      1038,
+      1347
+    ],
+    "actionId": 420090
+  },
+  "1008": {
+    "visionId": 13127,
+    "weaponId": 10897,
+    "armorId": 11512,
+    "accessoryIds": [
+      12096,
+      12103
+    ],
+    "equippedSkillIds": [
+      400650,
+      220110,
+      1464,
+      1445,
+      1340,
+      1310,
+      1038,
+      1347
+    ],
+    "actionId": 220110
+  }
+}

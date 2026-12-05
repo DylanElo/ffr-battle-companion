@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=32', 'passives.js?v=35', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=5', 'battle.js?v=60', 'search.js?v=48', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=32', 'passives.js?v=35', 'damage.js?v=8', 'mp-costs.js?v=1', 'stats.js?v=26', 'boss-threat.js?v=5', 'battle.js?v=61', 'search.js?v=49', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress){
@@ -160,7 +160,7 @@ function supportGrantGear(catalog,model){
 }
 // A kept recipient needs legal providers across the roster before an expensive damage-gear search.
 // Build a small stock-safe portfolio using actual unlocked commands, opening passives and initiative.
-function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssignments,commandPlans,grantGear) {
+function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssignments,commandPlans,grantGear,progressionSnapshot=snapshot) {
   const hosts=new Map(catalog.characters.map(host=>[host.id,host]));
   const items=new Map(catalog.equipment.map(item=>[item.id,item]));
   const paid=new Map([...catalog.skills,...catalog.passives,...catalog.masterSkills].map(source=>[source.id,source]));
@@ -201,7 +201,7 @@ function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssi
         if(!variants.some(gear=>JSON.stringify(gear)===JSON.stringify(damageGear)))variants.push(damageGear);
         const allocatedDamage=chooseGear(sharedDamage,damageGoal);
         if(!variants.some(gear=>JSON.stringify(gear)===JSON.stringify(allocatedDamage)))variants.push(allocatedDamage);
-        sets.set(host.id,{variants,withGrant:ids=>chooseGear(new Map(stock),gearGoal,ids)});
+        sets.set(host.id,{variants,damage:damageGear,withGrant:ids=>chooseGear(new Map(stock),gearGoal,ids)});
       }
       gearCache.set(key,sets);
     }
@@ -293,7 +293,7 @@ function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssi
       const gears=extra.size && plan.commandPlan?[gearOptions.withGrant(extra),...gearOptions.variants]:gearOptions.variants;
       for(const gear of gears){
         const {visionId}=plan,equipment={...gear,visionId};
-        const base=CompanionStats.characterStats(catalog,snapshot,characterId,equipment,[]);
+        const base=CompanionStats.characterStats(catalog,progressionSnapshot,characterId,equipment,[]);
         const gearPassives=new Set(Companion.equipmentIds(equipment).flatMap(id=>items.get(id)?.passiveIds || []));
         const skills=[];let room=base.skillBudget;
         for(const id of plan.sourceIds){
@@ -308,6 +308,21 @@ function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssi
         if(!allowEvaluation())return result;
         const evaluation=evaluate({...args,lockedSkillIds:skills,quickSearch:true,jointAbilityBudget:4});
         if(evaluation?.valid)result.push({...args,evaluation});
+      }
+    }
+    // Two Visions with the same buff commands can give the attacker very different native passives.
+    // Compare each available Vision on a complete damage loadout before choosing which ones to refine.
+    if(options.manualPartyIds?.length){
+      const damageGear=gearOptions.damage;
+      for(const plan of optionsByVision.filter(p=>!p.commandPlan)){
+        const equipment={...damageGear,visionId:plan.visionId};
+        const key=plan.visionId+':'+JSON.stringify(damageGear)+':';
+        if(tried.has(key))continue;
+        if(!allowEvaluation())return result;
+        const args={characterId,visionId:plan.visionId,equipment};
+        const evaluation=evaluate({...args,quickSearch:true,jointAbilityBudget:4});
+        if(evaluation?.valid)result.push({...args,evaluation});
+        tried.add(key);
       }
     }
     return result;
@@ -561,6 +576,36 @@ self.onmessage = async event => {
         (locks.accessoryIds || []).length===(saved?.equipment?.accessoryIds || []).length;
       const prepared=pinned && model.prep?.(event.data.characterId,locks.visionId);
       const simplePinned=prepared && !prepared.learned.length && !prepared.learn.masterSkillIds.length;
+      const baseline=event.data.baseline;
+      const available=new Map(event.data.available);
+      let before=null;
+      const selected=ids=>(ids || []).filter(id=>id>0);
+      function legalStartingKit(kit,skills) {
+        if(!kit || !options.visionIds.includes(kit.visionId) || !catalog.characters?.some(row=>row.id===event.data.characterId))return false;
+        if(Companion.validPlan(catalog,snapshot,event.data.characterId,kit,{},false))return false;
+        if(['weaponId','armorId'].some(slot=>locks[slot]>0 && locks[slot]!==kit[slot]))return false;
+        if((locks.accessorySlots || []).some((id,i)=>id>0 && kit.accessoryIds[i]!==id))return false;
+        const spare=kit.accessoryIds.slice();
+        for(const pin of selected(locks.accessoryIds)){
+          const position=spare.indexOf(pin);
+          if(position<0)return false;
+          spare.splice(position,1);
+        }
+        const remaining=new Map(available);
+        for(const id of Companion.equipmentIds(kit)){
+          if(!(remaining.get(id)>0))return false;
+          remaining.set(id,remaining.get(id)-1);
+        }
+        return (locks.skillIds || []).every(id=>skills.includes(id));
+      }
+      function startingMember(kit,evaluation){
+        if(!evaluation?.valid || !Number.isFinite(evaluation.score) || !Array.isArray(evaluation.equippedSkillIds))return null;
+        const paid=selected(kit.equippedSkillIds);
+        if(paid.length!==evaluation.equippedSkillIds.length || paid.some((id,i)=>id!==evaluation.equippedSkillIds[i]))return null;
+        const {visionId,weaponId,armorId,accessoryIds}=kit;
+        return {characterId:event.data.characterId,visionId,equipment:{visionId,weaponId,armorId,accessoryIds},evaluation,roles:evaluation.roles || [],
+          score:evaluation.score,key:[visionId,weaponId,armorId,...accessoryIds,...evaluation.equippedSkillIds].join(':')};
+      }
       let checkpointBest=null;
       const checkpoint=candidate=>{
         if(taken.has(candidate.visionId) || candidate.visionId>0 && !owned.has(candidate.visionId) || !Number.isFinite(candidate.score))return;
@@ -568,7 +613,7 @@ self.onmessage = async event => {
         if(checkpointBest && CompanionSearch.compareCandidates(candidate,checkpointBest)>=0)return;
         checkpointBest=candidate;
         const member={...candidate,evaluation:{...candidate.evaluation,warnings:[...new Set([...(model.globalWarnings || []),...(candidate.evaluation.warnings || [])])]}};
-        self.postMessage({id,type:'checkpoint',result:{results:[member],before:null,beforeStatus:event.data.baseline?'pending':'unavailable',current:null,scenario:model.scenario,modelEvidence:model.evidence}});
+        self.postMessage({id,type:'checkpoint',result:{results:[member],before,beforeStatus:before?'scored':baseline?'pending':'unavailable',current:null,scenario:model.scenario,modelEvidence:model.evidence}});
       };
       self.postMessage({id,type:'progress',message:'Trying your Resonances, gear and ability combinations…'});
       const evaluate=args=>model.evaluate({...args,...quick,quickSearch:!simplePinned,jointAbilityBudget:fullBudget?Math.max(12,args.jointAbilityBudget || 0):args.jointAbilityBudget ?? 8,shouldStop:mainExpired});
@@ -579,7 +624,26 @@ self.onmessage = async event => {
         probeMs=probeMs>0 ? .8*probeMs+.2*elapsed : elapsed;
         return result;
       };
-      const available=new Map(event.data.available);
+      const draftSkills=selected(baseline?.equippedSkillIds);
+      const draftEligible=legalStartingKit(baseline,draftSkills);
+      if(draftEligible){
+        stage='Scoring your equipped accessories and abilities';report('',true);
+        const args={characterId:event.data.characterId,visionId:baseline.visionId,equipment:baseline,
+          equippedSkillIds:draftSkills,lockedSkillIds:locks.skillIds};
+        const route=event.data.baselineRoute;
+        const seedEnd=start+limit*.12;
+        const shouldStop=()=>performance.now()>=seedEnd;
+        let incumbent=null;
+        if(route?.turn && route.equippedSkillIds?.length===draftSkills.length && route.equippedSkillIds.every((id,i)=>id===draftSkills[i]) &&
+          (!options.actionId || options.actionId===route.skillId)){
+          incumbent=startingMember(baseline,model.evaluate({...args,fixedRoute:route,shouldStop}));
+        }
+        if(!shouldStop()){
+          const trial=startingMember(baseline,model.evaluate({...args,...quick,current:true,quickSearch:!fullBudget,shouldStop}));
+          if(trial && (!incumbent || CompanionSearch.compareCandidates(trial,incumbent)<0))incumbent=trial;
+        }
+        if(incumbent){before=incumbent.evaluation;checkpoint(incumbent);}
+      }
       const searchStats=stats=>{gearEvaluations+=stats.evaluations;for(const reason of stats.reasons)reasons.add(reason);};
       const visionProgress=(name,visionId,position,total,evaluations)=>{
         stage=name;checked=evaluations;
@@ -602,7 +666,7 @@ self.onmessage = async event => {
         (stage==='Checking starting gear'?seeded:compared).add(vision);report();
       };
       const candidates=CompanionSearch.buildCandidates(catalog,snapshot,event.data.characterId,{
-        evaluate,evaluateGear,enemy,options,candidate:checkpoint,searchStats,visionProgress,gearBudget,evaluationDone,
+        evaluate,evaluateGear,castsFromGear:model.castsFromGear,enemy,options,candidate:checkpoint,searchStats,visionProgress,gearBudget,evaluationDone,
         searchExpired:mainExpired,visionDone:interrupted=>{
           if(interrupted && shortened){timeLimited=true;reasons.add('gear time per Resonance');}
         },visionExpired:()=>{
@@ -711,8 +775,6 @@ self.onmessage = async event => {
         stage='Checking equipped abilities';report();
         member.abilityReasons=finishExpired()?[]:model.explainAbilities(member,{...quick,shouldStop:finishExpired});
       }
-      const baseline=event.data.baseline;
-      const selected=ids=>(ids || []).filter(id=>id>0);
       const assignment=(gear,skills)=>gear && JSON.stringify([gear.visionId,gear.weaponId,gear.armorId,gear.accessoryIds || [],selected(skills)]);
       const same=baseline && saved?.equipment && assignment(baseline,baseline.equippedSkillIds)===assignment(saved.equipment,saved.equippedSkillIds);
       const fixed=(equipment,skills,end)=>{
@@ -727,7 +789,13 @@ self.onmessage = async event => {
       // Different saved and draft assignments each get time; identical assignments share the result.
       const now=performance.now();
       const draftEnd=!same && saved?.equipment?now+(comparisonEnd-now)/2:comparisonEnd;
-      const before=fixed(baseline,baseline?.equippedSkillIds,draftEnd);
+      if(!before)before=fixed(baseline,baseline?.equippedSkillIds,draftEnd);
+      // A timed search may first finish scoring the draft in its reserved comparison window.
+      const scoredDraft=draftEligible && startingMember(baseline,before);
+      if(scoredDraft && (!results.length || CompanionSearch.compareCandidates(scoredDraft,results[0])<0)){
+        scoredDraft.abilityReasons=expired(comparisonEnd)?[]:model.explainAbilities(scoredDraft,{...quick,shouldStop:()=>expired(comparisonEnd)});
+        results=leadingAttacks([scoredDraft,...results]);
+      }
       const current=same?before:fixed(saved?.equipment,saved?.equippedSkillIds,comparisonEnd);
       if(timeLimited)for(const c of results)c.evaluation.searchTruncated=true;
       const beforeStatus=before?.valid?'scored':timeLimited && baseline?'pending':'unavailable';
@@ -932,12 +1000,12 @@ self.onmessage = async event => {
         self.postMessage({id,type:'checkpoint',result:{...describeParties({...completed,results:rows},model),approximate:true,scenario:model.scenario,modelEvidence:model.evidence,
           reasons:[...(completed.reasons || []),'This legal party was fully scored before the search finished.']}});
       },
-      evaluate:evaluateMember,
+      evaluate:evaluateMember,castsFromGear:model.castsFromGear,
       requestedLoadout,
       providerAssignments,
       supportAssignments,supportProfile,
       supportGearIds:grantGear,
-      ...(focused?{supportCandidates:providerCandidates(catalog,searchSnapshot,model,options,evaluateMember,providerAssignments,commandPlans,grantGear)}:{}),
+      ...(focused?{supportCandidates:providerCandidates(catalog,searchSnapshot,model,options,evaluateMember,providerAssignments,commandPlans,grantGear,battleSnapshot)}:{}),
       evaluateGear:(args,seed)=>evaluateMember({...args,equippedSkillIds:seed.equippedSkillIds,fixedRoute:seed}),
       refine:evaluateMember,evaluateParty:scoreParty,
       enemy,options

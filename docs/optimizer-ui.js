@@ -1,7 +1,7 @@
 // The Builder uses the player's active formation and keeps reserve equipment separate from its forecast.
-import {gearExplanation, abilityList, alwaysOnList, moveDetails,partySupportPolicies,supportMoves} from './build-details.js?v=18';
-import {incomingControls, encounterSummary, attackMatch} from './encounter-ui.js?v=7';
-import {partyBattleSetup, effectCoverageDetails, supportTurnDetails} from './battle-setup-ui.js?v=8';
+import {gearExplanation, abilityList, alwaysOnList, moveDetails,partySupportPolicies,supportMoves} from './build-details.js?v=19';
+import {incomingControls, encounterSummary, attackMatch} from './encounter-ui.js?v=8';
+import {partyBattleSetup, effectCoverageDetails, supportTurnDetails} from './battle-setup-ui.js?v=9';
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const list = value => Array.isArray(value) ? value : [];
 const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
