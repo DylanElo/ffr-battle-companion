@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=32', 'passives.js?v=36', 'damage.js?v=8', 'mp-costs.js?v=2', 'stats.js?v=26', 'boss-threat.js?v=6', 'battle.js?v=64', 'search.js?v=53', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=32', 'passives.js?v=36', 'damage.js?v=8', 'mp-costs.js?v=2', 'stats.js?v=26', 'boss-threat.js?v=6', 'battle.js?v=65', 'search.js?v=54', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress){
@@ -7,7 +7,7 @@ function currentOf(model,snapshot,id,onSearchProgress){
   const evaluation=model.evaluate({characterId:id,visionId:Number(saved.equipment.visionId),equipment:saved.equipment,current:true,onSearchProgress});
   return evaluation.valid?evaluation:null;
 }
-function describeParties(result,model,explain=false,onExplainProgress,quickSearch=false){
+function describeParties(result,model,explain=false,onExplainProgress,quickSearch=false,shouldStop=()=>false){
   const results=(result.results || []).map((party,partyIndex)=>{
     // Every returned option (maxResults is 3) gets a timeline, so the Combat Ledger works for Options 2 and 3.
     if(explain && model.scenario && party.members?.length && party.members.every(m=>m.evaluation?.stats) && party.evaluation && !party.evaluation.timeline){
@@ -26,7 +26,8 @@ function describeParties(result,model,explain=false,onExplainProgress,quickSearc
       for(const key of ['gambleSamples','combatSamples','sampleKind','initiativeSamples'])if(Object.hasOwn(party.evaluation || {},key))state[key]=party.evaluation[key];
       if(state.stateLeafResults?.length)state.leafResults=state.stateLeafResults;
       state.limitUses=party.evaluation?.limitUses?.[member.characterId] || [];
-      const abilityReasons=explain?model.explainAbilities(member,{quickSearch,onSearchProgress:part=>onExplainProgress?.(member,part)}):[];
+      // A spent time budget leaves the remaining explanations out rather than delaying the result.
+      const abilityReasons=explain && !shouldStop()?model.explainAbilities(member,{quickSearch,shouldStop,onSearchProgress:part=>onExplainProgress?.(member,part)}):[];
       // Every option gets the party-wide check, against a baseline run with the same samples as
       // each "without" run, so sampling noise is not reported as a support gain.
       if(explain && party.members.length>1 && Number.isFinite(party.evaluation?.damage)){
@@ -37,6 +38,7 @@ function describeParties(result,model,explain=false,onExplainProgress,quickSearc
         ]);
         const equipped=member.evaluation?.equippedSkillIds || [];
         for(const reason of abilityReasons){
+          if(shouldStop())break;
           if((Math.abs(reason.damageDelta ?? 0)>=0.5) || reason.without?.valid===false)continue;
           const sid=Number(reason.id);
           if(!usedSupportIds.has(sid) && !equipped.includes(sid))continue;
@@ -68,7 +70,7 @@ function describeParties(result,model,explain=false,onExplainProgress,quickSearc
     return {...party,members,
       ...(Array.isArray(party.benchMembers)?{benchMembers:party.benchMembers.map(member=>({
         ...member,
-        abilityReasons:explain?model.explainAbilities(member,{quickSearch,onSearchProgress:part=>onExplainProgress?.(member,part)}):[],
+        abilityReasons:explain && !shouldStop()?model.explainAbilities(member,{quickSearch,shouldStop,onSearchProgress:part=>onExplainProgress?.(member,part)}):[],
       }))}:{})};
   });
   return {...result,results};
@@ -1191,7 +1193,9 @@ self.onmessage = async event => {
     const ordered=members=>manual?members.slice().sort((a,b)=>manual.active.indexOf(a.characterId)-manual.active.indexOf(b.characterId)):members;
     const scoreParty=(members,context={})=>{
       activity(null,{stage:'Scoring '+members.length+' party members'});
-      const result=model.evaluateParty(ordered(members),{...context,onSearchProgress:part=>activity(null,part)});
+      // A finalist's score is shown with its Combat Ledger, so record that timeline in the same run.
+      const {finalist,...rest}=context;
+      const result=model.evaluateParty(ordered(members),{...rest,...(finalist?{recordTimeline:true}:{}),onSearchProgress:part=>activity(null,part)});
       partyChecks++;return result;
     };
     const reserveCache=new Map();
@@ -1220,13 +1224,17 @@ self.onmessage = async event => {
         const key=JSON.stringify([quick,characterId,available.inventory,available.resonances.map(v=>v.id)]);
         let member=reserveCache.get(key);
         if(!member){
-          if(!quick)announce(`Building reserve ${hostNames.get(characterId)} (${i+1} of ${manual.bench.length})…`,{key:'bench',done:i,total:manual.bench.length});
+          // The search numbers its steps with the bench last (see stepKeys in rankParties).
+          const steps=(options.reserveNonParty?3:4);
+          if(!quick)announce(`Building reserve ${hostNames.get(characterId)} (${i+1} of ${manual.bench.length})…`,{key:'bench',step:steps,steps,done:i,total:manual.bench.length});
           const fixed=manual.benchBuilds[characterId];
           const reserveOptions={...benchOptions,fixedCharacterIds:[characterId],fixedBuilds:fixed?{[characterId]:fixed}:{},
             maxEvaluations:quick?8:Math.min(options.maxEvaluations ?? 12000,128),perLoadoutBudget:quick?0:24,
+            // Under a party time budget all reserves share a tenth of it.
+            partySearchMs:options.partySearchMs>0?Math.max(1,options.partySearchMs*.1/manual.bench.length):0,
             ...(quick && !fixed?{visionIds:[...new Set([saved.visionId,-1])]}:{})};
           const evaluate=args=>reserveModel.evaluate({...args,quickSearch:!args.fixedRoute,jointAbilityBudget:quick?4:12});
-          const builds=CompanionSearch.rankParties(catalog,available,{options:reserveOptions,evaluate,enemy});
+          const builds=CompanionSearch.rankParties(catalog,available,{options:reserveOptions,evaluate,enemy,now:()=>performance.now()});
           member=builds.results[0]?.members[0];
           if(!member){
             missingReserve=hostNames.get(characterId);
@@ -1240,6 +1248,8 @@ self.onmessage = async event => {
       return {...party,members,benchMembers};
     }
     const searchSnapshot=manual?.searchSnapshot || snapshot;
+    // Fast and Deep searches carry a wall-clock budget (partySearchMs); Full has none.
+    const budgetSpent=()=>options.partySearchMs>0 && performance.now()-start>=options.partySearchMs;
     announce(phase);
     const result=CompanionSearch.rankParties(catalog,searchSnapshot,{
       savedMember:(saved,role,evaluate)=>{
@@ -1286,7 +1296,7 @@ self.onmessage = async event => {
       supportGearIds:grantGear,
       ...(focused?{supportCandidates:providerCandidates(catalog,searchSnapshot,model,options,evaluateMember,providerAssignments,commandPlans,grantGear,battleSnapshot)}:{}),
       evaluateGear:(args,seed)=>evaluateMember({...args,equippedSkillIds:seed.equippedSkillIds,fixedRoute:seed}),
-      refine:evaluateMember,evaluateParty:scoreParty,
+      refine:evaluateMember,evaluateParty:scoreParty,now:()=>performance.now(),
       enemy,options
     });
     const party=manual?manual.active:(snapshot.party || []).filter(n=>n>0);
@@ -1298,7 +1308,7 @@ self.onmessage = async event => {
       CompanionBattle.createModel(catalog,battleSnapshot,enemy,{...options,fixedBuilds:{},includeSupportOptions:true,fillAbilitySlots:false}):model;
     const members=known?party.map(n=>({characterId:n,evaluation:currentOf(savedModel,snapshot,n,part=>activity({characterId:n},part))})):[];
     const completeCurrent=members.length===(options?.partySize ?? 4) && members.every(m=>m.evaluation) && new Set(members.map(m=>m.characterId)).size===members.length;
-    result.current=completeCurrent?{...savedModel.evaluateParty(members,{onSearchProgress:part=>activity(null,part)}),characterIds:members.map(m=>m.characterId)}:null;
+    result.current=completeCurrent?{...savedModel.evaluateParty(members,{onSearchProgress:part=>activity(null,part),shouldStop:budgetSpent}),characterIds:members.map(m=>m.characterId)}:null;
     let reserveFallbackUsed=false;
     if(manual){
       const finalists=result.results.map(p=>withRoster(p,false)).filter(Boolean);
@@ -1318,7 +1328,7 @@ self.onmessage = async event => {
     result.scenario=model.scenario;
     result.modelEvidence=model.evidence;
     announce('Checking the returned party abilities');
-    self.postMessage({id,type:'result',result:describeParties(result,model,true,activity,focused)});
+    self.postMessage({id,type:'result',result:describeParties(result,model,true,activity,focused || options.partySearchMs>0,budgetSpent)});
   } catch(error) {
     self.postMessage({id,type:'error',message:error.message || String(error)});
   }

@@ -13,10 +13,22 @@ const face = (file, size = '') => file ? `<img class="face ${size}" src="img/${f
 // A party search can take many minutes, so it shows its step, how far through that step it is, and the time.
 const STEP_LABELS = {options: 'Building each character’s options', parties: 'Comparing active loadouts', finish: 'Refining active builds', bench: 'Equipping the bench'};
 const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+// Party search depth: a wall-clock budget for the whole search. Full has none and can take many minutes.
+export const SEARCH_DEPTHS = {
+  fast: {ms: 5000, label: 'Fast (about 5 s)'},
+  deep: {ms: 20000, label: 'Deep (about 20 s)'},
+  full: {ms: 0, label: 'Full (no time limit, can take many minutes)'},
+};
 /** "4:12 elapsed · about 21 min left in this step": the estimate appears once the step has finished part of its work. */
 export function partyTimeText(state = {}, now = Date.now()) {
   if (!Number.isFinite(state.startedAt)) return '';
-  const parts = [`${clock(now - state.startedAt)} elapsed`], stage = state.stage, done = Number(stage?.done), total = Number(stage?.total);
+  const elapsed = now - state.startedAt;
+  // A timed search knows its end: count down to it, then say it is wrapping up.
+  if (state.budgetMs > 0) {
+    const left = Math.ceil((state.budgetMs - elapsed) / 1000);
+    return `${clock(elapsed)} elapsed · ${left > 0 ? `about ${left} s left` : 'finishing the best party found'}`;
+  }
+  const parts = [`${clock(elapsed)} elapsed`], stage = state.stage, done = Number(stage?.done), total = Number(stage?.total);
   if (stage?.startedAt && done > 0 && total > done) {
     // Finished items set the pace. Time already spent on the current one comes off, but the estimate never drops
     // below what the untouched items still need, so it counts down between items instead of creeping up.
@@ -31,9 +43,12 @@ export function partyStepText(stage) {
   const count = Number(stage.total) > 0 ? ` · ${Math.min(Number(stage.done) || 0, stage.total)} of ${stage.total} done` : '';
   return `Step ${stage.step} of ${stage.steps} · ${STEP_LABELS[stage.key] || stage.key}${count}`;
 }
-export const partyStepPercent = stage => Number(stage?.total) > 0 ? Math.round(100 * Math.min(Number(stage.done) || 0, stage.total) / stage.total) : null;
+// A timed search fills the bar by elapsed time; otherwise it shows the current step's count, or is indeterminate without one.
+export const partyStepPercent = (stage, state = {}, now = Date.now()) => state.budgetMs > 0 && Number.isFinite(state.startedAt) ?
+  Math.min(99, Math.round(100 * (now - state.startedAt) / state.budgetMs)) :
+  Number(stage?.total) > 0 ? Math.round(100 * Math.min(Number(stage.done) || 0, stage.total) / stage.total) : null;
 function partyProgress(state = {}, fallback) {
-  const value = partyStepPercent(state.stage);
+  const value = partyStepPercent(state.stage, state);
   return `<div class="party-progress">
     <p id="party-step" role="status">${h(partyStepText(state.stage))}</p>
     <progress id="party-bar" max="100"${value == null ? '' : ` value="${value}"`} aria-labelledby="party-step">${value == null ? '' : value + '%'}</progress>

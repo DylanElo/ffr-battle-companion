@@ -169,3 +169,11 @@ test('a running party search shows its step, how far through it is, and the time
   assert.match(html,/<progress id="party-bar" max="100" value="25" aria-labelledby="party-step">25%<\/progress>/);
   assert.doesNotMatch(html,/style=/,'the page policy blocks inline styles');
 });
+test('a timed party search fills its bar by elapsed time and counts down to its budget',()=>{
+  const state={startedAt:0,budgetMs:5000,stage:{key:'options',step:1,steps:3,done:0,total:4}};
+  assert.equal(partyStepPercent(state.stage,state,2500),50);
+  assert.equal(partyStepPercent(state.stage,state,9000),99);
+  assert.equal(partyTimeText(state,2100),'0:02 elapsed · about 3 s left');
+  assert.equal(partyTimeText(state,6000),'0:06 elapsed · finishing the best party found');
+  assert.equal(partyStepPercent(state.stage,{startedAt:0},2500),0);
+});

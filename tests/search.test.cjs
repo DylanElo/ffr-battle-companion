@@ -460,7 +460,8 @@ test('party search reports progress while it runs',()=>{
   const {catalog,snapshot}=fixture(5);
   const messages=[];
   S.rankParties(catalog,snapshot,{options,progress:message=>messages.push(message),evaluate:({characterId})=>({score:characterId})});
-  assert.deepEqual([messages[0],messages.at(-1)],['Building C1’s options (1 of 5)…','Finishing the top parties…']);
+  assert.deepEqual([messages[0],messages.at(-1)],['Building C1’s options (1 of 5)…','Finishing option 3 of 3…']);
+  assert.ok(messages.includes('Finishing the top parties…'));
 });
 test('the search ranks parties on a few samples and scores every party it shows on all of them',()=>{
   const {catalog,snapshot}=fixture(5);
@@ -506,4 +507,21 @@ test('pinning every slot yields exactly that build; impossible pins return no ca
   assert.deepEqual(none({weaponId:99}),[]);
   assert.deepEqual(none({armorId:10}),[],'ineligible slot');
   assert.deepEqual(none({weaponId:10}).length>0,true);
+});
+test('a party time budget ends each phase on the clock, leaves no member ungeared and passes the stop to support comparisons',()=>{
+  const {catalog,snapshot}=fixture(4);
+  let now=0;const stops=[];
+  const callbacks=budget=>({options:{...options,partySize:4,partySearchMs:budget},now:()=>now,
+    evaluate:({characterId,equipment})=>{now+=1;return {score:characterId+(equipment.weaponId>0?10:0)};},
+    evaluateParty:(members,context={})=>{now+=1;stops.push(typeof context.shouldStop);return {score:members.reduce((sum,m)=>sum+m.score,0)};}});
+  const full=S.rankParties(catalog,snapshot,callbacks(0));
+  assert.ok(!full.reasons.includes('time budget'));
+  assert.ok(stops.every(kind=>kind==='undefined'));
+  now=0;stops.length=0;
+  const timed=S.rankParties(catalog,snapshot,callbacks(12));
+  assert.ok(timed.reasons.includes('time budget'));
+  assert.ok(timed.evaluations<full.evaluations,`${timed.evaluations} < ${full.evaluations}`);
+  assert.ok(timed.results.length>0);
+  assert.ok(stops.length && stops.every(kind=>kind==='function'));
+  for(const result of timed.results)assert.equal(result.members.length,4);
 });
