@@ -69,29 +69,24 @@ export function sameDraft(a,b,saved) {
   return signature(a)===signature(b);
 }
 
-function equipCostTermsFor(catalog, snapshot, charId, build, learned) {
+function equipCostTermsFor(stats, catalog, snapshot, charId, build, learned) {
   const Passives = globalThis.CompanionPassives;
-  if (!Passives?.analyze) return undefined;
+  if (!Passives?.analyze || !stats?.passiveIdOccurrences) return undefined;
   const character = snapshot.characters?.find(c => c.id === charId);
-  const gearIds = [build.weaponId, build.armorId, ...(build.accessoryIds || [])];
-  const gear = (catalog.equipment || []).filter(item => gearIds.includes(item.id));
-  const masterMap = new Map((catalog.masterSkills || []).map(m => [m.id, m]));
   const equipped = (build.equippedSkillIds ?? character?.equippedSkillIds ?? []).filter(id => id > 0);
-  const passives = [
-    ...(learned?.alwaysPassiveIds || []),
-    ...gear.flatMap(item => item.passiveIds || []),
-    ...equipped.flatMap(id => masterMap.has(id) ? (masterMap.get(id).grants?.passiveIds || []) : [id]),
-  ];
-  if (!passives.length) return undefined;
-  const res = Passives.analyze(catalog, passives, { passiveIdOccurrences: passives });
-  const eqTerms = (res.terms || []).filter(t => t.parameter === 'EquipCost');
+  // Same sources as stats.buildStats: one occurrence per gear slot (two copies of an accessory count
+  // twice), equipped passives and Spirit grants only (active commands are not passive sources).
+  const occurrences = stats.passiveIdOccurrences(catalog, learned?.alwaysPassiveIds || [], build, equipped);
+  if (!occurrences.length) return undefined;
+  const res = Passives.analyze(catalog, [...new Set(occurrences)], { passiveIdOccurrences: occurrences });
+  const eqTerms = (res.terms || []).filter(t => ['statFlat', 'statPercent', 'statScale'].includes(t.kind) && (stats.normalize ? stats.normalize(t.parameter) : t.parameter) === 'EquipCost');
   return eqTerms.length ? eqTerms : undefined;
 }
 
 /** `learned` for a build. The AP budget follows the build's gear (EquipCost), not the saved gear stats.learned assumes. */
 export function learnedForBuild(stats, catalog, snapshot, charId, build) {
   const learned = stats.learned(catalog, snapshot, charId, Number(build.visionId) > 0 ? Number(build.visionId) : -1);
-  const terms = equipCostTermsFor(catalog, snapshot, charId, build, learned);
+  const terms = equipCostTermsFor(stats, catalog, snapshot, charId, build, learned);
   const computed = terms ? stats.characterStats(catalog, snapshot, charId, build, terms) : stats.characterStats(catalog, snapshot, charId, build);
   return { ...learned, skillBudget: computed.skillBudget };
 }

@@ -202,3 +202,49 @@ test('Phase 1/2B: optimizer-controller drives workbench seat selection, inline p
     globalThis.document = origDoc;
   }
 });
+
+test('Workbench stock counts teammates\' unsaved drafts, worker ids never collide, and a party search skips a busy warm worker', async () => {
+  const { catalog, snapshot, wB } = makeFixture();
+  const handlers = {};
+  const workers = [];
+  class MockWorker {
+    constructor() { workers.push(this); this.sent = []; }
+    postMessage(msg) { this.lastMsg = msg; this.sent.push(msg); }
+    terminate() { this.terminated = true; }
+  }
+  const origWorker = globalThis.Worker, origDoc = globalThis.document;
+  globalThis.Worker = MockWorker;
+  globalThis.document = { addEventListener: (k, fn) => { handlers[k] = fn; }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] };
+  try {
+    const ctrl = createOptimizerController({
+      getCatalog: () => catalog, getSnapshot: () => snapshot, getEffectPlans: () => ({}), rerender: () => {}, isVisible: () => true,
+      stageParty: () => {}, equipParty: () => {}, shareParty: () => {}, workbenchUi: { ...wbUi, dropUnavailable, learnedForBuild },
+    });
+    const clickBtn = (attrs = {}, ds = {}) => handlers.click({ target: { closest: () => ({ hasAttribute: n => Boolean(attrs[n]), dataset: ds, closest: () => null }) } });
+    ctrl.render({ workbench: true });
+    await Promise.resolve();
+    const w = workers[0];
+
+    // Fina's unsaved draft takes the only Excalibur: Rain's weapon picker must not offer it.
+    ctrl.draftFor(2).weaponId = wB.id;
+    assert.equal(ctrl.stockPlans()[2].weaponId, wB.id);
+    await clickBtn({}, { wbSelectChar: '1' });
+    await clickBtn({}, { openSlot: 'weapon' });
+    assert.equal(w.lastMsg.mode, 'score-slot-choices');
+    assert.ok(!w.lastMsg.candidateIds.includes(wB.id), 'a teammate\'s draft holds the only copy');
+
+    const ids = w.sent.map(m => m.id);
+    assert.equal(new Set(ids).size, ids.length, 'every warm-worker request has its own id');
+
+    // The slot sweep is still in flight: the party search starts on a fresh worker instead of queueing.
+    await clickBtn({ 'data-solve-party': true });
+    assert.ok(w.terminated, 'busy warm worker retired');
+    const searchWorker = workers.at(-1);
+    assert.notEqual(searchWorker, w);
+    assert.ok(!ids.includes(searchWorker.lastMsg.id), 'party search id differs from earlier draft/slot ids');
+    ctrl.cancel();
+  } finally {
+    globalThis.Worker = origWorker;
+    globalThis.document = origDoc;
+  }
+});

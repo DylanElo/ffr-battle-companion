@@ -1,9 +1,14 @@
 import {renderOptimizer, partyTimeText, partyStepText, partyStepPercent} from './optimizer-ui.js?v=59';
 
-export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),getHeldPlans=()=>({}),getReserveOthers=()=>true,rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty,workbenchUi=null,getPlans=()=>getHeldPlans()||{},saveWorkbenchPlans=null,equipWorkbenchSave=null,optimizeMember=null,cancelSolo=null,getSoloBusy=()=>false,getSoloProgress=()=>'',previewUnlocks=null,getUnlocksState=()=>null,toggleRequestedEffect=null,getSuggestedBossId=()=>0,getPartyLevel=()=>1,getConstraintsHtml=()=>'',onToast=()=>{},isDesktopPicker=()=>typeof matchMedia!=='function'||matchMedia('(min-width: 900px)').matches}){
+export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),getHeldPlans=()=>({}),getReserveOthers=()=>true,rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty,workbenchUi=null,getPlans=()=>getHeldPlans()||{},saveWorkbenchPlans=null,equipWorkbenchSave=null,optimizeMember=null,cancelSolo=null,getSoloBusy=()=>false,getSoloProgress=()=>'',getSoloNote=()=>'',previewUnlocks=null,getUnlocksState=()=>null,toggleRequestedEffect=null,getSuggestedBossId=()=>0,getPartyLevel=()=>1,getConstraintsHtml=()=>'',onToast=()=>{},isDesktopPicker=()=>typeof matchMedia!=='function'||matchMedia('(min-width: 900px)').matches}){
   const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',manualPartyIds:[0,0,0,0],benchIds:[],progress:'',partyIndex:0,workbenchCharId:0,workbenchTab:'summary',diffMode:'saved-vs-draft',workbenchOpenSlot:null,slotQuery:'',slotSort:'default',abilityFilters:{q:'',kind:'all',affordable:false},preferDraftInspector:false,draftBuilds:{}};
   let result=null,busy=false,error='',worker=null,warmWorker=null,warmToken=null,nextCatalogToken=1,run=0,sourceHash='',checkpoint=null,clock=null,equipBusy=false;
   let draftEval=null,slotDeltas=null,draftEvalRun=0,slotScoreRun=0,warmCatalogObj=null;
+  // One sequence for every request on the shared warm worker, so a draft, slot sweep and party
+  // search can never carry the same id. warmJobs holds the draft/slot requests still in flight.
+  let nextRequestId=0;const warmJobs=new Set(),slotJobs=new Set();
+  // A newer sweep supersedes the older one in the worker, which then never reports it done.
+  const newRequestId=()=>++nextRequestId;
   const catalogTokens=new WeakMap(),indexesCache=new WeakMap();
   const tokenFor=cat=>{
     if(!cat || typeof cat!=='object')return null;
@@ -26,8 +31,9 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   function attachWarmHandlers(w){
     if(!w)return;
     w.onmessage=event=>{
-      if(busy)return;
       const msg=event.data || {};
+      if(msg.type==='draft-evaluated' || msg.type==='error' || msg.type==='slot-deltas' && msg.done)warmJobs.delete(msg.id);
+      if(busy)return;
       if(msg.type==='draft-evaluated' && msg.id===draftEvalRun){
         draftEval={...(draftEval || {}),...msg.result,pending:false};
         refresh();
@@ -51,7 +57,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
         else if(msg.id===slotScoreRun){slotDeltas={...(slotDeltas || {}),loading:false,done:true,error:msg.message || ''};workbenchUi?.patchSlotDeltasDOM?.(slotDeltas);}
       }
     };
-    w.onerror=()=>{if(!busy && w===warmWorker){warmWorker=null;warmToken=null;}};
+    w.onerror=()=>{if(!busy && w===warmWorker){warmWorker=null;warmToken=null;warmJobs.clear();}};
   }
   function getWarmWorker(){
     if(typeof Worker==='undefined')return null;
@@ -62,7 +68,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     return warmWorker;
   }
   function finishWorker(){busy=false;checkpoint=null;clearTimeout(clock);clock=null;worker=null;if(warmWorker)attachWarmHandlers(warmWorker);}
-  function cancel(){run++;draftEvalRun++;slotScoreRun++;const active=worker || warmWorker;if(busy && worker){worker.terminate();if(worker===warmWorker){warmWorker=null;warmToken=null;}}else if(!busy && !worker && active===warmWorker){/* keep idle warm worker */}worker=null;busy=false;checkpoint=null;clearTimeout(clock);clock=null;}
+  function cancel(){run=newRequestId();draftEvalRun=newRequestId();slotScoreRun=newRequestId();const active=worker || warmWorker;if(busy && worker){worker.terminate();if(worker===warmWorker){warmWorker=null;warmToken=null;}}else if(!busy && !worker && active===warmWorker){/* keep idle warm worker */}worker=null;busy=false;checkpoint=null;clearTimeout(clock);clock=null;}
   // The search's step, bar and clock change in place; rebuilding the page every second would disturb the player.
   function showProgress(){
     if(!isVisible())return;
@@ -107,6 +113,10 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const signature=JSON.stringify([Boolean(getReserveOthers?.()),outsidePlans(),getEffectPlans?.() || {}]);
     if(signature!==heldSignature){invalidate();heldSignature=signature;}
   }
+  // Saved plans overlaid with every unsaved Workbench draft: what each character currently holds.
+  // Stock checks skip the selected character, so this is safe to pass for any of them.
+  function stockPlans(){return {...(getPlans() || {}),...state.draftBuilds};}
+  function slotDeltasFor(charId,slotKey){return slotDeltas?.key===`${Number(charId)}:${slotKey}`?slotDeltas:null;}
   function draftFor(charId){
     syncSource();
     const id=Number(charId);
@@ -128,7 +138,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     return active[0] || state.benchIds[0] || 0;
   }
   function clearDraftEval(edited=false){
-    draftEvalRun++;
+    draftEvalRun=newRequestId();
     draftEval=draftEval?{...draftEval,pending:false,signature:'',editedSinceSearch:edited || !!draftEval.editedSinceSearch}:null;
     if(edited)state.preferDraftInspector=true;
   }
@@ -155,11 +165,11 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const sig=JSON.stringify([tokenFor(catalog),snapshot.source?.sha256,enemyId,opts.goals,opts.minHealers,opts.minProtectors,opts.difficulty,opts.mpPercent,opts.broken,opts.critical,opts.debuffOutcome,opts.incomingMode,opts.incomingDamage,opts.incomingType,opts.effectRequests,partyMembers]);
     if(draftEval?.signature===sig && !draftEval.error)return;
     const w=getWarmWorker();if(!w)return;
-    const id=++draftEvalRun;
+    const id=(draftEvalRun=newRequestId());
     draftEval={...(draftEval || {}),pending:true,signature:sig};
     try{
       const tok=tokenFor(catalog),sendCat=warmToken!==tok;
-      w.postMessage({id,mode:'evaluate-draft',catalogToken:tok,...(sendCat?{catalog}:{}),snapshot,enemyId,options:opts,partyMembers});
+      warmJobs.add(id);w.postMessage({id,mode:'evaluate-draft',catalogToken:tok,...(sendCat?{catalog}:{}),snapshot,enemyId,options:opts,partyMembers});
       warmToken=tok;
     }catch(e){draftEval={valid:false,pending:false,reason:e.message||'Could not start draft evaluation.'};}
   }
@@ -171,7 +181,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const build=draftFor(charId);
     if(!catalog || !snapshot || !build || !slotKey)return;
     const pickerModel=workbenchUi.buildWorkbenchPickerChoices({
-      catalog,snapshot,indexes,charId,draftBuild:build,plans:getPlans(),reserve:Boolean(getReserveOthers?.()),
+      catalog,snapshot,indexes,charId,draftBuild:build,plans:stockPlans(),reserve:Boolean(getReserveOthers?.()),
       slotKey:slotKey.startsWith('accessory:')?slotKey:slotKey,slotQuery:'',slotSort:'default',abilityFilters:state.abilityFilters,
     });
     const candidateIds=pickerModel.choices.map(c=>Number(c.id));
@@ -183,11 +193,11 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       return {characterId:cid,visionId:Number(d.visionId ?? -1),equipment:{visionId:Number(d.visionId ?? -1),weaponId:Number(d.weaponId ?? -1),armorId:Number(d.armorId ?? -1),accessoryIds:[...(d.accessoryIds || [])]},equippedSkillIds:[...(d.equippedSkillIds || [])]};
     });
     const w=getWarmWorker();if(!w)return;
-    const id=++slotScoreRun;
+    const id=(slotScoreRun=newRequestId());
     slotDeltas={key:`${charId}:${slotKey}`,characterId:charId,slotKey,loading:true,done:false,scored:0,total:candidateIds.length,deltas:{}};
     try{
       const tok=tokenFor(catalog),sendCat=warmToken!==tok;
-      w.postMessage({id,mode:'score-slot-choices',catalogToken:tok,...(sendCat?{catalog}:{}),snapshot,
+      for(const job of [...warmJobs])if(slotJobs.has(job)){warmJobs.delete(job);slotJobs.delete(job);}warmJobs.add(id);slotJobs.add(id);w.postMessage({id,mode:'score-slot-choices',catalogToken:tok,...(sendCat?{catalog}:{}),snapshot,
         enemyId:state.against==='general'?'general':state.enemyId,options:currentOptionsForWorker(),
         characterId:charId,baseBuild:build,partyMembers,slotKey:workerSlotKey,candidateIds,chunkSize:8});
       warmToken=tok;
@@ -199,7 +209,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     if(!cid || !build)return false;
     return workbenchUi.patchWorkbenchPickerInPlace({
       catalog:getCatalog(),snapshot:getSnapshot(),indexes:indexesFor(getCatalog()),charId:cid,draftBuild:build,
-      plans:getPlans(),reserve:Boolean(getReserveOthers?.()),slotKey:state.workbenchOpenSlot,
+      plans:stockPlans(),reserve:Boolean(getReserveOthers?.()),slotKey:state.workbenchOpenSlot,
       slotQuery:state.slotQuery,slotSort:state.slotSort,abilityFilters:state.abilityFilters,slotDeltas,
     });
   }
@@ -212,6 +222,15 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       const nextSkills=[...(d.equippedSkillIds || [])];
       const prev=Number(nextSkills[slotIndex] ?? -1);
       if(id===prev){state.workbenchOpenSlot=null;rerender();return true;}
+      if(id>0 && workbenchUi?.canEquipAbility){
+        // Same rule as the Builder: the ability must be learned and fit the AP and slot budget
+        // once this slot's current ability (and any other copy of it) is taken out.
+        let learned=null;
+        try{learned=workbenchUi.learnedForBuild?.(globalThis.CompanionStats,catalog,snapshot,charId,d);}catch{}
+        const remaining=nextSkills.filter((x,n)=>n!==slotIndex && x>0 && x!==id);
+        const why=learned?workbenchUi.canEquipAbility(id,remaining,learned,indexes):'Abilities could not be validated for this build.';
+        if(why){onToast(why);return false;}
+      }
       if(id>0){
         const dup=nextSkills.indexOf(id);
         if(dup>=0 && dup!==slotIndex)nextSkills[dup]=-1;
@@ -219,7 +238,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       while(nextSkills.length<=slotIndex)nextSkills.push(-1);
       nextSkills[slotIndex]=id;
       d.equippedSkillIds=nextSkills.filter(x=>x>0);
-      d.locks.skillIds=(d.locks?.skillIds || []).map(x=>x===prev?id:x).filter(x=>x>0);
+      d.locks.skillIds=[...new Set((d.locks?.skillIds || []).map(x=>x===prev?id:x).filter(x=>x>0))];
     }else{
       const prevId=Number(slotKey.startsWith('accessory:')?d.accessoryIds[Number(slotKey.slice(10))]:d[slotKey+'Id']);
       if(id===prevId){state.workbenchOpenSlot=null;rerender();return true;}
@@ -242,7 +261,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     }
     delete d.actionRoute;
     if(state.fixedBuilds[charId])state.fixedBuilds={...state.fixedBuilds,[charId]:structuredClone(d)};
-    state.workbenchOpenSlot=null;slotScoreRun++;slotDeltas=null;
+    state.workbenchOpenSlot=null;slotScoreRun=newRequestId();slotDeltas=null;
     clearDraftEval(true);evaluateDraft();rerender();
     return true;
   }
@@ -326,7 +345,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       return workbenchUi.renderWorkbench({
         catalog,snapshot,indexes:indexesFor(catalog),state,effectPlans:getEffectPlans(),plans:getPlans(),
         reserve:Boolean(getReserveOthers?.()),result:busyNow?checkpoint:result,busy:busyNow,
-        soloBusy:getSoloBusy(),soloProgress:getSoloProgress(),error,faces:getFaces(),canEquip:canEquip(),
+        soloBusy:getSoloBusy(),soloProgress:getSoloProgress(),soloNote:getSoloNote(),error,faces:getFaces(),canEquip:canEquip(),
         draftBuilds:state.draftBuilds,draftEval,slotDeltas,
         suggestedBossId:getSuggestedBossId(manualPartyIds),partyLevelNum:getPartyLevel(manualPartyIds),
         unlocksState:getUnlocksState(),constraintsStripHtml:getConstraintsHtml('party'),
@@ -370,6 +389,10 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       if(checkpoint){keepCompleted(message);return;}
       error=message;if(worker===warmWorker){warmWorker=null;warmToken=null;}cancel();refresh();
     };
+    // A worker still sweeping slot deltas or scoring a draft would hold the party search in its
+    // queue: retire it and start the search on a fresh worker instead.
+    if(warmJobs.size && warmWorker){try{warmWorker.terminate();}catch{}warmWorker=null;warmToken=null;}
+    warmJobs.clear();slotJobs.clear();
     try{
       if(warmWorker && warmWorker instanceof Worker){worker=warmWorker;}
       else {worker=new Worker(new URL('./optimizer-worker.js?v=83',import.meta.url));warmWorker=worker;warmToken=null;}
@@ -480,7 +503,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     }else if(workbenchUi && isVisible() && button.dataset){
       const ds=button.dataset;
       if(ds.wbSelectChar){
-        state.workbenchCharId=Number(ds.wbSelectChar);state.workbenchOpenSlot=null;slotScoreRun++;slotDeltas=null;rerender();
+        state.workbenchCharId=Number(ds.wbSelectChar);state.workbenchOpenSlot=null;slotScoreRun=newRequestId();slotDeltas=null;rerender();
       }else if(ds.wbTab){
         state.workbenchTab=ds.wbTab;if(['summary','ledger'].includes(ds.wbTab))evaluateDraft();rerender();
       }else if(ds.wbDiffMode){
@@ -505,7 +528,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
         if(state.fixedBuilds[cid])state.fixedBuilds={...state.fixedBuilds,[cid]:structuredClone(d)};
         rerender();
       }else if(button.hasAttribute('data-wb-close-picker')){
-        state.workbenchOpenSlot=null;slotScoreRun++;slotDeltas=null;rerender();
+        state.workbenchOpenSlot=null;slotScoreRun=newRequestId();slotDeltas=null;rerender();
       }else if(ds.wbPickChoice!==undefined){
         if(busy || getSoloBusy())return;
         const cid=selectedWorkbenchChar();
@@ -516,12 +539,17 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
         if(busy || getSoloBusy())return;
         const party=result?.results?.[Number(ds.wbApplyOptimized)];
         if(party?.members){
-          for(const m of party.members){
+          // Bench members are part of the optimized lineup too; keep each member's chosen command.
+          for(const m of [...party.members,...(party.benchMembers || [])]){
             const cid=Number(m.characterId),prev=draftFor(cid);
             const nextEq=structuredClone(m.equipment || {});
+            delete nextEq.recommendedActionId;delete nextEq.actionRoute;delete nextEq.actionId;
             nextEq.visionId=Number(m.visionId ?? nextEq.visionId ?? -1);
-            nextEq.equippedSkillIds=[...(m.evaluation?.equippedSkillIds || prev?.equippedSkillIds || [])];
-            nextEq.locks=prev?.locks?{...prev.locks,accessories:[...prev.locks.accessories]}:globalThis.Companion.emptyLocks((nextEq.accessoryIds || []).length);
+            nextEq.equippedSkillIds=[...(m.selectedSkillSlots ?? m.evaluation?.equippedSkillIds ?? prev?.equippedSkillIds ?? [])].map(Number).filter(x=>x>0);
+            if(Number(m.evaluation?.skillId)>0)nextEq.recommendedActionId=Number(m.evaluation.skillId);
+            const route=m.evaluation && workbenchUi?.candidateActionRoute?.(m.evaluation);
+            if(route)nextEq.actionRoute=route;
+            nextEq.locks=prev?.locks?{...prev.locks,accessories:[...prev.locks.accessories],skillIds:[...(prev.locks.skillIds || [])]}:globalThis.Companion.emptyLocks((nextEq.accessoryIds || []).length);
             state.draftBuilds[cid]=nextEq;
             if(state.fixedBuilds[cid])state.fixedBuilds[cid]=structuredClone(nextEq);
           }
@@ -551,6 +579,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
         const cname=indexesFor(getCatalog()).characters.get(cid)?.name || `#${cid}`;
         if(s?.equipment){
           state.draftBuilds[cid]=globalThis.Companion.withLocks({...structuredClone(s.equipment),equippedSkillIds:[...(s.equippedSkillIds || [])].filter(x=>x>0)},(s.equipment.accessoryIds || []).length);
+          if(state.fixedBuilds[cid])state.fixedBuilds[cid]=structuredClone(state.draftBuilds[cid]);
           clearDraftEval(true);evaluateDraft();onToast(`Reverted ${cname} to saved.`);rerender();
         }
       }else if(ds.diffRevertSlot){
@@ -563,6 +592,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
           else if(slotKey.startsWith('accessory'))d.accessoryIds[Number(slotKey.slice(9))]=s.equipment.accessoryIds?.[Number(slotKey.slice(9))] ?? -1;
           else if(slotKey==='equippedSkillIds')d.equippedSkillIds=[...(s.equippedSkillIds || [])].filter(x=>x>0);
           delete d.actionRoute;
+          if(state.fixedBuilds[cid])state.fixedBuilds[cid]=structuredClone(d);
           clearDraftEval(true);evaluateDraft();rerender();
         }
       }else if(button.hasAttribute('data-wb-save-plans')){
@@ -665,5 +695,5 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     invalidate();delete state.fixedBuilds[characterId];rerender();
     return true;
   }
-  return {render,cancel,invalidate,includeCharacter,getFixedBuild,clearFixedBuild,clearConstraint,heldGear,roster,setRosterSeat,moveRosterSeat,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy,draftFor,setDraftSlot,acceptSingleBuild,evaluateDraft,selectedWorkbenchChar,scoreSlotChoices,state};
+  return {render,cancel,invalidate,includeCharacter,getFixedBuild,clearFixedBuild,clearConstraint,heldGear,roster,setRosterSeat,moveRosterSeat,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy,draftFor,stockPlans,slotDeltasFor,setDraftSlot,acceptSingleBuild,evaluateDraft,selectedWorkbenchChar,scoreSlotChoices,state};
 }

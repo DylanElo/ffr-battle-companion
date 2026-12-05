@@ -209,7 +209,10 @@ function statDeltaText(beforeId, afterId, kind, indexes) {
   if (kind !== 'equipment' && kind !== 'visions') return '';
   const a = indexes[kind]?.get?.(Number(beforeId))?.stats || {};
   const b = indexes[kind]?.get?.(Number(afterId))?.stats || {};
-  const labels = { MaxHitPoint: 'HP', Attack: 'ATK', Defence: 'DEF', Intelligence: 'MAG', Mind: 'MDEF', Agility: 'SPD', MaxMagicPoint: 'MP' };
+  // Resonances use the native stat names; equipment uses PhysicalAttack/MagicalAttack and friends.
+  const labels = kind === 'visions'
+    ? { MaxHitPoint: 'HP', Attack: 'ATK', Defence: 'DEF', Intelligence: 'MAG', Mind: 'MDEF', Divine: 'DIV', Agility: 'SPD', MaxMagicPoint: 'MP' }
+    : { HitPoint: 'HP', PhysicalAttack: 'ATK', PhysicalDefense: 'DEF', MagicalAttack: 'MAG', MagicalDefense: 'MDEF', Divine: 'DIV', Agility: 'SPD', MagicPoint: 'MP' };
   const parts = [];
   for (const [key, label] of Object.entries(labels)) {
     const delta = num(b[key]) - num(a[key]);
@@ -306,22 +309,25 @@ export function renderDiffInspector({ baseline, candidate, baselineLabel = 'Save
   const rows = buildDiffRows(baseline?.members, candidate?.members, indexes, focusCharacterId);
   const changedCharIds = [...new Set(rows.map(r => r.cid))];
 
-  const table = rows.length ? `<div class="diff-actions-bar">
+  // Revert edits the Workbench draft back to the save, so it is offered only when the draft is
+  // the candidate column; in the Optimized comparisons it would silently discard the draft.
+  const canRevert = mode === 'saved-vs-draft';
+  const table = rows.length ? `${canRevert ? `<div class="diff-actions-bar">
     ${changedCharIds.map(cid => {
       const cname = nameOf('characters', cid, indexes) || `#${cid}`;
       return `<button type="button" class="small-btn" data-diff-revert-char="${cid}">Revert ${h(cname)} to ${h(baselineLabel)}</button>`;
     }).join('')}
-  </div>
+  </div>` : ''}
   <div class="ledger-table-wrap">
     <table class="ledger-table diff-table">
-      <thead><tr><th>Character · Slot</th><th>${h(baselineLabel)}</th><th>${h(candidateLabel)}</th><th>Stat Shift</th><th>Action</th></tr></thead>
+      <thead><tr><th>Character · Slot</th><th>${h(baselineLabel)}</th><th>${h(candidateLabel)}</th><th>Stat Shift</th>${canRevert ? '<th>Action</th>' : ''}</tr></thead>
       <tbody>
         ${rows.map(r => `<tr>
           <td><b>${h(r.cname)}</b> · ${h(r.label)}</td>
           <td class="dim">${h(r.before)}</td>
           <td><b>${h(r.after)}</b></td>
           <td class="dim small">${h(r.note || '—')}</td>
-          <td><button type="button" class="small-btn" data-diff-revert-slot="${r.cid}:${h(r.slotKey)}">Revert</button></td>
+          ${canRevert ? `<td><button type="button" class="small-btn" data-diff-revert-slot="${r.cid}:${h(r.slotKey)}">Revert</button></td>` : ''}
         </tr>`).join('')}
       </tbody>
     </table>

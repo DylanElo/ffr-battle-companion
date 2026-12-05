@@ -1,11 +1,11 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=13';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=4';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=89';
+import {createOptimizerController} from './optimizer-controller.js?v=90';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=20';
 import {shareCard, partyImage} from './share-image.js?v=12';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker, renderAbilityChoices} from './slot-ui.js?v=17';
-import {equippableAbilities, abilityLoad, canEquip, validateAbilities, validatePlannedAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft, candidateActionRoute} from './abilities.js?v=12';
+import {equippableAbilities, abilityLoad, canEquip, validateAbilities, validatePlannedAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft, candidateActionRoute} from './abilities.js?v=13';
 import {describeItem, describeAbility} from './piece-details.js?v=8';
 import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=10';
 import {renderResultExplanations} from './result-explanations.js?v=14';
@@ -15,7 +15,7 @@ import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=9';
 import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=9';
 import {encounterVariantLabels} from './encounter-labels.js?v=1';
 import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=10';
-import * as wbUi from './workbench-ui.js?v=1';
+import * as wbUi from './workbench-ui.js?v=2';
 
 const C = globalThis.Companion;
 const $ = s => document.querySelector(s);
@@ -651,9 +651,15 @@ function findUnlocks(wbOptions = null) {
   const activeChar = wbOptions?.characterId ?? ui.charId;
   if (!activeDraft || ui.deep?.busy) return;
   cancelUnlockSearch();
-  const dismissal = wbOptions?.learnedFor ? C.validPlan(catalog, snapshot, activeChar, activeDraft, plans, ui.reserve) : null;
-  const refusal = dismissal ?? (C.validPlan(catalog, snapshot, activeChar, activeDraft, plans, ui.reserve)
-    || validateAbilities(activeDraft.equippedSkillIds || [], wbOptions?.learned ?? learnedFor(activeDraft.visionId), index));
+  // Workbench previews check the Workbench's own character against teammates' unsaved drafts too.
+  const stockPlans = wbOptions ? optimizerController.stockPlans() : plans;
+  let learned = wbOptions?.learned;
+  if (learned === undefined) {
+    if (!wbOptions) learned = learnedFor(activeDraft.visionId);
+    else try { learned = learnedForBuild(globalThis.CompanionStats, catalog, snapshot, activeChar, activeDraft); } catch { learned = null; }
+  }
+  const refusal = C.validPlan(catalog, snapshot, activeChar, activeDraft, stockPlans, ui.reserve)
+    || validateAbilities(activeDraft.equippedSkillIds || [], learned, index);
   if (refusal) { ui.unlocks = {error: refusal}; render(); return; }
   const id = unlockRun, charId = activeChar, g = { ...goalFor(charId), ...(wbOptions?.scenario || {}) };
   ui.unlocks = {busy: true, progress: 'Checking your owned Resonances…'};
@@ -705,7 +711,8 @@ function deepSearch(wbOptions = null) {
   const g = shared ? { ...baseG, ...shared, assumedEffects: baseG.assumedEffects, requirements: baseG.requirements, actionId: baseG.actionId, goals: shared.goals || baseG.goals } : baseG;
   const enemyId = g.enemyId, goals = [...g.goals];
   const held = (typeof optimizerController !== 'undefined' && optimizerController.heldGear?.()) || {};
-  const reservedPlans = { ...held, ...plans };
+  // From the Workbench, teammates' unsaved drafts hold their gear as well.
+  const reservedPlans = { ...held, ...plans, ...(wbCharId ? optimizerController.stockPlans() : {}) };
   const pins = C.searchOptionsFor(draft);
   const refusal = C.checkLocks(catalog, snapshot, charId, draft, reservedPlans, ui.reserve);
   if (refusal) { ui.deep = { error: refusal, workbenchCharId: wbCharId }; render(); return; }
@@ -1278,12 +1285,14 @@ function partyPlans(members) {
 }
 const optimizerController = createOptimizerController({ getCatalog: () => catalog, getSnapshot: () => snapshot, getFaces: () => faces, rerender: () => render(), isVisible:()=>view==='party',
   getEffectPlans:effectPlans, getHeldPlans:()=>plans, getReserveOthers:()=>ui.reserve, getPlans: () => plans,
-  workbenchUi: typeof wbUi === 'undefined' ? null : { ...wbUi, dropUnavailable, learnedForBuild },
+  workbenchUi: typeof wbUi === 'undefined' ? null : { ...wbUi, dropUnavailable, learnedForBuild, canEquipAbility: canEquip, candidateActionRoute },
   getSuggestedBossId: ids => typeof suggestedBoss === 'function' ? (suggestedBoss(ids)?.id ?? 0) : 0,
   getPartyLevel: ids => typeof partyLevel === 'function' ? partyLevel(ids) : 1,
   getConstraintsHtml: mode => typeof constraintsStrip === 'function' ? constraintsStrip(mode) : '',
   getSoloBusy: () => Boolean(ui.deep?.busy),
   getSoloProgress: () => ui.deep?.progress || '',
+  // A Workbench solo search that refused (lock conflict) or found nothing explains why there.
+  getSoloNote: () => ui.deep && !ui.deep.busy && ui.deep.workbenchCharId ? (ui.deep.error || ui.deep.note || '') : '',
   cancelSolo: () => cancelDeep(),
   getUnlocksState: () => ui.unlocks,
   onToast: msg => toast(msg),
@@ -1292,7 +1301,7 @@ const optimizerController = createOptimizerController({ getCatalog: () => catalo
     deepSearch({ characterId: cid, build, scenario: scen });
   },
   previewUnlocks: (cid, build, scen) => {
-    findUnlocks({ characterId: cid, build, scenario: scen, learnedFor });
+    findUnlocks({ characterId: cid, build, scenario: scen });
   },
   toggleRequestedEffect: (cid, status, checked) => {
     const selected = new Set(goalFor(cid).assumedEffects);
@@ -1300,14 +1309,18 @@ const optimizerController = createOptimizerController({ getCatalog: () => catalo
     setGoal(cid, { assumedEffects: [...selected] });
   },
   saveWorkbenchPlans: batch => {
+    // Stage the whole batch before validating, so a swap between two batch members is checked
+    // against both new builds rather than against whichever member happens to be validated first.
     const merged = { ...plans };
-    for (const [idStr, build] of Object.entries(batch)) {
-      const id = Number(idStr);
-      const saved = snapshot.characters.find(c => c.id === id);
-      const clean = { ...structuredClone(build), equippedSkillIds: [...(build.equippedSkillIds || [])].filter(x => x > 0) };
+    const staged = Object.entries(batch).map(([idStr, build]) => [Number(idStr),
+      { ...structuredClone(build), equippedSkillIds: [...(build.equippedSkillIds || [])].filter(x => x > 0) }]);
+    for (const [id, clean] of staged) merged[id] = clean;
+    for (const [id, clean] of staged) {
       const prob = C.validPlan(catalog, snapshot, id, clean, merged, ui.reserve);
       if (prob) { toast(`${name('characters', id)}: ${prob}`); return false; }
-      merged[id] = clean;
+    }
+    for (const [id, clean] of staged) {
+      const saved = snapshot.characters.find(c => c.id === id);
       if (saved && sameDraft(clean, saved.equipment, saved)) delete merged[id];
     }
     cancelDeep(); ui.deep = null;
@@ -1615,26 +1628,37 @@ function render() {
       if (host.innerHTML) host.innerHTML = '';
       host.dataset.slot = '';
       picker = null;
-    } else if (!picker || !picker.open || host.dataset.slot !== wantKey) {
-      const pickerScroll = picker?.scrollTop || 0;
-      if (wbMobileOpen) {
-        const wbChar = optimizerController.selectedWorkbenchChar();
-        const wbDraft = optimizerController.draftFor(wbChar);
-        const body = wbChar && wbDraft ? wbUi.renderDockedPicker({
-          catalog, snapshot, indexes: index, charId: wbChar, draftBuild: wbDraft, plans, reserve: ui.reserve,
-          slotKey: optimizerController.state.workbenchOpenSlot, slotQuery: optimizerController.state.slotQuery,
-          slotSort: optimizerController.state.slotSort, abilityFilters: optimizerController.state.abilityFilters, slotDeltas: null,
-        }) : '';
-        host.innerHTML = body ? `<dialog class="window slot-picker" id="slot-picker" aria-label="Choose a piece">${body.replace('data-wb-close-picker', 'data-close-picker')}</dialog>` : '';
+    } else {
+      // The docked Workbench picker has no in-place patcher on narrow screens: rebuild its body
+      // whenever the query, sort, filters, stock or combat deltas change, keeping the dialog open.
+      const wbChar = wbMobileOpen ? optimizerController.selectedWorkbenchChar() : 0;
+      const wbDraft = wbChar ? optimizerController.draftFor(wbChar) : null;
+      const wbBody = wbChar && wbDraft ? wbUi.renderDockedPicker({
+        catalog, snapshot, indexes: index, charId: wbChar, draftBuild: wbDraft, plans: optimizerController.stockPlans(wbChar), reserve: ui.reserve,
+        slotKey: optimizerController.state.workbenchOpenSlot, slotQuery: optimizerController.state.slotQuery,
+        slotSort: optimizerController.state.slotSort, abilityFilters: optimizerController.state.abilityFilters,
+        slotDeltas: optimizerController.slotDeltasFor(wbChar, optimizerController.state.workbenchOpenSlot),
+      }).replace('data-wb-close-picker', 'data-close-picker') : '';
+      if (picker?.open && host.dataset.slot === wantKey) {
+        if (wbMobileOpen && wbBody && wbBody !== lastDockedPickerBody) {
+          const scroll = picker.scrollTop; picker.innerHTML = wbBody; picker.scrollTop = scroll;
+          lastDockedPickerBody = wbBody;
+        }
       } else {
-        host.innerHTML = buildSlotPickerMarkup();
-      }
-      host.dataset.slot = wantKey;
-      picker = $('#slot-picker');
-      if (picker) {
-        if (!picker.open) picker.showModal();
-        if (!wbMobileOpen && $('#slot-q')) { $('#slot-q').value = ui.slotQ; filterPicker(); }
-        picker.scrollTop = pickerScroll;
+        const pickerScroll = picker?.scrollTop || 0;
+        if (wbMobileOpen) {
+          host.innerHTML = wbBody ? `<dialog class="window slot-picker" id="slot-picker" aria-label="Choose a piece">${wbBody}</dialog>` : '';
+          lastDockedPickerBody = wbBody;
+        } else {
+          host.innerHTML = buildSlotPickerMarkup();
+        }
+        host.dataset.slot = wantKey;
+        picker = $('#slot-picker');
+        if (picker) {
+          if (!picker.open) picker.showModal();
+          if (!wbMobileOpen && $('#slot-q')) { $('#slot-q').value = ui.slotQ; filterPicker(); }
+          picker.scrollTop = pickerScroll;
+        }
       }
     }
   }
@@ -1853,9 +1877,11 @@ document.addEventListener('click', e => {
     }
     if (key === 'outside-plans') {
       if (blockedByPartySearch()) return;
-      go(() => { view = 'characters'; scrollTo({ top: 0 }); });
-      const opts = document.querySelector('details.roster-options');
-      if (opts) opts.open = true;
+      // go() may defer the update into a View Transition: open the panel once that render ran.
+      go(() => {
+        view = 'characters'; scrollTo({ top: 0 });
+        queueMicrotask(() => { const opts = document.querySelector('details.roster-options'); if (opts) opts.open = true; });
+      });
       return;
     }
     if (!ui.charId || blockedByBuild()) return;
