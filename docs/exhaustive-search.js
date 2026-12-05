@@ -2,6 +2,7 @@
 (function(root) {
   'use strict';
   const C=typeof module!=='undefined'?require('./core.js'):root.Companion;
+  const P=typeof module!=='undefined'?require('./passives.js'):root.CompanionPassives;
   const S=typeof module!=='undefined'?require('./stats.js'):root.CompanionStats;
   const Search=typeof module!=='undefined'?require('./search.js'):root.CompanionSearch;
   const positive=id=>Number.isSafeInteger(Number(id)) && Number(id)>0;
@@ -97,7 +98,7 @@
     yield* next();
   }
 
-  function* abilityAssignments(pool,pins,preferred,savedSkills,budget,slots,progress) {
+  function* abilityAssignments(pool,pins,preferred,savedSkills,budget,slots,progress,budgetFor=null) {
     const byId=new Map(pool.map(row=>[row.id,row]));
     if(pins.some(id=>!byId.has(id)) || pins.length>slots)return;
     // Physical active command positions are read as membership/count. Passive-bearing source order
@@ -108,8 +109,9 @@
     const cost=id=>byId.get(id).cost;
     function fits(order) {
       if(order.length>slots || new Set(order).size!==order.length || pins.some(id=>!order.includes(id)))return false;
+      const limit=budgetFor?budgetFor(order):budget;
       let used=0;
-      for(const id of order){if(!byId.has(id))return false;used+=cost(id);if(used>budget)return false;}
+      for(const id of order){if(!byId.has(id))return false;used+=cost(id);if(used>limit)return false;}
       return true;
     }
     const orderKey=order=>simpleCosts?order.slice().sort((a,b)=>a-b).join(',')+'|'+
@@ -122,14 +124,16 @@
     function* visit(start,spent) {
       progress();
       if(simpleCosts && spent>budget)return;
-      const variable=simpleCosts?selected.filter(id=>byId.get(id).source):selected;
-      for(const permutation of orders(variable)){
-        if(!simpleCosts)progress();
-        let index=0;
-        const order=simpleCosts?selected.map(id=>byId.get(id).source?permutation[index++]:id):permutation;
-        if(!simpleCosts && !fits(order))continue;
-        const key=orderKey(order);
-        if(key!==seedKey)yield {ids:order,matchesSavedSkills:key===savedKey};
+      if(!simpleCosts || !budgetFor || spent<=budgetFor(selected)){
+        const variable=simpleCosts?selected.filter(id=>byId.get(id).source):selected;
+        for(const permutation of orders(variable)){
+          if(!simpleCosts)progress();
+          let index=0;
+          const order=simpleCosts?selected.map(id=>byId.get(id).source?permutation[index++]:id):permutation;
+          if(!simpleCosts && !fits(order))continue;
+          const key=orderKey(order);
+          if(key!==seedKey)yield {ids:order,matchesSavedSkills:key===savedKey};
+        }
       }
       if(selected.length===slots)return;
       for(let i=start;i<optional.length;i++){
@@ -225,9 +229,17 @@
       }
       // characterStats memoizes gear by snapshot identity. Retire that cache in bounded batches.
       let statSnapshot={...snapshot},statsLookups=0;
+      const isEquipCostTerm=term=>['statFlat','statPercent','statScale'].includes(term.kind) && S.normalize(term.parameter)==='EquipCost';
+      const equipCostTermsFor=occ=>P && occ.length?P.analyze(catalog,ids(occ),{passiveIdOccurrences:occ}).terms.filter(isEquipCostTerm):[];
+      const dynamicEquipCostIds=new Set();
+      if(P)for(const row of [...(catalog.passives || []),...spirits.values()]){
+        const occ=row.grants?.passiveIds || (passiveIds.has(Number(row.id))?[Number(row.id)]:[]);
+        if(equipCostTermsFor(occ).length)dynamicEquipCostIds.add(Number(row.id));
+      }
       for(const id of visions){
         visionId=id;
         const {learned,learnedIds,pool,holdsPins}=domainFor(id);
+        const poolDynamic=pool.map(row=>row.id).filter(skillId=>dynamicEquipCostIds.has(skillId));
         checkIds([...learnedIds,...learned.freeActiveIds,...learned.alwaysPassiveIds]);
         for(const spirit of learned.masterSkillIds){
           const grants=spirits.get(spirit)?.grants;
@@ -238,9 +250,26 @@
           for(const pieces of domain.layouts()){
             const equipment={...pieces,visionId};
             if(++statsLookups>128){statSnapshot={...snapshot};statsLookups=1;}
-            const {skillBudget,maxSkillSlots}=S.characterStats(catalog,statSnapshot,characterId,equipment);
+            const baseOcc=S.passiveIdOccurrences(catalog,learned.alwaysPassiveIds,equipment,[]);
+            const baseTerms=equipCostTermsFor(baseOcc);
+            const {skillBudget:baseBudget,maxSkillSlots}=S.characterStats(catalog,statSnapshot,characterId,equipment,baseTerms);
+            let upperBudget=baseBudget,budgetFor=null;
+            if(poolDynamic.length){
+              const upperOcc=S.passiveIdOccurrences(catalog,learned.alwaysPassiveIds,equipment,poolDynamic);
+              const upperTerms=equipCostTermsFor(upperOcc).filter(t=>Number(t.value)>0 || baseTerms.some(b=>b.effectId===t.effectId));
+              upperBudget=Math.max(baseBudget,S.characterStats(catalog,statSnapshot,characterId,equipment,upperTerms).skillBudget);
+              const budgetCache=new Map([['',baseBudget]]);
+              budgetFor=order=>{
+                const key=order.filter(skillId=>dynamicEquipCostIds.has(skillId)).sort((a,b)=>a-b).join(',');
+                if(!budgetCache.has(key)){
+                  const occ=S.passiveIdOccurrences(catalog,learned.alwaysPassiveIds,equipment,order);
+                  budgetCache.set(key,S.characterStats(catalog,statSnapshot,characterId,equipment,equipCostTermsFor(occ)).skillBudget);
+                }
+                return budgetCache.get(key);
+              };
+            }
             gear++;
-            for(const {ids:assignment,matchesSavedSkills} of abilityAssignments(pool,pins,preferredSkills,saved.equippedSkillIds || [],skillBudget,maxSkillSlots,()=>report('Ability assignments'))){
+            for(const {ids:assignment,matchesSavedSkills} of abilityAssignments(pool,pins,preferredSkills,saved.equippedSkillIds || [],upperBudget,maxSkillSlots,()=>report('Ability assignments'),budgetFor)){
               const evaluation=evaluateFixed({characterId,visionId,equipment,equippedSkillIds:assignment,matchesSavedSkills,lockedSkillIds:pins,exhaustiveActions:true,
                 assignmentProgress:detail=>status('Action policies',detail),
                 onSearchProgress:part=>{

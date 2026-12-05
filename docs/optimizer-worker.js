@@ -34,7 +34,7 @@ function supportLoadouts(catalog,model,goals=['damage']){
       const term=effect && typeof CompanionPassives!=='undefined'?CompanionPassives.decode(effect):null;
       const offense=['damagePercent','critRatePercent','breakPercent','statPercent'].includes(term?.kind);
       const defense=['allReductionPercent','physicalReductionPercent','magicReductionPercent'].includes(term?.kind);
-      const relevant=offense && goals.some(goal=>['damage','break','support'].includes(goal)) ||
+      const relevant=offense && goals.some(goal=>['damage','stagger','break','support'].includes(goal)) ||
         defense && goals.some(goal=>['durability','protection'].includes(goal));
       values.set(row.effectId,relevant?Math.abs(term.value) || 1:0);
     }
@@ -174,8 +174,9 @@ function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssi
       for(const host of roster){
         const native=hosts.get(host.id);
         const magicFirst=(native.stats?.Intelligence || 0)>(native.stats?.Attack || 0);
-        const damageGoal=Companion.priorityGoal(catalog,magicFirst?['MagicalAttack','PhysicalAttack','Agility','MagicPoint']:
-          ['PhysicalAttack','MagicalAttack','Agility','MagicPoint']);
+        const damageGoal=Companion.priorityGoal(catalog,
+          magicFirst?['MagicalAttack','Agility','MagicPoint','PhysicalAttack']:['PhysicalAttack','Agility','MagicPoint','MagicalAttack'],
+          [1,0.4,0.25,0.2]);
         const openers=new Map(catalog.equipment.map(item=>[item.id,model.requestedPassives(host.id,item.passiveIds || []).filter(s=>!s.blockedReason)]));
         function chooseGear(available,goal=gearGoal,extra=new Set()) {
           const gear={weaponId:-1,armorId:-1,accessoryIds:[]},covered=new Set();
@@ -293,7 +294,11 @@ function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssi
       const gears=extra.size && plan.commandPlan?[gearOptions.withGrant(extra),...gearOptions.variants]:gearOptions.variants;
       for(const gear of gears){
         const {visionId}=plan,equipment={...gear,visionId};
-        const base=CompanionStats.characterStats(catalog,progressionSnapshot,characterId,equipment,[]);
+        const equipOcc=typeof CompanionStats.passiveIdOccurrences==='function'
+          ?CompanionStats.passiveIdOccurrences(catalog,model.prep(characterId,visionId).borrowed,equipment,[]):[];
+        const equipTerms=typeof CompanionPassives!=='undefined' && equipOcc.length
+          ?CompanionPassives.analyze(catalog,[...new Set(equipOcc)],{passiveIdOccurrences:equipOcc}).terms:[];
+        const base=CompanionStats.characterStats(catalog,progressionSnapshot,characterId,equipment,equipTerms);
         const gearPassives=new Set(Companion.equipmentIds(equipment).flatMap(id=>items.get(id)?.passiveIds || []));
         const skills=[];let room=base.skillBudget;
         for(const id of plan.sourceIds){

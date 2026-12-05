@@ -67,19 +67,21 @@
     if (reason) { state.truncated=true;state.reasons.add(reason);return true; }
     return false;
   }
-  function evaluateOne(state, callbacks, characterId, visionId, equipment, baseline=false, abilitySeed) {
+  function evaluateOne(state, callbacks, characterId, visionId, equipment, baseline=false, abilitySeed, evalOptions=state.options) {
+    const locks=evalOptions.locks?.skillIds?.length?evalOptions.locks.skillIds.join(','):'';
     const key = `${characterId}:${visionId}:${keyOf(equipment)}`;
     if(abilitySeed && !state.routeCaches.has(abilitySeed))state.routeCaches.set(abilitySeed,new Map());
     const cache=abilitySeed?state.routeCaches.get(abilitySeed):state.cache;
-    const cacheKey=key+(baseline && state.options.jointOptimization?':seed':':scored');
+    const mode=evalOptions.jointOptimization?(baseline?':seed':':scored'):':fixed';
+    const cacheKey=`${key}${mode}${callbacks.quickSearch?':quick':''}${locks?`:pins=${locks}`:''}`;
     const cached=cache.get(cacheKey);
     if (cache.has(cacheKey)) return cached;
-    if (stopped(state) && !(baseline && state.evaluations===0 && state.options.maxEvaluations>0)) return cached || null;
+    if (stopped(state) && !(baseline && state.evaluations===0 && evalOptions.maxEvaluations>0)) return cached || null;
     state.evaluations++;
-    const args={characterId,visionId,equipment,enemy:callbacks.enemy,options:state.options,
+    const args={characterId,visionId,equipment,enemy:callbacks.enemy,options:evalOptions,
       // Establish a legal incumbent with a finite seed allowance before the full combination passes.
       ...(baseline?{jointAbilityBudget:4}:{}),
-      ...(state.options.locks?.skillIds?.length?{lockedSkillIds:state.options.locks.skillIds}:{})};
+      ...(locks?{lockedSkillIds:evalOptions.locks.skillIds}:{})};
     const evaluation=abilitySeed?callbacks.evaluateGear(args,abilitySeed):callbacks.evaluate(args);
     callbacks.evaluationDone?.(state.evaluations,visionId);
     if (!evaluation || evaluation.valid===false || !Number.isFinite(Number(evaluation.score))) {
@@ -228,7 +230,7 @@
     const specialists=new Map();
     const requests=Object.entries(options.effectRequests || {}).filter(([,statuses])=>Array.isArray(statuses) && statuses.length);
     const evaluateLayout=(gear,seed=false,policy)=>{
-      const member=evaluateOne(state,callbacks,saved.id,gear.visionId,gear,seed,policy);
+      const member=evaluateOne(state,callbacks,saved.id,gear.visionId,gear,seed,policy,options);
       if(!member || options.partySize===1)return member;
       const alternatives=member.evaluation.roleAlternatives || [];
       for(const evaluation of requests.length?[member.evaluation,...alternatives]:alternatives){
@@ -353,7 +355,7 @@
       // Reopen the joint ability search on the leading gear before it enters the party pool.
       const abilitySeed=callbacks.evaluateGear && options.jointOptimization && Array.isArray(best?.evaluation.equippedSkillIds) &&
         (options.partySize===1 || allowance>2)?best.evaluation:null;
-      const recheckGear=abilitySeed && options.partySize>1;
+      const recheckGear=Boolean(abilitySeed);
       const jointTrials=abilitySeed && allowance>2?Math.min(5,Math.floor(allowance/3)):
         !abilitySeed && options.jointOptimization && best && allowance>0?1:0;
       const perLoadoutBudget=allowance-jointTrials;
@@ -370,7 +372,8 @@
         visitedLayouts.add(trial);
         attempts++;
         let candidate=evaluateLayout(equip,false,abilitySeed);
-        if(!candidate && recheckGear && !stopped(state))candidate=evaluateLayout(equip);
+        if(!candidate && recheckGear && !stopped(state) && !callbacks.visionExpired?.())
+          candidate=evaluateLayout(equip,options.partySize===1);
         local.set(key,candidate);
         if (candidate && (!best || compareCandidates(candidate,best)<0)) best=candidate;
         return true;
@@ -1031,13 +1034,15 @@
           const perVision=manual?Math.min(120,options.perLoadoutBudget):4;
           const ordinaryOptions={...options,visionIds,perLoadoutBudget:perVision,
             maxEvaluations:Math.min(limit,state.evaluations+(manual?visionIds.length*(perVision+4):12))};
-          const ordinaryState={...state,options:ordinaryOptions,reasons:new Set(),truncated:false};
+          const ordinaryState={...state,options:ordinaryOptions,cache:new Map(),routeCaches:new WeakMap(),reasons:new Set(),truncated:false};
           const quick=args=>({...args,quickSearch:true,jointAbilityBudget:manual?12:4});
-          const ordinary={...callbacks,evaluate:args=>callbacks.evaluate(quick(args)),
+          const ordinary={...callbacks,quickSearch:true,evaluate:args=>callbacks.evaluate(quick(args)),
             evaluateGear:callbacks.evaluateGear && ((args,seed)=>callbacks.evaluateGear(quick(args),seed)),supportAssignments:null,supportGearIds:null};
           portfolio.push(...buildCandidates(catalog,snapshot,id,ordinary,
             ordinaryOptions,available,ordinaryState));
           state.evaluations=ordinaryState.evaluations;
+          if(ordinaryState.truncated)state.truncated=true;
+          for(const reason of ordinaryState.reasons)state.reasons.add(reason);
         }
         const unique=new Map();
         for(const row of portfolio){
@@ -1115,7 +1120,7 @@
       if(members.every(Boolean)) {
         const warning=validateParty(catalog,snapshot,members,options);
         const scored=partyScore(members);
-        if(scored){baseline={members,...scored,valid:!warning,warning};if(!warning)checkpoint(baseline);}
+        if(scored){baseline={members,...scored,stock:stockFor(baselineIds),estimated:false,valid:!warning,warning};if(!warning)checkpoint(baseline);}
       }
     }
     // Keep the best route to each required role count through both cheap and simulated pruning.
@@ -1136,7 +1141,7 @@
       }
       return kept;
     };
-    const trialLimit=focused?5:options.jointOptimization?Math.min(options.beamWidth*3,Math.max(1,Math.ceil(options.maxEvaluations/Math.max(1,teams.length*options.partySize)))):Infinity;
+    const trialLimit=focused?Math.min(options.beamWidth,Math.max(5,Math.ceil(options.maxEvaluations/Math.max(1,teams.length*options.partySize)))):options.jointOptimization?Math.min(options.beamWidth*3,Math.max(1,Math.ceil(options.maxEvaluations/Math.max(1,teams.length*options.partySize)))):Infinity;
     const providerKeys=new WeakMap(),supportProfiles=new WeakMap();
     const potentialSources=members=>{
       const keys=new Set();
@@ -1256,31 +1261,51 @@
           }
           if(manualSearch && depth+1<order.length){
             // Save a trial for the allocation that leaves the strongest plausible teammates.
-            // A small individual upgrade can consume the only copy another member depends on.
+            // Claim items and Resonances sequentially across remaining teammates so two slots
+            // cannot double-count the same single-copy gear or Vision.
             const remaining=order.slice(depth+1);
             let best=null,bestTotal=-Infinity;
             for(const entry of next){
               let total=entry.score;
+              const used=new Map(entry.used),visions=new Set(entry.visions);
               for(const id of remaining){
-                const fit=byScore.get(id).find(member=>canAdd(entry,member));
+                const fit=byScore.get(id).find(member=>{
+                  if(member.visionId>0 && visions.has(member.visionId))return false;
+                  for(const [itemId,n] of countsFor(member))if((used.get(itemId)||0)+n>(stock.get(itemId)||0))return false;
+                  return true;
+                });
                 if(!fit){total=-Infinity;break;}
                 total+=fit.score;
+                if(fit.visionId>0)visions.add(fit.visionId);
+                for(const [itemId,n] of countsFor(fit))used.set(itemId,(used.get(itemId)||0)+n);
               }
               if(total>bestTotal){best=entry;bestTotal=total;}
             }
             if(best)chosen.add(best);
           }
-          for(const row of roleLimit(next,Math.min(trialLimit,options.beamWidth))){
-            if(chosen.size>=trialLimit)break;chosen.add(row);
+          // Reserve shortlist slots for distinct Resonance and role profiles before roleLimit fills the rest.
+          const diversityReserve=trialLimit>=4?Math.max(1,Math.floor(trialLimit/3)):0;
+          const roleQuota=Math.max(chosen.size,trialLimit-diversityReserve);
+          for(const row of roleLimit(next,Math.min(roleQuota,options.beamWidth))){
+            if(chosen.size>=roleQuota)break;chosen.add(row);
           }
-          // Test different Resonance and role combinations alongside the highest estimates.
+          // Prefer distinct role combinations first, then distinct Resonance and role combinations.
+          const roleSig=entry=>entry.members.map(m=>m.roles.slice().sort().join(',')).join('|');
           const profile=entry=>entry.members.map(m=>m.visionId+'/'+m.roles.join(',')).join('|');
+          const roleSigs=new Set([...chosen].map(roleSig));
           for(const entry of chosen)profiles.add(profile(entry));
+          for(const entry of next){
+            if(chosen.size>=trialLimit)break;
+            const sig=roleSig(entry);
+            if(!roleSigs.has(sig)){chosen.add(entry);roleSigs.add(sig);profiles.add(profile(entry));}
+          }
           for(const entry of next){
             if(chosen.size>=trialLimit)break;
             const key=profile(entry);
             if(!profiles.has(key)){chosen.add(entry);profiles.add(key);}
-            if(chosen.size>=trialLimit)break;
+          }
+          for(const row of roleLimit(next,Math.min(trialLimit,options.beamWidth))){
+            if(chosen.size>=trialLimit)break;chosen.add(row);
           }
           for(const entry of next){if(chosen.size>=trialLimit)break;chosen.add(entry);}
           trials=[...chosen];

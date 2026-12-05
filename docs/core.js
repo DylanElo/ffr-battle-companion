@@ -28,12 +28,13 @@
   const priorityStats = ['PhysicalAttack','MagicalAttack','PhysicalDefense','MagicalDefense','HitPoint','Agility','Divine','MagicPoint'];
   // Combine several stats fairly: each is scaled by the best single bonus any equipment gives,
   // so "+60 ATK" and "+60 DEF" only tie when both are equally close to their own maximum.
-  function priorityGoal(catalog, keys) {
+  function priorityGoal(catalog, keys, ratios = []) {
     const weights = {};
-    for (const key of keys) {
+    keys.forEach((key, index) => {
       const top = Math.max(1, ...(catalog.equipment || []).map(e => Number(e.stats?.[key]) || 0));
-      weights[key] = 100 / top;
-    }
+      const ratio = Number(ratios[index]);
+      weights[key] = (100 / top) * (Number.isFinite(ratio) && ratio > 0 ? ratio : 1);
+    });
     return {weights};
   }
   function kitSkill(s){
