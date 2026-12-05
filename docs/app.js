@@ -118,6 +118,10 @@ export function loadSnapshot(parsed, file = null) {
   optimizerController.cancel();cancelDeep();ui.deep=null;warmCandidate=null;pending=null;snapshot=parsed;saveFile=file;error();
   ui.saveRead = null; ui.saveDownloaded = false;
   ui.plansSessionOnly = false;
+  ui.reserve = true; ui.handoff = null; ui.unlocks = null; ui.openSlot = null; ui.slotQ = '';
+  ui.abilityFilters = { q: '', kind: 'all', affordable: false };
+  ui.characterSearchMethod = 'standard'; ui.characterSearchMs = 0;
+  if (typeof defaultFinderState === 'function') ui.finder = defaultFinderState();
   const stored = readWorkspace(browserStorage(), snapshot.source.sha256);
   // Restoring a plan must not discard gear sharing chosen before reload; the editor shows reservation conflicts.
   restorePlans(stored);
@@ -1133,7 +1137,7 @@ function partyPlans(members) {
   return next;
 }
 const optimizerController = createOptimizerController({ getCatalog: () => catalog, getSnapshot: () => snapshot, getFaces: () => faces, rerender: () => render(), isVisible:()=>view==='party',
-  getEffectPlans:effectPlans, getHeldPlans:()=>plans,
+  getEffectPlans:effectPlans, getHeldPlans:()=>plans, getReserveOthers:()=>ui.reserve,
   stageParty: members => {
     const next = partyPlans(members);
     const changes = [];
@@ -1155,12 +1159,23 @@ const optimizerController = createOptimizerController({ getCatalog: () => catalo
     }
     if (changes.length && !window.confirm(['Apply these changes to your saved plans?', ...changes].join('\n\n'))) return;
     cancelDeep(); ui.deep = null;
-    plans = next; ui.reserve = false; ui.charId = members[0].characterId;
+    plans = next; ui.charId = members[0].characterId;
     const stored = storePlans();
     setDraft(next[ui.charId]); view = 'characters'; scrollTo({ top: 0 });
     if (stored) toast('Party planned. You can adjust their gear here.');
   },
-  canEquip: () => !!saveFile, equipParty: (members,activeIds) => applyPlans(partyPlans(members),activeIds), shareParty });
+  canEquip: () => !!saveFile, equipParty: (members,activeIds) => {
+    const combined = partyPlans(members);
+    const omitted = [];
+    for (const [id, plan] of Object.entries(plans || {})) {
+      if (combined[id]) continue;
+      const reason = C.validPlan(catalog, snapshot, Number(id), plan, combined, false);
+      if (reason) omitted.push(`${name('characters', id)}: ${reason}`);
+      else combined[id] = plan;
+    }
+    if (omitted.length && !window.confirm(['Some kept plans outside this party cannot be equipped alongside it and will be omitted:', ...omitted].join('\n\n'))) return Promise.resolve();
+    return applyPlans(combined, activeIds);
+  }, shareParty });
 
 // Copies a picture of the party for Discord in the chosen shape. A single build is already compact, so it stays wide.
 // Browsers without image clipboard support get it as a download instead.
@@ -1335,7 +1350,16 @@ function openAddress(hash) {
   else view = page;
   return true;
 }
-addEventListener('popstate', () => { if (catalog) go(() => { ui.openSlot = null; if (!openAddress(location.hash)) view = 'party'; }); });
+addEventListener('popstate', () => {
+  if (!catalog) return;
+  if (location.hash === '#character-loadout' && view === 'characters') {
+    const loadout = document.getElementById('character-loadout');
+    loadout?.scrollIntoView?.({ block: 'start' });
+    loadout?.focus?.({ preventScroll: true });
+    return;
+  }
+  go(() => { ui.openSlot = null; if (!openAddress(location.hash)) view = 'party'; });
+});
 // Leaving the page drops the loaded save, so warn while work would be lost with it.
 addEventListener('beforeunload', e => {
   if (ui.deep?.busy || ui.unlocks?.busy || optimizerController.isBusy() || ui.plansSessionOnly) { e.preventDefault(); e.returnValue = ''; }
@@ -1485,6 +1509,12 @@ document.addEventListener('click', e => {
     return;
   }
   if (t.dataset.picture) { setPicture(t.dataset.picture); render(); return; }
+  if ('focusLoadout' in t.dataset) {
+    const loadout = document.getElementById('character-loadout');
+    loadout?.scrollIntoView?.({ block: 'start' });
+    loadout?.focus?.({ preventScroll: true });
+    return;
+  }
   if (t.dataset.planEffects) {
     const id = Number(t.dataset.planEffects), goal = goalFor(id);
     if (!draft || id!==ui.charId || ui.deep?.busy || blockedByPartySearch()) return;
@@ -1761,7 +1791,7 @@ document.addEventListener('change', e => {
   if (t.id === 'build-character') { switchBuildCharacter(Number(t.value)); return; }
   if (t.id === 'catalog-file') { if (t.files[0]) changeCatalog(t.files[0]); return; }
   if (t.id === 'import-plans') { const file = t.files[0]; t.value = ''; if (file && !blockedByBuild()) importPlans(file); return; }
-  if (t.matches('[data-pick], #pick')) { if (t.files[0]) loadSave(t.files[0]); return; }
+  if (t.matches('[data-pick], #pick')) { const file = t.files[0]; t.value = ''; if (file) loadSave(file); return; }
   if (t.id === 'workspace-source') { ui.transferHash = t.value; return; }
   if (t.id === 'ability-kind' || t.id === 'ability-affordable') {
     ui.abilityFilters[t.id === 'ability-kind' ? 'kind' : 'affordable'] = t.id === 'ability-kind' ? t.value : t.checked;
@@ -1830,7 +1860,14 @@ const ready = (async () => {
     let next = builtInCatalog, record = null;
     try {
       record = await readInstalledCatalog();
-      if (record) next = mergeInstalledCatalog(builtInCatalog, record.overlay);
+      if (record) {
+        try { next = mergeInstalledCatalog(builtInCatalog, record.overlay); }
+        catch {
+          record = null;
+          await writeInstalledCatalog(null).catch(() => {});
+          catalogMessage = 'The previously installed catalog was incompatible with this update and has been cleared. The built-in catalog is active.';
+        }
+      }
     } catch {
       catalogMessage = 'The saved catalog could not be loaded. The built-in catalog is active. You can import the file again.';
       record = null;
@@ -1839,6 +1876,7 @@ const ready = (async () => {
     openAddress(location.hash);
     document.body.classList.add('entering');
     render();
+    if (catalogMessage) toast(catalogMessage);
     setTimeout(() => document.body.classList.remove('entering'), 900);
   } catch (e) { error(e.message); $('#app').innerHTML = ''; throw e; }
 })();

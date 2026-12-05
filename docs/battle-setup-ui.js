@@ -20,7 +20,7 @@ export function characterBattleSetup({character, choices, opening, selected, bus
   const groups = [['ally', 'Buffs on ' + character.name], ['enemy', 'Debuffs on the enemy']];
   return `<section class="character-team-build" aria-label="${h(character.name)}’s selected build">
     <div class="character-team-heading"><div><h3>Selected build</h3>${heldLabel?`<p class="small">${h(heldLabel)}</p>`:''}
-      ${loadout ? `<p class="selected-loadout">${h(loadout.vision)} · ${h(loadout.weapon)} · ${h(loadout.abilityCount)} equipped ${loadout.abilityCount === 1 ? 'ability' : 'abilities'}${loadout.action ? ' · ' + h(loadout.action) : ''}</p><a class="small" href="#character-loadout">View gear and abilities</a>` : ''}
+      ${loadout ? `<p class="selected-loadout">${h(loadout.vision)} · ${h(loadout.weapon)} · ${h(loadout.abilityCount)} equipped ${loadout.abilityCount === 1 ? 'ability' : 'abilities'}${loadout.action ? ' · ' + h(loadout.action) : ''}</p><button type="button" class="ghost small" data-focus-loadout>View gear and abilities</button>` : ''}
     </div><button type="button" data-plan-effects="${h(character.id)}" data-key="handoff-${h(character.id)}" title="Keep this character’s loadout when building your party" ${problem?'aria-describedby="handoff-problem"':''} ${busy || problem ? 'disabled' : ''}>Keep build for party</button></div>
     ${problem?`<p id="handoff-problem" class="note">${h(problem)}</p>`:''}
     ${scenarioNote?`<p class="small">${h(scenarioNote)}</p>`:''}

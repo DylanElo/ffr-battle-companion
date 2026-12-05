@@ -2,16 +2,27 @@
 async function catalogTransaction(mode, operation) {
   const db = await new Promise((resolve, reject) => {
     const request = indexedDB.open('ffr-companion-game-data', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('catalog');
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains('catalog')) request.result.createObjectStore('catalog');
+    };
+    request.onblocked = () => reject(new Error('Browser storage is busy in another tab. Close other tabs of this app and try again.'));
+    request.onsuccess = () => {
+      const conn = request.result;
+      conn.onversionchange = () => conn.close();
+      resolve(conn);
+    };
+    request.onerror = () => reject(request.error || new Error('Could not open browser storage.'));
   });
   try {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction('catalog', mode);
       const req = operation(tx.objectStore('catalog'));
-      tx.oncomplete = () => resolve(req.result);
-      tx.onabort = () => reject(tx.error || req.error);
+      let settled = false;
+      const fail = err => { if (!settled) { settled = true; reject(err); } };
+      tx.oncomplete = () => { if (!settled) { settled = true; resolve(req.result); } };
+      tx.onabort = () => fail(tx.error || req.error || new Error('Storage transaction aborted.'));
+      tx.onerror = () => fail(tx.error || req.error || new Error('Storage transaction failed.'));
+      req.onerror = () => fail(req.error || tx.error || new Error('Storage operation failed.'));
     });
   } finally { db.close(); }
 }

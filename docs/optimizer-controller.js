@@ -1,6 +1,6 @@
 import {renderOptimizer, partyTimeText, partyStepText, partyStepPercent} from './optimizer-ui.js?v=58';
 
-export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),getHeldPlans=()=>({}),rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
+export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),getHeldPlans=()=>({}),getReserveOthers=()=>true,rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
   const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',manualPartyIds:[0,0,0,0],benchIds:[],progress:'',partyIndex:0};
   let result=null,busy=false,error='',worker=null,run=0,sourceHash='',checkpoint=null,clock=null;
   let sourceCatalog,sourceSnapshot,heldSignature='',expandedMemberId=null,teamOwnsScenario=false,availableIds=new Set();
@@ -48,7 +48,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       state.fixedBuilds={};
       invalidate();sourceHash=hash;sourceCatalog=catalog;sourceSnapshot=snapshot;
     }
-    const signature=JSON.stringify(outsidePlans());
+    const signature=JSON.stringify([Boolean(getReserveOthers?.()),outsidePlans()]);
     if(signature!==heldSignature){invalidate();heldSignature=signature;}
   }
   function invalidate(){cancel();result=null;error='';state.partyIndex=0;expandedMemberId=null;}
@@ -137,7 +137,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const selectedIds=new Set([...manualPartyIds,...benchIds]);
     const fixedBuilds=Object.fromEntries(Object.entries(state.fixedBuilds).filter(([id])=>selectedIds.has(Number(id))));
     const heldPlans=outsidePlans();
-    const options={...state,manualPartyIds,benchIds,effectRequests,fixedBuilds,heldPlans,partySize:manualPartyIds.length,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
+    const options={...state,reserveNonParty:Boolean(getReserveOthers?.()),manualPartyIds,benchIds,effectRequests,fixedBuilds,heldPlans,partySize:manualPartyIds.length,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
     const failed=message=>{
       syncSource();
       if(id!==run || getSnapshot()!==snapshot || getSnapshot().source?.sha256!==hash || getCatalog()!==catalog)return;

@@ -143,8 +143,10 @@ export async function savedWithPlans(bytes, snap, plans, { catalog, core: C, sta
       if(why)throw new Error(`${name('characters',id)}: ${why}`);
       continue;
     }
-    const old=learnedForBuild(stats,catalog,snap,saved.id,saved.equipment);
-    const next=learnedForBuild(stats,catalog,snap,saved.id,plan);
+    // Ignore circular self-grants from saved.equippedSkillIds so lost Resonance/Sync unlocks are detected.
+    const cleanSnap={...snap,characters:snap.characters.map(c=>c.id===saved.id?{...c,equippedSkillIds:[]}:c)};
+    const old=learnedForBuild(stats,catalog,cleanSnap,saved.id,saved.equipment);
+    const next=learnedForBuild(stats,catalog,cleanSnap,saved.id,plan);
     const learned=l=>new Set([...(l.learnedActiveIds || []),...(l.learnedPassiveIds || []),...(l.masterSkillIds || [])]);
     const before=learned(old),after=learned(next),lessAp=next.skillBudget<old.skillBudget;
     if(!lessAp && !savedSkills.some(skill=>before.has(skill) && !after.has(skill)))continue;
