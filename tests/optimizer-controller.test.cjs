@@ -8,7 +8,7 @@ function fixture(overrides={}){
   let catalog={enemies:[],characters};
   const context=vm.createContext({URL,structuredClone,Companion:require('../docs/core.js'),renderOptimizer:args=>args,
     partyStepText:stage=>stage?`${stage.key} ${stage.done}/${stage.total}`:'preparing',partyStepPercent:stage=>stage?.total?Math.round(100*stage.done/stage.total):null,
-    partyTimeText:state=>state.startedAt?'clock':'',document:{getElementById:()=>null,querySelector:()=>null,addEventListener:(name,fn)=>handlers[name]=fn},
+    partyTimeText:state=>state.startedAt?'clock':'',SEARCH_DEPTHS:{fast:{ms:5000},deep:{ms:20000},full:{ms:0}},document:{getElementById:()=>null,querySelector:()=>null,addEventListener:(name,fn)=>handlers[name]=fn},
     setTimeout:(fn,ms)=>{const id=timers.size+1;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id),
     Worker:class{constructor(){workers.push(this);}postMessage(data){this.message=data;}terminate(){this.terminated=true;}}});
   vm.runInContext(source,context);
@@ -286,4 +286,14 @@ test('editing an outside held build invalidates the old shared-stock result but 
   plans[1007].accessoryIds=[55];
   await f.handlers.click({target:{closest:()=>({hasAttribute:k=>k==='data-apply-party-index',dataset:{applyPartyIndex:'0'}})}});
   assert.equal(staged.length,0);assert.equal(f.controller.render().result,null);
+});
+test('the search depth sets the party search time budget and Full sends none',()=>{
+  const f=fixture();
+  assert.equal(f.start().message.options.partySearchMs,5000);
+  for(const [depth,ms] of [['deep',20000],['full',0],['unknown',0]]){
+    f.controller.cancel?.();
+    f.handlers.change({target:{id:'optimizer-depth',value:depth,dataset:{}}});
+    const worker=f.start();
+    assert.equal(worker.message.options.partySearchMs,depth==='unknown'?0:ms,depth);
+  }
 });

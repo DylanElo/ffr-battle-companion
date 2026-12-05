@@ -16,7 +16,7 @@ const variantLabels = enemies => {
   if (!variantLabelCache.has(enemies)) variantLabelCache.set(enemies, encounterVariantLabels(enemies));
   return variantLabelCache.get(enemies);
 };
-import { partyTimeText, partyStepText, partyStepPercent } from './optimizer-ui.js?v=59';
+import { partyTimeText, partyStepText, partyStepPercent, SEARCH_DEPTHS } from './optimizer-ui.js?v=60';
 
 const list = v => (Array.isArray(v) ? v : []);
 const num = (v, fb = 0) => (Number.isFinite(Number(v)) ? Number(v) : fb);
@@ -519,7 +519,7 @@ export function renderWorkbench({
   const pick = Math.min(state.partyIndex || 0, Math.max(0, results.length - 1));
   const optimizerProgressHtml = busy ? `<div class="party-progress" aria-live="polite">
     <p id="party-step">${h(partyStepText(state.stage))}</p>
-    <progress id="party-bar" max="100"${partyStepPercent(state.stage) == null ? '' : ` value="${partyStepPercent(state.stage)}"`}></progress>
+    <progress id="party-bar" max="100"${partyStepPercent(state.stage, state) == null ? '' : ` value="${partyStepPercent(state.stage, state)}"`}></progress>
     <p class="dim small"><span id="party-progress">${h(state.progress || '')}</span> · <span id="party-time">${h(partyTimeText(state))}</span></p>
   </div>` : soloBusy ? `<p class="dim small" role="status" id="wb-solo-status">${h(soloProgress || 'Optimizing selected member…')}</p>`
     : soloNote ? `<p class="small" role="status" id="wb-solo-status">${h(soloNote)}</p>` : '';
@@ -549,6 +549,7 @@ export function renderWorkbench({
           : '<button type="button" data-wb-cancel-solo data-key="wb-optimize-char">Stop solo</button>'}
         <button type="button" class="ghost" data-wb-eval-draft data-key="wb-eval-draft"${activeIds.length && !anyLocked ? '' : ' disabled'}>Re-evaluate</button>
       </div>
+      <label class="small wb-search-depth">Search depth <select id="optimizer-depth" data-key="optimizer-depth"${busy ? ' disabled' : ''}>${Object.entries(SEARCH_DEPTHS).map(([id, depth]) => option(id, depth.label, (state.searchDepth || 'fast') === id)).join('')}</select></label>
       ${optimizerProgressHtml}
       ${error ? `<p class="bad small" role="alert">${h(error)}</p>` : ''}
     </section>

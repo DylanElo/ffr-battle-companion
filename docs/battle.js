@@ -12,6 +12,8 @@
   const isAttack=C.isOrdinaryAttack;
   // Native damage cap getter: 9999, or 99999 with a DamageLimitBreak effect (FFRS-Win64-Shipping.exe, file offset 0x5147360).
   const DAMAGE_CAP=9999,RAISED_DAMAGE_CAP=99999;
+  // Support policy screening: proposal count above which candidates are compared on a few samples first.
+  const SUPPORT_SCREEN_MIN=2,SUPPORT_SCREEN_SAMPLES=4;
   // Turn modifiers with special command handling. Magic Boost's own damage effect (12911) is native; its 1.5x MP cost is applied here.
   const ARMS_AKIMBO=400650,DUALCAST=400730,MAGIC_BOOST=400660,MAGIC_BOOST_EFFECT=12911;
   // Limit Bursts: the 100-gauge one comes with the character; bigger ones once learned (saved activeSkillIdList).
@@ -3537,7 +3539,7 @@
       return best;
     }
     let unassumedPartyModel;
-    function evaluateParty(members,{samples=Infinity,compareSupportPolicies=true,requestedOnly=false,onSearchProgress,recordTimeline=false}={}){
+    function evaluateParty(members,{samples=Infinity,compareSupportPolicies=true,requestedOnly=false,onSearchProgress,recordTimeline=false,shouldStop}={}){
       if(selectedEffects.length){
         unassumedPartyModel ??=createModel(catalog,snapshot,enemy,{...options,assumedEffects:[],mode:'party'});
         const actual=members.map(member=>({...member,evaluation:unassumedPartyModel.evaluate({
@@ -3545,7 +3547,7 @@
           fixedActionId:member.fixedActionId})}));
         if(actual.some(member=>!member.evaluation.valid))return {valid:false,score:-Infinity,effectCoverage:[],effectCoverageFraction:null,
           reason:'A character preview could not be replayed without assumed effects.'};
-        return unassumedPartyModel.evaluateParty(actual,{samples,compareSupportPolicies,requestedOnly,onSearchProgress,recordTimeline});
+        return unassumedPartyModel.evaluateParty(actual,{samples,compareSupportPolicies,requestedOnly,onSearchProgress,recordTimeline,shouldStop});
       }
       const report=progressReporter(onSearchProgress);
       // A supplied numeric member preview can have no replay of its own. A copied owner's commands
@@ -3632,6 +3634,8 @@
       const compareOptional=compareSupportPolicies && !requestedOnly;
       const canCompareTimedSupport=compareOptional && availableCasters.some(m=>(m.evaluation.supportActions || []).some(action=>
         action.effectId>0 && action.duration>0 && usefulOffensiveSupport(action)));
+      // Many support proposals are first screened on a few reproducible fight samples; the accepted set is then confirmed on every sample.
+      let sampleCap=samples;
       const simulate=(overrides,orderRequested=true,multiSupport=true,earlyRefresh=true,timeline=false)=>{
         return simulateFight(members.map(m=>{
         const override=overrides[m.characterId];
@@ -3647,7 +3651,7 @@
             return commandTurn(turn,prepared,m.equipment || prepared.saved.equipment,{freeActiveIds:[],equippedIds:e.equippedSkillIds || [],reservedIds:[]},turn.steps[0].skillId);
           },
           ...(canCompareTimedSupport || requests.length?{actionPlan:e.actionPlan || e.fallbackActionPlan}:{})};
-        }),samples,undefined,report,timeline);
+        }),sampleCap,undefined,report,timeline);
       };
       let fightArgs=[{},false,true,true];
       let fight=simulate({},false,true,true,!compareSupportPolicies && recordTimeline);
@@ -3870,11 +3874,17 @@
           fight=single;bestScore=fightScore(single);fightArgs=[{},true,false,true];
         }
       }
-      const policyTotal=report?[...proposals.values()].reduce((sum,choices)=>sum+choices.length,0):0;
-      let policiesChecked=0;
+      const proposalCount=[...proposals.values()].reduce((sum,choices)=>sum+choices.length,0);
+      const policyTotal=report?proposalCount:0;
+      let policiesChecked=0,supportStopped=false;
+      const screening=proposalCount>SUPPORT_SCREEN_MIN && samples>SUPPORT_SCREEN_SAMPLES && !shouldStop?.();
+      const incumbent={fight,fightArgs,actionOverrides};
+      if(screening){sampleCap=SUPPORT_SCREEN_SAMPLES;fight=simulate(...fightArgs);bestScore=fightScore(fight);}
       for(const choices of proposals.values()){
         let best=null;
         for(const choice of choices){
+          // A caller's time budget ends the comparison; the best policies accepted so far are kept.
+          if(shouldStop?.()){supportStopped=true;break;}
           report?.('support policies',++policiesChecked,policyTotal);
           let proposal=choice,overrides=compose([...selected,choice]),candidate=simulate(overrides);
           const offensive=[...selected,choice].some(p=>!['healer','protector','combined'].includes(p.used.kind));
@@ -3896,6 +3906,15 @@
           }
         }
         if(best)selected.push(best);
+      }
+      if(screening){
+        sampleCap=samples;
+        const confirmed=selected.length?simulate(...fightArgs):null;
+        const offensive=selected.some(p=>!['healer','protector','combined'].includes(p.used.kind));
+        const before=incumbent.fight,gain=confirmed && (coverageFraction(confirmed)-coverageFraction(before) ||
+          fightScore(confirmed,offensive)-fightScore(before,offensive) || (useDamageTieBreak?confirmed.damage-before.damage:0));
+        if(confirmed && gain>0)fight=confirmed;
+        else {selected.length=0;({fight,fightArgs,actionOverrides}=incumbent);}
       }
       if(recordTimeline && !fight.timeline)fight=simulate(...fightArgs,true);
       const supportPolicies=selected.map(row=>{
@@ -3977,7 +3996,7 @@
       });
       // Individual buff rates can come from different samples. Count complete setups at the same action.
       const completeSetupCoverage=Object.fromEntries([...fight.completeSetCounts].map(([id,counts])=>[id,counts.map(count=>count/fight.initiativeSamples)]));
-      return {score,effectCoverage,completeSetupCoverage,effectCoverageFraction:coverageFraction(fight),damage,breakDamage,roundDamage,roundBreakDamage,healing,protection,supportGain,roleOptions,limitUses:fight.uses,gauge:fight.gauge,mpExhaustedRounds:fight.mpExhaustedRounds,remainingMp:fight.remainingMp,remainingHp:fight.remainingHp,survivalProgress:fight.survivalProgress,hpSpent:fight.hpSpent,resourceSkips:fight.resourceSkips,stateLeafResults:fight.stateLeafResults,resourceEvents:fight.resourceEvents,...(fight.timeline?{timeline:fight.timeline}:{}),remainingGoodLuck:fight.remainingGoodLuck,overclockCharges:fight.overclockCharges,overclockStates:fight.overclockStates,overheat:fight.overheat,demonForm:fight.demonForm,staggers:fight.staggers,firstStagger:fight.firstStagger,rounds:scenario.rounds,supportUsed,supportPolicies,supportDescription,actionOverrides,supportSearchTruncated:!compareSupportPolicies,warnings:globalWarnings,
+      return {score,effectCoverage,completeSetupCoverage,effectCoverageFraction:coverageFraction(fight),damage,breakDamage,roundDamage,roundBreakDamage,healing,protection,supportGain,roleOptions,limitUses:fight.uses,gauge:fight.gauge,mpExhaustedRounds:fight.mpExhaustedRounds,remainingMp:fight.remainingMp,remainingHp:fight.remainingHp,survivalProgress:fight.survivalProgress,hpSpent:fight.hpSpent,resourceSkips:fight.resourceSkips,stateLeafResults:fight.stateLeafResults,resourceEvents:fight.resourceEvents,...(fight.timeline?{timeline:fight.timeline}:{}),remainingGoodLuck:fight.remainingGoodLuck,overclockCharges:fight.overclockCharges,overclockStates:fight.overclockStates,overheat:fight.overheat,demonForm:fight.demonForm,staggers:fight.staggers,firstStagger:fight.firstStagger,rounds:scenario.rounds,supportUsed,supportPolicies,supportDescription,actionOverrides,supportSearchTruncated:!compareSupportPolicies || supportStopped,warnings:globalWarnings,
         supportOpeners:fight.supportOpeners,initiativeSamples:fight.initiativeSamples,gambleSamples:fight.gambleSamples,combatSamples:fight.combatSamples,extraActions:fight.extraActions,expectedExtraActions:fight.expectedExtraActions,finishUses:fight.finishUses || {},expectedFinishUses:fight.expectedFinishUses || {},finishCount:Object.values(fight.finishUses || {}).reduce((sum,uses)=>sum+uses.length,0),remainingGuards:fight.remainingGuards || {},phaseEvents:fight.phaseEvents,sampleKind:fight.sampleKind,representativeSample:fight.representativeSample,usesAreRepresentative:true,expectedLimitUses:fight.expectedLimitUses,
         tieBreakDamage:useDamageTieBreak?damage:0,baselineDamage:baseline,goals:[...goals],objectiveWeights:'Selected goals combine damage and offensive support gain relative to enemy HP, stagger relative to the stagger bar, LB gain relative to 100, and durability in enemy-HP units. Ally healing compares one cast with the other party members’ total maximum HP. Protection compares mitigation per ally.'};
     }
