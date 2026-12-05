@@ -740,10 +740,14 @@ export function renderWorkbench({
     evaluation: draftEval?.evaluation || {},
   };
   const diffMode = ['saved-vs-draft', 'draft-vs-optimized', 'saved-vs-optimized'].includes(state.diffMode) ? state.diffMode : 'saved-vs-draft';
+  // The baselines cover the bench too, so the optimized side must list its bench members as well.
+  const optimizedRoster = activeOptParty
+    ? { ...activeOptParty, members: [...list(activeOptParty.members), ...list(activeOptParty.benchMembers)] }
+    : null;
   const diffPair = diffMode === 'draft-vs-optimized' && activeOptParty
-    ? { baseline: draftState, candidate: activeOptParty, baselineLabel: 'Draft', candidateLabel: 'Optimized' }
+    ? { baseline: draftState, candidate: optimizedRoster, baselineLabel: 'Draft', candidateLabel: 'Optimized' }
     : diffMode === 'saved-vs-optimized' && activeOptParty
-      ? { baseline: savedBaseline, candidate: activeOptParty, baselineLabel: 'Saved', candidateLabel: 'Optimized' }
+      ? { baseline: savedBaseline, candidate: optimizedRoster, baselineLabel: 'Saved', candidateLabel: 'Optimized' }
       : { baseline: savedBaseline, candidate: draftState, baselineLabel: 'Saved', candidateLabel: 'Draft' };
 
   const unlockHtml = unlocksState ? (unlocksState.busy

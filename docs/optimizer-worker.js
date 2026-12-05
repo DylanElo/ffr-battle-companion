@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=32', 'passives.js?v=36', 'damage.js?v=8', 'mp-costs.js?v=2', 'stats.js?v=26', 'boss-threat.js?v=6', 'battle.js?v=64', 'search.js?v=51', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=32', 'passives.js?v=36', 'damage.js?v=8', 'mp-costs.js?v=2', 'stats.js?v=26', 'boss-threat.js?v=6', 'battle.js?v=64', 'search.js?v=52', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress){
@@ -538,6 +538,7 @@ function modelFor(catalogToken,catalog,snapshot,enemy,modelOptions){
   const key=JSON.stringify([
     catalogCacheKey(catalogToken,catalog),
     enemy?.id ?? null,
+    enemy?.level ?? null,
     snapshot.party || [],
     snapshot.player || {},
     (snapshot.characters || []).map(c=>[c.id,c.experience,c.joinStatus,c.usable,c.activeSkillIds,c.equippedSkillIds,c.equipment,c.baseParameters]),
@@ -1202,7 +1203,10 @@ self.onmessage = async event => {
         if(checkpointBench.every(m=>!Companion.validPlan(catalog,snapshot,m.characterId,plans[m.characterId],plans,false)))
           return {...party,members,benchMembers:checkpointBench};
       }
+      // A reserve does not fight here: the active party's requirements (survive, HP, element, a
+      // forced command) must not make a bench build illegal and throw away a winning party.
       const benchOptions={...options,manualPartyIds:undefined,benchIds:undefined,effectRequests:{},minHealers:0,minProtectors:0,
+        requirements:{},actionId:undefined,assumedEffects:undefined,
         partySize:1,maxResults:1,beamWidth:4,jointOptimization:true};
       reserveModel ||= CompanionBattle.createModel(catalog,battleSnapshot,enemy,{...benchOptions,fixedBuilds:manual.benchBuilds,includeSupportOptions:true,fillAbilitySlots:true});
       for(const [i,characterId] of manual.bench.entries()){

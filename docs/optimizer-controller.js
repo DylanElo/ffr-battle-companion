@@ -62,7 +62,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   function getWarmWorker(){
     if(typeof Worker==='undefined')return null;
     if(warmWorker && warmWorker instanceof Worker)return warmWorker;
-    warmWorker=new Worker(new URL('./optimizer-worker.js?v=84',import.meta.url));
+    warmWorker=new Worker(new URL('./optimizer-worker.js?v=85',import.meta.url));
     warmToken=null;
     attachWarmHandlers(warmWorker);
     return warmWorker;
@@ -148,7 +148,10 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const {manualPartyIds,benchIds}=roster();
     const plans=getEffectPlans();
     const effectRequests=Object.fromEntries(manualPartyIds.filter(id=>plans[id]?.length).map(id=>[id,[...plans[id]]]));
-    return {...state,reserveNonParty:Boolean(getReserveOthers?.()),manualPartyIds,benchIds,effectRequests,partySize:manualPartyIds.length};
+    // Only search parameters go to the worker: its model cache is keyed on these options, so
+    // Workbench view state (open slot, tab, drafts…) must not be in them or every click rebuilds it.
+    const {enemyQ,bossOnly,progress,partyIndex,workbenchCharId,workbenchTab,diffMode,workbenchOpenSlot,slotQuery,slotSort,abilityFilters,preferDraftInspector,draftBuilds,startedAt,stage,...params}=state;
+    return {...params,reserveNonParty:Boolean(getReserveOthers?.()),manualPartyIds,benchIds,effectRequests,partySize:manualPartyIds.length};
   }
   function evaluateDraft(){
     syncSource();
@@ -281,6 +284,68 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     nextEq.locks=prev?.locks?{...prev.locks,accessories:[...prev.locks.accessories],skillIds:[...(prev.locks.skillIds || [])]}:globalThis.Companion.emptyLocks((nextEq.accessoryIds || []).length);
     state.draftBuilds[cid]=nextEq;
     if(state.fixedBuilds[cid])state.fixedBuilds[cid]=structuredClone(nextEq);
+  }
+  // Applying one Optimized member or slot can hand a character a copy (or the Resonance) that a
+  // teammate's draft still wears: the optimizer may have moved it between them. Take each
+  // over-subscribed copy off an unpinned teammate in the Workbench roster. Returns the moves made,
+  // or {blocked} naming a piece no teammate can give up (the caller then undoes the apply).
+  function releaseContested(cid){
+    const C=globalThis.Companion,snapshot=getSnapshot(),catalog=getCatalog(),indexes=indexesFor(catalog);
+    const reserve=Boolean(getReserveOthers?.()),d=state.draftBuilds[cid],moves=[];
+    if(!d || !snapshot)return {moves};
+    const roster=new Set([...state.manualPartyIds,...state.benchIds].map(Number).filter(id=>id>0 && id!==cid));
+    const charName=id=>indexes.characters.get(Number(id))?.name || `#${id}`;
+    const itemName=id=>(catalog.equipment || []).find(e=>e.id===Number(id))?.name || `#${id}`;
+    const vid=Number(d.visionId);
+    if(vid>0 && C.takenVisions(snapshot,cid,stockPlans(),reserve).has(vid)){
+      const holder=[...roster].map(id=>[id,draftFor(id)]).find(([,hd])=>Number(hd?.visionId)===vid && !hd.locks?.vision);
+      if(!holder)return {moves,blocked:indexes.visions?.get?.(vid)?.name || 'That Resonance'};
+      const [hid,hd]=holder;
+      hd.visionId=-1;
+      try{
+        const learned=workbenchUi?.learnedForBuild?.(globalThis.CompanionStats,catalog,snapshot,hid,hd);
+        if(learned && workbenchUi?.dropUnavailable){
+          const {kept}=workbenchUi.dropUnavailable((hd.equippedSkillIds || []).filter(x=>x>0),learned);
+          hd.equippedSkillIds=kept;hd.locks.skillIds=(hd.locks?.skillIds || []).filter(x=>kept.includes(x));
+        }
+      }catch{}
+      delete hd.actionRoute;delete hd.recommendedActionId;
+      moves.push([indexes.visions?.get?.(vid)?.name || 'Resonance',hid]);
+    }
+    const worn=new Map();
+    for(const id of C.equipmentIds(d).map(Number).filter(id=>id>0))worn.set(id,(worn.get(id) || 0)+1);
+    for(const [id,count] of worn){
+      let short=count-(C.stock(snapshot,cid,stockPlans(),reserve).get(id) || 0);
+      for(const hid of roster){
+        if(short<=0)break;
+        const hd=draftFor(hid);if(!hd)continue;
+        const slots=[['weapon',hd.weaponId,hd.locks?.weapon],['armor',hd.armorId,hd.locks?.armor],
+          ...(hd.accessoryIds || []).map((x,i)=>[i,x,hd.locks?.accessories?.[i]])];
+        for(const [slot,x,locked] of slots){
+          if(short<=0 || Number(x)!==id || locked)continue;
+          if(typeof slot==='number')hd.accessoryIds[slot]=-1;else hd[slot+'Id']=-1;
+          delete hd.actionRoute;delete hd.recommendedActionId;
+          moves.push([itemName(id),hid]);short--;
+        }
+      }
+      if(short>0)return {moves,blocked:itemName(id)};
+    }
+    for(const hid of new Set(moves.map(([,h])=>h)))if(state.fixedBuilds[hid])state.fixedBuilds[hid]=structuredClone(state.draftBuilds[hid]);
+    return {moves,toast:moves.length?moves.map(([what,hid])=>`Moved ${what} from ${charName(hid)} to ${charName(cid)}.`).join(' '):''};
+  }
+  // Runs an apply for one character; undoes it when a contested piece cannot be freed.
+  function applyWithRelease(cid,apply){
+    const before=structuredClone(state.draftBuilds),fixedBefore=structuredClone(state.fixedBuilds);
+    if(apply()===false)return false;
+    const r=releaseContested(Number(cid));
+    if(r.blocked){
+      state.draftBuilds=before;state.fixedBuilds=fixedBefore;
+      onToast(`${r.blocked} is worn by a pinned or non-Workbench character; apply the whole party instead.`);
+      clearDraftEval(true);evaluateDraft();rerender();
+      return false;
+    }
+    if(r.toast)onToast(r.toast);
+    return true;
   }
   // The optimized member the Diff Inspector is comparing against (the selected option).
   function optimizedMember(cid){
@@ -419,7 +484,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     warmJobs.clear();slotJobs.clear();
     try{
       if(warmWorker && warmWorker instanceof Worker){worker=warmWorker;}
-      else {worker=new Worker(new URL('./optimizer-worker.js?v=84',import.meta.url));warmWorker=worker;warmToken=null;}
+      else {worker=new Worker(new URL('./optimizer-worker.js?v=85',import.meta.url));warmWorker=worker;warmToken=null;}
     }
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
@@ -485,7 +550,9 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   document.addEventListener('click',async event=>{
     const button=event.target.closest('button');if(!button)return;
     if(button.hasAttribute('data-solve-party'))start();
-    else if(button.hasAttribute('data-party-tab')){state.partyIndex=Number(button.dataset.partyTab);expandedMemberId=null;rerender();}
+    else if(button.hasAttribute('data-party-tab')){state.partyIndex=Number(button.dataset.partyTab);expandedMemberId=null;
+      // Picking an option means "show me that option", even while the live draft was in view.
+      state.preferDraftInspector=false;if(draftEval)draftEval.editedSinceSearch=false;rerender();}
     else if(button.hasAttribute('data-party-loadout')){
       const id=Number(button.dataset.partyLoadout);
       expandedMemberId=expandedMemberId===id?null:id;
@@ -591,9 +658,13 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
         if(busy || getSoloBusy())return;
         const m=optimizedMember(ds.diffApplyChar);
         if(m){
-          applyOptimizedMember(m);
           const cname=indexesFor(getCatalog()).characters.get(Number(m.characterId))?.name || `#${m.characterId}`;
-          clearDraftEval(true);evaluateDraft();onToast(`Applied the optimized ${cname} to the draft.`);rerender();
+          let moved=false;
+          if(applyWithRelease(m.characterId,()=>{applyOptimizedMember(m);moved=true;})){
+            clearDraftEval(true);evaluateDraft();
+            if(moved)onToast(`Applied the optimized ${cname} to the draft.`);
+            rerender();
+          }
         }
       }else if(ds.diffApplySlot){
         if(busy || getSoloBusy())return;
@@ -602,6 +673,14 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
           const eq={...(m.equipment || {}),visionId:Number(m.visionId ?? m.equipment?.visionId ?? -1)};
           if(slotKey==='equippedSkillIds'){
             const ids=[...(m.selectedSkillSlots ?? m.evaluation?.equippedSkillIds ?? [])].map(Number).filter(x=>x>0);
+            // The optimized set may rely on its own Resonance or AP gear: check it against this draft.
+            if(workbenchUi?.canEquipAbility){
+              let learned=null;
+              try{learned=workbenchUi.learnedForBuild?.(globalThis.CompanionStats,getCatalog(),getSnapshot(),cid,d);}catch{}
+              const indexes=indexesFor(getCatalog());let why=learned?'':'Abilities could not be validated for this build.';
+              for(let n=0;!why && n<ids.length;n++)why=workbenchUi.canEquipAbility(ids[n],ids.slice(0,n),learned,indexes);
+              if(why){onToast(`${why} Apply the optimized Resonance and gear first.`);return;}
+            }
             d.equippedSkillIds=ids;d.locks.skillIds=(d.locks?.skillIds || []).filter(x=>ids.includes(x));
             delete d.actionRoute;delete d.recommendedActionId;
             if(state.fixedBuilds[cid])state.fixedBuilds[cid]=structuredClone(d);
@@ -611,7 +690,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
             const pickerSlot=slotKey==='visionId'?'vision':slotKey==='weaponId'?'weapon':slotKey==='armorId'?'armor':
               slotKey.startsWith('accessory')?`accessory:${Number(slotKey.slice(9))}`:null;
             const value=slotKey.startsWith('accessory')?eq.accessoryIds?.[Number(slotKey.slice(9))]:eq[slotKey];
-            if(pickerSlot && value!==undefined)setDraftSlot(cid,pickerSlot,Number(value));
+            if(pickerSlot && value!==undefined)applyWithRelease(cid,()=>setDraftSlot(cid,pickerSlot,Number(value)));
           }
         }
       }else if(ds.diffRevertChar){
@@ -728,7 +807,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     if(kind==='roles'){state.minHealers=0;state.minProtectors=0;}
     else if(kind==='scenario'){Object.assign(state,{difficulty:'save',mpPercent:100,incomingMode:state.enemyId?'boss':'fixed',incomingDamage:0,incomingType:'Physic',broken:false,critical:false,debuffOutcome:'guaranteed'});}
     else if(kind==='kept'){state.fixedBuilds={};}
-    result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();
+    result=null;error='';state.partyIndex=0;expandedMemberId=null;clearDraftEval(false);evaluateDraft();rerender();
     return true;
   }
   function clearFixedBuild(characterId){

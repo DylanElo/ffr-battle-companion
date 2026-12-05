@@ -1,7 +1,7 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=13';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=4';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=91';
+import {createOptimizerController} from './optimizer-controller.js?v=92';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=20';
 import {shareCard, partyImage} from './share-image.js?v=12';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker, renderAbilityChoices} from './slot-ui.js?v=17';
@@ -15,7 +15,7 @@ import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=9';
 import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=9';
 import {encounterVariantLabels} from './encounter-labels.js?v=1';
 import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=10';
-import * as wbUi from './workbench-ui.js?v=3';
+import * as wbUi from './workbench-ui.js?v=4';
 
 const C = globalThis.Companion;
 const $ = s => document.querySelector(s);
@@ -670,7 +670,7 @@ function findUnlocks(wbOptions = null) {
   let worker;
   try{
     if (warmUnlockWorker && warmUnlockWorker instanceof Worker) { worker = warmUnlockWorker; }
-    else { worker = new Worker(new URL('./optimizer-worker.js?v=84', import.meta.url)); warmUnlockWorker = worker; warmUnlockToken = null; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=85', import.meta.url)); warmUnlockWorker = worker; warmUnlockToken = null; }
     unlockWorker = worker;
   }
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
@@ -769,7 +769,7 @@ function deepSearch(wbOptions = null) {
   };
   try{
     if (warmSingleWorker && warmSingleWorker instanceof Worker) { worker = warmSingleWorker; }
-    else { worker = new Worker(new URL('./optimizer-worker.js?v=84', import.meta.url)); warmSingleWorker = worker; warmSingleToken = null; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=85', import.meta.url)); warmSingleWorker = worker; warmSingleToken = null; }
     deepWorker = worker;
   }
   catch(e){fail(e.message || 'The search worker could not start.');return;}

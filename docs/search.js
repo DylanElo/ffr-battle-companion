@@ -426,6 +426,7 @@
       }
       // Probe replacements in each free slot before enumerating pairs. Walking one saved
       // accessory's entire branch first can exhaust the budget while still wearing it.
+      let probeOrder=null;
       if(options.jointOptimization && slots>1 && best){
         const locked=new Map(lockedCounts),initial=best.equipment.accessoryIds;
         for(let i=0;i<initial.length;i++)if(positive(positions[i]))locked.set(positions[i],Math.max(0,(locked.get(positions[i])||0)-1));
@@ -444,7 +445,8 @@
         const swapLimit=Math.floor(perLoadoutBudget*.85);
         for(const [position,index] of free.entries()){
           const anchor=best.equipment,probes=[];
-          const slotLimit=options.partySize>1 || perLoadoutBudget<100?attempts+Math.ceil((swapLimit-attempts)/(free.length-position)):swapLimit;
+          // Share the probe budget across the free slots, so the first cannot use it all on a large inventory.
+          const slotLimit=attempts+Math.ceil((swapLimit-attempts)/(free.length-position));
           for(const id of rankedIds){
             if(attempts>=slotLimit)break;
             const ids=anchor.accessoryIds.slice();ids[index]=id;
@@ -456,12 +458,16 @@
           if(probes.length){
             probes.sort((a,b)=>compareCandidates(a[1],b[1]));
             rankedIds=[...new Set([...probes.map(([id])=>id),...rankedIds])];
+            probeOrder=rankedIds;
           }
         }
       }
       const start=best?.equipment || base,preferredAccessories=new Set(start.accessoryIds);
+      // The pair walk tries accessories in the order the probes measured, when they ran.
+      const probeRank=new Map((probeOrder || []).map((id,i)=>[id,i]));
+      const measured=id=>probeRank.has(id)?probeRank.get(id):Infinity;
       const jointAccessories=accessoryCandidates.slice().sort((a,b)=>Number(preferredAccessories.has(b))-Number(preferredAccessories.has(a)) ||
-        Number((equipment.get(b)?.passiveIds || []).length>0)-Number((equipment.get(a)?.passiveIds || []).length>0) || priorityOf(b)-priorityOf(a) || b-a);
+        (measured(a)-measured(b) || 0) || Number((equipment.get(b)?.passiveIds || []).length>0)-Number((equipment.get(a)?.passiveIds || []).length>0) || priorityOf(b)-priorityOf(a) || b-a);
       jointAccessories.push(-1);
       let interrupted=false;
       const stop=()=>{
@@ -481,7 +487,8 @@
       callbacks.visionDone?.(interrupted);
       if(abilitySeed && jointTrials){
         if(attempts){state.truncated=true;state.reasons.add('ability loadout during gear comparisons');}
-        const seen=new Set(),seed=seeds.get(visionId).equipment,alternatives=[...local.values()].filter(Boolean);
+        // Strongest first, so ties in casts, resources or AP go to the better-scoring layout.
+        const seen=new Set(),seed=seeds.get(visionId).equipment,alternatives=[...local.values()].filter(Boolean).sort(compareCandidates);
         let efficient=null,mostCasts=0;
         if(callbacks.castsFromGear)for(const candidate of alternatives){
           if(stopped(state) || callbacks.visionExpired?.())break;

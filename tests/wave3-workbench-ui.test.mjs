@@ -300,3 +300,70 @@ test('Stop solo is wired, a new encounter re-scores the draft, and an edit drops
     globalThis.document = origDoc;
   }
 });
+
+test('worker options carry no Workbench view state; option tabs leave the live draft; a partial Apply moves the only copy', async () => {
+  const { catalog, snapshot, wA, wB } = makeFixture();
+  const handlers = {};
+  const workers = [];
+  const toasts = [];
+  class MockWorker {
+    constructor() { workers.push(this); this.sent = []; }
+    postMessage(msg) { this.lastMsg = msg; this.sent.push(msg); }
+    terminate() { this.terminated = true; }
+  }
+  const origWorker = globalThis.Worker, origDoc = globalThis.document;
+  globalThis.Worker = MockWorker;
+  globalThis.document = { addEventListener: (k, fn) => { handlers[k] = fn; }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] };
+  try {
+    const ctrl = createOptimizerController({
+      getCatalog: () => catalog, getSnapshot: () => snapshot, getEffectPlans: () => ({}), rerender: () => {}, isVisible: () => true,
+      stageParty: () => {}, equipParty: () => {}, shareParty: () => {}, onToast: t => toasts.push(t),
+      workbenchUi: { ...wbUi, dropUnavailable, learnedForBuild, canEquipAbility: () => '' },
+    });
+    const clickBtn = (attrs = {}, ds = {}) => handlers.click({ target: { closest: () => ({ hasAttribute: n => Boolean(attrs[n]), dataset: ds, closest: () => null }) } });
+
+    ctrl.setEnemy(99000);
+    ctrl.state.workbenchOpenSlot = 'weapon';
+    ctrl.state.workbenchTab = 'ledger';
+    ctrl.draftFor(1);
+    ctrl.render({ workbench: true });
+    await Promise.resolve();
+    const draftMsg = workers[0].sent.find(m => m.mode === 'evaluate-draft');
+    for (const key of ['draftBuilds', 'workbenchOpenSlot', 'workbenchTab', 'workbenchCharId', 'partyIndex', 'slotQuery', 'abilityFilters'])
+      assert.equal(Object.hasOwn(draftMsg.options, key), false, `${key} must not reach the worker's model cache key`);
+    assert.deepEqual(draftMsg.options.manualPartyIds, [1, 2]);
+
+    // Rain wears the only Excalibur in the draft; the optimizer gave it to Fina instead.
+    ctrl.setDraftSlot(1, 'weapon', wB.id);
+    assert.equal(ctrl.draftFor(1).weaponId, wB.id);
+    clickBtn({ 'data-solve-party': true });
+    const party = workers.at(-1);
+    const search = party.sent.at(-1);
+    const member = (characterId, weaponId) => ({ characterId, visionId: -1, equipment: { visionId: -1, weaponId, armorId: -1, accessoryIds: [-1, -1] }, evaluation: { damage: 1, equippedSkillIds: [] } });
+    const optimized = { valid: true, members: [member(1, wA.id), member(2, wB.id)], evaluation: { damage: 2 } };
+    party.onmessage({ data: { id: search.id, type: 'result', result: { results: [optimized, optimized] } } });
+
+    ctrl.state.preferDraftInspector = true;
+    clickBtn({ 'data-party-tab': true }, { partyTab: '1' });
+    assert.equal(ctrl.state.partyIndex, 1);
+    assert.equal(ctrl.state.preferDraftInspector, false, 'picking an option shows that option');
+
+    clickBtn({}, { diffApplySlot: '2:weaponId' });
+    assert.equal(ctrl.draftFor(2).weaponId, wB.id, 'Fina gets the optimized weapon');
+    assert.equal(ctrl.draftFor(1).weaponId, -1, 'Rain gives up the only copy');
+    assert.ok(toasts.some(t => /Moved Excalibur from Rain to Fina/.test(t)), toasts.join(' | '));
+    assert.equal(Companion.validPlan(catalog, snapshot, 1, ctrl.draftFor(1), ctrl.stockPlans(), true), '');
+    assert.equal(Companion.validPlan(catalog, snapshot, 2, ctrl.draftFor(2), ctrl.stockPlans(), true), '');
+
+    // A pinned holder keeps it: the apply is undone.
+    ctrl.setDraftSlot(2, 'weapon', -1);
+    ctrl.setDraftSlot(1, 'weapon', wB.id);
+    ctrl.draftFor(1).locks.weapon = true;
+    clickBtn({}, { diffApplySlot: '2:weaponId' });
+    assert.equal(ctrl.draftFor(2).weaponId, -1);
+    assert.equal(ctrl.draftFor(1).weaponId, wB.id);
+  } finally {
+    globalThis.Worker = origWorker;
+    globalThis.document = origDoc;
+  }
+});
