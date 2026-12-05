@@ -1110,15 +1110,16 @@
     };
     const clockTargets=new Set((catalog.skillRules?.general?.overclockTargetSkills || []).map(Number));
     const stateEffect=(s,effectId,round)=>{
-      if(effectId===63001)s.goodLuck=Math.min(10,s.goodLuck+1);
+      if(effectId===63001){s.goodLuck=Math.min(10,s.goodLuck+1);s._trace?.noteStatus('GoodLuck');}
       else if(effectId===63002)s.goodLuck=0;
       else if(effectId===19003 || effectId===19004){
         if(s.overclocks.some(clock=>clock.effectId===effectId))return;
         if(effectId===19004)s.overclocks=s.overclocks.filter(clock=>clock.effectId!==19003);
         s.overclocks.push({effectId,charges:3});s.overheatUntil=0;
-      }else if(effectId===19015)s.demonForm=true;
+        s._trace?.noteStatus(effectId===19004?'OverClockZero':'OverClock');
+      }else if(effectId===19015){s.demonForm=true;s._trace?.noteStatus('DemonForm');}
       else if(effectId===19016)s.demonForm=false;
-      else if(effectId===12907)s.focusLife=2;
+      else if(effectId===12907){s.focusLife=2;s._trace?.noteStatus('Focus');}
       else if(effectId===1382)s.focusSpeedUntil=round+2;
     };
     function skillStateEffects(s,skill,timing,round,outcome={}){
@@ -1136,7 +1137,7 @@
         if(!effect || clean(bundle.activeSkillAddTiming)!==timing || !(clean(bundle.TargetType)==='Self' || clean(bundle.TargetType)==='SkillTarget' && clean(skill.target)==='Self' && clean(skill.relation)==='Friendlies') ||
           clean(bundle.conditionData?.Condition || 'None')!=='None' || clean(effect.condition?.Condition || 'None')!=='None' ||
           number(effect.prob,100)!==100 || number(effect.activationProbability,100)!==100)continue;
-        if(effect.id===65006 && isGambleSkill(skill)){if(outcome.gambleOutcome===true)s.goodLuck=Math.min(10,s.goodLuck+5);continue;}
+        if(effect.id===65006 && isGambleSkill(skill)){if(outcome.gambleOutcome===true){s.goodLuck=Math.min(10,s.goodLuck+5);s._trace?.noteStatus('GoodLuck');}continue;}
         if(clean(effect.status)==='DeffenceUp')addProtectStatus(s,effect,round);
         stateEffect(s,effect.id,round);
       }
@@ -1195,22 +1196,24 @@
       return null;
     }
     function payLiveSkill(s,plan,skill,step,round){
+      const recordSkip=reason=>{if(s._trace)s._lastSkipReason=reason;return null;};
       // Native ordinary queued children do not rerun the command-menu resource/status gates.
-      if(s.hp<=0){s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:skill.id,reason:'The caster has no HP remaining.'});return null;}
+      if(s.hp<=0){const reason='The caster has no HP remaining.';s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:skill.id,reason});return recordSkip(reason);}
       const recheck=s.phase==='finish' || !!(step.nativeRepeat || step.context?.reaction || step.context?.triggered);
       if(recheck){
         const unavailable=round<s.overheatUntil && clean(skill.attr)==='Mechabo'?'Overheat prevents the triggered Mechabo action.':null;
         const check=P.skillEligibility(skill,liveContext(s,plan,step.context),catalog.skillRules || {});
-        if(unavailable || !check.eligible){s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:skill.id,reason:unavailable || check.reasons.concat(check.deferred).join('; ')});return null;}
+        if(unavailable || !check.eligible){const reason=unavailable || check.reasons.concat(check.deferred).join('; ');s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:skill.id,reason});return recordSkip(reason);}
       }
       const general=catalog.skillRules?.general || {},costs=step.paymentSuppressed?[]:hpCostsFor(skill.id);
       if(recheck && costs.some(cost=>!D.canPayHpCost(s.hp,plan.maxHp,Number(cost.Cost)))){
-        s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:skill.id,reason:'Insufficient HP for the native percentage check.'});return null;
+        const reason='Insufficient HP for the native percentage check.';
+        s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:skill.id,reason});return recordSkip(reason);
       }
       const luckCosts=step.paymentSuppressed?[]:(general.additionalCostData || []).filter(row=>Number(row.SkillId)===skill.id && clean(row.costType)==='GoodLuck');
       const luckCost=luckCosts.reduce((sum,cost)=>sum+Number(cost.Cost),0);
       const mpQuote=mpCostForStep(skill,plan.passiveIdOccurrences || plan.passiveIds || [],liveContext(s,plan,step.context),step),mp=mpQuote.cost;
-      if(recheck && (mp>s.mp || luckCost>s.goodLuck)){s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:skill.id,reason:luckCost>s.goodLuck?'Insufficient Good Luck for the selected action.':'Insufficient MP for the selected child.'});return null;}
+      if(recheck && (mp>s.mp || luckCost>s.goodLuck)){const reason=luckCost>s.goodLuck?'Insufficient Good Luck for the selected action.':'Insufficient MP for the selected child.';s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:skill.id,reason});return recordSkip(reason);}
       const before={hp:s.hp,mp:s.mp,goodLuck:s.goodLuck};
       s.mp=Math.max(0,s.mp-mp);s.goodLuck=Math.max(0,s.goodLuck-luckCost);
       for(const cost of costs){const previous=s.hp;s.hp=Math.max(0,s.hp-D.skillHpCost(plan.maxHp,Number(cost.Cost)));s.hpSpent+=previous-s.hp;}
@@ -1225,6 +1228,7 @@
       s.protectEffects=s.protectEffects.filter(current=>current.effectId!==effect.id);
       s.protectEffects.push({effectId:effect.id,until:duration<0?Infinity:timing==='BeginTurn'?round+duration+(opening?1:0):Infinity,
         actions:duration<0 || timing!=='ActionBegin'?Infinity:duration});
+      s._trace?.noteStatus('DeffenceUp');
     }
     function finishAppend(plan,parent,context){
       const child=parent.id===440210 && indexes.skills.get(440230);
@@ -1236,6 +1240,7 @@
     }
     function* liveTurnHits(s,plan,round){
       let leafIndex=0,blockedDepth=null;
+      const wrapperStack=[];
       // Native repeat admissions are rolled while the queue is built, before original hit checks.
       const repeats=new Map((plan.turn.leaves || []).filter(leaf=>leaf.nativeRepeat).map(leaf=>[leaf,
         (leaf.repeatChances || [100]).some(chance=>chance>=100 || D.skillHitSuccess(chance,s.combatRng(round)))]));
@@ -1244,10 +1249,17 @@
         yield {actionBoundary:true,actionIndex:leafIndex};
         const skill=indexes.skills.get(Number(step.skillId));if(!skill)continue;
         const isWrapper=step.kind==='wrapper',depth=number(step.depth,isWrapper?0:1);
-        if(blockedDepth!==null && depth>blockedDepth){if(!isWrapper)leafIndex++;continue;}
+        if(blockedDepth!==null && depth>blockedDepth){
+          if(!isWrapper){
+            s._trace?.pushSkip(s,skill.id,wrapperStack.slice(0,depth).filter(Boolean),'Parent command could not be paid.');
+            leafIndex++;
+          }
+          continue;
+        }
         blockedDepth=null;
         let leaf=isWrapper?step:plan.turn.leaves[leafIndex++] || step;
         const actionIndex=leafIndex-1;
+        const leafWrappers=isWrapper?[]:(leaf.context?.hierarchySkills?.length?[...leaf.context.hierarchySkills]:wrapperStack.slice(0,depth).filter(Boolean));
         if(leaf.nativeRepeat && !repeats.get(leaf))continue;
         // The static shortlist prices a mixed attack with its preceding setup. Replay gets
         // those effects only from the child that actually paid, resolved and found its target.
@@ -1258,12 +1270,30 @@
           leaf={...leaf,context:{...rest,activeEffectIds:(rest.activeEffectIds || []).filter(id=>!ids.has(id)),
             battleEffects:rest.battleEffects.filter(source=>!projected.some(entry=>entry.skillId===source.skillId))}};
         }
+        if(s._trace)s._lastSkipReason=null;
         const payment=payLiveSkill(s,plan,skill,leaf,round);
-        if(!payment){if(isWrapper)blockedDepth=depth;continue;}
+        if(!payment){
+          if(isWrapper)blockedDepth=depth;
+          else s._trace?.pushSkip(s,skill.id,leafWrappers,s._lastSkipReason || 'Insufficient resources for the selected action.');
+          continue;
+        }
         s.commandId=leaf.context?.commandId;
         s.currentSkillIds.push(skill.id);
+        let traceEntry=null;
+        if(s._trace && !isWrapper){
+          const hostile=clean(skill.relation)==='Enemies';
+          const setupFriendlyId=plan.turn.mixed && plan.turn.setupContext?.battleEffects?.some(source=>source.skillId===skill.id)?plan.turn.setupContext?.friendlyTargetId:undefined;
+          const baseTargets=hostile?[enemy.id]:leaf.partyChoice?leaf.partyChoice.recipients.map(target=>target.m.id):
+            s.friendlyTraceTargets(skill,leaf.context?.friendlyTargetId ?? leaf.timedSetup?.context?.friendlyTargetId ?? setupFriendlyId,round);
+          traceEntry={round,phase:s.phase || 'normal',actorId:s.m.id,actorKind:'ally',skillId:skill.id,wrapperIds:leafWrappers,targetIds:baseTargets,
+            damage:0,breakDamage:0,staggerGaugeAfter:s._trace.gauge(),triggeredStagger:false,hpBefore:payment.hpBefore,hpAfter:s.hp,mpBefore:payment.mpBefore,mpAfter:s.mp,
+            appliedStatuses:[],missed:false,reflected:false,skipReason:null};
+          s._trace.activeTrace=traceEntry;
+        }
         skillStateEffects(s,skill,'BeforeDamageCalculation',round);
         if(isWrapper){
+          wrapperStack.length=depth;
+          wrapperStack[depth]=skill.id;
           skillStateEffects(s,skill,'AfterDamageCalculation',round);
           if(plan.supportTrace){
             plan.supportTrace.wrapperIds.push(skill.id);plan.supportTrace.wrappers.push({skillId:skill.id,mpCost:payment.mpCost});
@@ -1308,11 +1338,20 @@
             s.timedSetups.set(skill.id,{context:leaf.timedSetup.context,until:round+leaf.timedSetup.duration});
           }
           context.anyHit=true;
+          if(traceEntry){
+            const hostile=clean(skill.relation)==='Enemies';
+            traceEntry.reflected=hostile?spellReflected(skill,actorPassives(s),enemy.passiveIds,round):!traceEntry.targetIds.length;
+          }
           if(round===s.traceTurn)s.stateLeafResults.push({phase:s.phase || 'normal',skillId:skill.id,kind:'support',context,...payment,damage:0,breakDamage:0,common:{}});
         }else{
           const templateContext=context.accuracyModeled?{...context,attackHitOutcomes:undefined,criticalOutcomes:undefined}:context;
           const normal=rollState(plan.passiveIds || [],skill,plan.characterId,plan.equipment,templateContext);
-          if(!normal.supported){s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:skill.id,reason:'The live-state damage calculation is unsupported.'});continue;}
+          if(!normal.supported){
+            const reason='The live-state damage calculation is unsupported.';
+            s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:skill.id,reason});
+            if(traceEntry){traceEntry.skipReason=reason;traceEntry.hpAfter=s.hp;traceEntry.mpAfter=s.mp;s._trace.timeline.push(traceEntry);s._trace.activeTrace=null;}
+            continue;
+          }
           const broken=scenario.broken?normal:rollState(plan.passiveIds || [],skill,plan.characterId,plan.equipment,{...templateContext,broken:true});
           damageEvent={damage:normal.damage,breakDamage:normal.breakDamage,common:normal.common,context,hitProbability:normal.hitProbability,gambleOutcome:normal.gambleOutcome};
           if(round===s.traceTurn)s.stateLeafResults.push({phase:s.phase || 'normal',skillId:skill.id,kind:leaf.kind || 'attack',context,...payment,damage:normal.damage,breakDamage:normal.breakDamage,common:normal.common});
@@ -1336,6 +1375,10 @@
           if(context.accuracyModeled){
             damageEvent.damage=actualDamage;damageEvent.breakDamage=actualBreak;
             if(round===s.traceTurn)Object.assign(s.stateLeafResults.at(-1),{damage:actualDamage,breakDamage:actualBreak});
+          }
+          if(traceEntry){
+            traceEntry.reflected=!!normal.reflected;
+            traceEntry.missed=context.accuracyModeled || isGambleSkill(skill)?context.anyHit===false:normal.hitProbability===0;
           }
         }
         if(leaf.requested)damageEvent.requested=true;
@@ -1377,6 +1420,11 @@
         const gaugeBeforeSkillEnd=s.gauge;
         s.onSkillEnd?.(skill,context);
         if(normalAttack(skill.id,plan.characterId))s.completedNormalAttackCount++;
+        if(traceEntry){
+          traceEntry.hpAfter=s.hp;traceEntry.mpAfter=s.mp;traceEntry.staggerGaugeAfter=s._trace.gauge();
+          s._trace.timeline.push(traceEntry);
+          s._trace.activeTrace=null;
+        }
         s.resourceEvents.push({round,phase:s.phase || 'normal',...(s.phase==='finish'?{kind:'finish',visionId:s.m.finish?.visionId,mpAfter:s.mp,gaugeAfter:s.gauge,lbGained:s.gauge-gaugeBeforeSkillEnd}:{}),skillId:skill.id,...payment,...damageEvent,goodLuckAfter:s.goodLuck,overclockCharges:Math.max(0,...s.overclocks.map(clock=>clock.charges)),overclockStates:s.overclocks.map(clock=>({...clock})),overheat:round<s.overheatUntil,demonForm:s.demonForm,focusLife:s.focusLife});
         if(appendedEvent)s.resourceEvents.push(appendedEvent);
       }
@@ -1421,6 +1469,8 @@
       const enemySide=action.side==='enemy' || action.rootRelation==='Enemies';
       target.partyBuffs.set(action.statusKey,{action:enemySide?{...action,landed:true}:action,
         characterId:casterId,skillId:action.skillId,passiveId:action.passiveId,until});
+      const label=clean(action.status || action.statusKey);
+      target._trace?.noteStatus(label && label!=='None'?label:String(action.effectId || action.statusKey));
       const window=target.effectWindows?.get(action.statusKey);
       if(window && window.lastMiss===round && window.lastLate!==round){window.late++;window.lastLate=round;}
     }
@@ -1525,11 +1575,25 @@
       }
       const payment=payLiveSkill(caster,rolePlan,skill,step,round);
       if(!payment)return false;
+      let roleTrace=null;
+      if(caster._trace){
+        roleTrace={round,phase:'normal',actorId:caster.m.id,actorKind:'ally',skillId:skill.id,wrapperIds:[],targetIds:recipients.map(t=>t.m.id),
+          damage:0,breakDamage:0,staggerGaugeAfter:caster._trace.gauge(),triggeredStagger:false,hpBefore:payment.hpBefore,hpAfter:caster.hp,mpBefore:payment.mpBefore,mpAfter:caster.mp,
+          appliedStatuses:[],missed:false,reflected:false,skipReason:null};
+        caster._trace.activeTrace=roleTrace;
+      }
       caster.currentSkillIds.push(skill.id);
       skillStateEffects(caster,skill,'BeforeDamageCalculation',round);
       const changes=applySupportToTargets(caster,skill,action,recipients,round);
       skillStateEffects(caster,skill,'AfterDamageCalculation',round,{anyHit:true});caster.onSkillEnd?.(skill,{anyHit:true,friendlyTargetId:step.context.friendlyTargetId});
       caster.deliverEffects?.(skill.id,round,recipients[0]?.m.id);
+      if(roleTrace){
+        roleTrace.hpAfter=caster.hp;roleTrace.mpAfter=caster.mp;roleTrace.staggerGaugeAfter=caster._trace.gauge();
+        const healed=changes.reduce((sum,row)=>sum+Math.max(0,row.healed),0);
+        if(healed>0)roleTrace.healed=healed;
+        caster._trace.timeline.push(roleTrace);
+        caster._trace.activeTrace=null;
+      }
       caster.resourceEvents.push({round,phase:'normal',kind:action.role==='healer'?'ally-heal':action.role==='protector'?'ally-protection':'ally-buff',skillId:skill.id,status:action.statusKey,...(step.requested?{requested:true}:{}),...payment,
         targets:changes,guards:action.guards || [],mpAfter:caster.mp});
       return true;
@@ -1656,7 +1720,7 @@
       return offset;
     }
     // Score shortlisted parties on the same reproducible paths used during candidate ranking.
-    function simulateFight(members,maxSamples=Infinity,checkSearchDeadline=()=>{},report=null){
+    function simulateFight(members,maxSamples=Infinity,checkSearchDeadline=()=>{},report=null,recordTimeline=false){
       const rounds=scenario.rounds,allStaggered=scenario.enemyCount===1;
       const gain=number(allStaggered?catalog.battleRules.allBreakLBIncrease:catalog.battleRules.breakLBIncrease,allStaggered?50:25);
       const phaseHasGamble=turn=>turn && [...(turn.leaves || []).map(leaf=>leaf.skillId),...(turn.reactionSkills || [])].some(id=>isGambleSkill(indexes.skills.get(Number(id))));
@@ -1790,8 +1854,25 @@
         }
         for(const s of state)s.combatRng=round=>draw(sample,round,s.m.id,0x3ac81f09^Math.imul(++s.combatDraws,0x9e3779b9));
         for(const s of state)s.gambleRng=round=>draw(sample,round,s.m.id,0x2d6a5bc1^Math.imul(++s.gambleDraws,0x9e3779b9));
-        const supportOpeners=[];
+        const supportOpeners=[],timeline=recordTimeline?[]:null;
         let damage=0,breakDamage=0,gauge=0,recoverAt=0,staggers=0,firstStagger=0;
+        if(timeline){
+          const traceCtx={
+            timeline,
+            activeTrace:null,
+            gauge:()=>gauge,
+            noteStatus:status=>{
+              const key=String(status || '');
+              if(traceCtx.activeTrace && key && !traceCtx.activeTrace.appliedStatuses.includes(key))traceCtx.activeTrace.appliedStatuses.push(key);
+            },
+            pushSkip:(actor,skillId,wrapperIds,skipReason)=>timeline.push({
+              round:actor.round || 1,phase:actor.phase || 'normal',actorId:actor.m.id,actorKind:'ally',skillId:number(skillId),
+              wrapperIds:wrapperIds || [],targetIds:[],damage:0,breakDamage:0,staggerGaugeAfter:gauge,triggeredStagger:false,
+              hpBefore:actor.hp,hpAfter:actor.hp,mpBefore:actor.mp,mpAfter:actor.mp,appliedStatuses:[],missed:false,reflected:false,skipReason
+            })
+          };
+          for(const s of state)s._trace=traceCtx;
+        }
         for(let round=1;round<=rounds;round++){
           checkSearchDeadline();
           report?.('fight samples',sample,samples,round,rounds);
@@ -1856,12 +1937,16 @@
               const broken=scenario.broken || round<recoverAt;
               s.damageElements.add(clean((broken?hit.brokenElement:hit.element) ?? hit.element ?? 'Unknown'));
               // Native HP calculation precedes the new break state; later hits observe the change.
-              damage+=broken?number(hit.brokenDamage,hit.damage):hit.damage;
-              if(broken)continue;
+              const dealt=broken?number(hit.brokenDamage,hit.damage):hit.damage;
+              damage+=dealt;
+              if(timeline && s._trace.activeTrace)s._trace.activeTrace.damage+=dealt;
+              if(broken){if(timeline && s._trace.activeTrace)s._trace.activeTrace.staggerGaugeAfter=gauge;continue;}
               breakDamage+=hit.breakDamage;
               gauge+=hit.breakDamage;
-              if(gauge<enemyBreak)continue;
+              if(timeline && s._trace.activeTrace)s._trace.activeTrace.breakDamage+=hit.breakDamage;
+              if(gauge<enemyBreak){if(timeline && s._trace.activeTrace)s._trace.activeTrace.staggerGaugeAfter=gauge;continue;}
               gauge=0;recoverAt=round+1;staggers++;firstStagger||=round;causedStagger=true;
+              if(timeline && s._trace.activeTrace){s._trace.activeTrace.staggerGaugeAfter=0;s._trace.activeTrace.triggeredStagger=true;}
               if(lb)fill(s,gain*lb.mult);
               grant(s,s,'stagger');
               if(allStaggered)for(const target of state)grant(s,target,'all-enemies-staggered');
@@ -1871,7 +1956,7 @@
           }
 
           // A skill may hit several targets, but each recipient reacts and consumes its guard once at skill end.
-          function receiveIncoming(s,plan,lb,bossMove,bossIndex){
+          function receiveIncoming(s,plan,lb,bossMove,bossIndex,bossTrace=null){
             const hpBefore=s.hp,mirror=round<s.reactionUntil,damageType=bossMove?.damageType || scenario.incomingType;
             let nullifyChance=0;
             if(damageType==='Physic' && s.performedAttackThisRound && canNullify(plan)){
@@ -1931,6 +2016,18 @@
               s.resourceEvents.push({round,kind:'incoming',phase:'normal',nullified,damageType,damage:received,hpBefore,hpAfter:s.hp,mirrorReduction:mirror,
                 guardEffects:[...guardEffects,...includedInDefense],guardFactor:guardedIncoming(1,guardEffects,mirror,passiveFactor).factor,guardsConsumed,
                 ...(bossMove?{bossSelection:bossIndex+1,bossSkillId:bossMove.id,bossSkillName:bossMove.name,element:bossMove.element,resistance:hit?.resistance,landed,healed}:{})});
+              if(timeline){
+                if(bossTrace){
+                  const b=bossTrace.event;
+                  b.targetIds.push(s.m.id);
+                  b.damage+=received;b.hpBefore+=hpBefore;b.hpAfter+=s.hp;
+                  bossTrace.landed+=landed;bossTrace.absorbed+=(healed>0?1:0);bossTrace.nullified+=(nullified?1:0);
+                }else{
+                  timeline.push({round,phase:'normal',actorId:enemy.id || 0,actorKind:'boss',skillId:0,wrapperIds:[],targetIds:[s.m.id],
+                    damage:received,breakDamage:0,staggerGaugeAfter:gauge,triggeredStagger:false,hpBefore,hpAfter:s.hp,mpBefore:0,mpAfter:0,
+                    appliedStatuses:[],missed:!!nullified,reflected:false,skipReason:null});
+                }
+              }
               if(mirror && landed && s.hp>0)for(const id of s.reactionSkills || []){
                 const reactionTurn={steps:[{skillId:id,kind:'attack',context:{reaction:true,triggered:true}}],leaves:[{skillId:id,kind:'attack',context:{reaction:true,triggered:true},actionIndex:0}]};
                 consume(s,lb,liveTurnHits(s,{...plan,turn:reactionTurn},round));
@@ -1939,7 +2036,10 @@
             return {apply,finish};
           }
           function runBoss(index){
-            if(scenario.broken || round<recoverAt)return;
+            if(scenario.broken || round<recoverAt){
+              if(timeline)timeline.push({round,phase:'normal',actorId:enemy.id,actorKind:'boss',skillId:0,wrapperIds:[],targetIds:[],damage:0,breakDamage:0,staggerGaugeAfter:gauge,triggeredStagger:false,hpBefore:0,hpAfter:0,mpBefore:0,mpAfter:0,appliedStatuses:[],missed:false,reflected:false,skipReason:'Staggered'});
+              return;
+            }
             const think=(round-1)*bossThreat.selections+index+1,move=Boss.choose(bossThreat,think,sample);
             if(!move)return;
             const eligible=()=>state.filter(s=>s.hp>0 && (s.m.actionPlan || s.m.fallbackActionPlan));
@@ -1947,25 +2047,28 @@
             const recipients=new Map(),skill=indexes.skills.get(move.id);
             const count=Math.max(1,(skill.ratios || []).slice(0,Math.max(1,number(skill.hits))).filter(r=>r>0).length);
             const living=eligible(),targets=['All','Group'].includes(move.target)?living:[pick(living,0)];
+            const bossTrace=timeline?{landed:0,absorbed:0,nullified:0,event:{round,phase:'normal',actorId:enemy.id,actorKind:'boss',skillId:move.id,wrapperIds:[],targetIds:[],damage:0,breakDamage:0,staggerGaugeAfter:gauge,triggeredStagger:false,hpBefore:0,hpAfter:0,mpBefore:0,mpAfter:0,appliedStatuses:[],missed:false,reflected:false,skipReason:null}}:null;
             for(let part=0;part<count;part++){
               const selected=move.target==='Random'?[pick(eligible(),part)]:targets;
               for(const target of selected){
                 if(!target || target.hp<=0)continue;
                 if(!recipients.has(target)){
                   const plan=target.m.actionPlan || target.m.fallbackActionPlan;
-                  recipients.set(target,receiveIncoming(target,plan,target.m.limit,move,index));
+                  recipients.set(target,receiveIncoming(target,plan,target.m.limit,move,index,bossTrace));
                 }
                 recipients.get(target).apply(part);
               }
             }
+            if(bossTrace)timeline.push(bossTrace.event);
             for(const incoming of recipients.values())incoming.finish();
+            if(bossTrace)bossTrace.event.missed=bossTrace.landed===0 || (bossTrace.event.damage===0 && bossTrace.absorbed===0 && bossTrace.nullified>0);
           }
           const runActor=(s,phase,refundedBy=null)=>{
             s.phase=phase;
             s.round=round;
         const staggered=scenario.broken || round<recoverAt,lb=s.m.setupLimit && round<s.setupUntil?s.m.setupLimit:phase==='additional' && s.m.bonusLimit?s.m.bonusLimit:s.m.limit;
             const supported=acted.has(s.m.supportSourceId),basePlan=supported && s.m.supportedActionPlan?s.m.supportedActionPlan:s.m.actionPlan || (phase==='additional'?s.m.fallbackActionPlan:null);
-            if(basePlan && s.hp<=0){s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:0,reason:'The caster has no HP remaining.'});return;}
+            if(basePlan && s.hp<=0){const reason='The caster has no HP remaining.';s.resourceSkips.push({round,phase:s.phase || 'normal',skillId:0,reason});s._trace?.pushSkip(s,0,[],reason);return;}
             if(phase==='normal' && s.lastCoverageRound!==round){
               s.hadNormalOpportunity=true;s.lastCoverageRound=round;
               let ready=0;
@@ -2032,27 +2135,47 @@
               }
               return goals.has('limit') || value(option,staggered)>ordinaryValue;
             }).sort((a,b)=>value(b,staggered)-value(a,staggered))[0];
-            if(burst){s.currentSkillIds.push(burst.skillId);s.gauge-=burst.cost;s.uses.push({round,phase,skillId:burst.skillId});}
             let act=partyRoleCast?{hits:partyRoleCast.turn?liveTurnHits(s,partyRoleCast,round):[]}:burst || turn,paidSupport=false;
-            if(!burst && !partyRoleCast){
-              if(selectionIssue){if(selectionIssue.resource==='MP')s.mpExhaustedRounds.push(round);s.resourceSkips.push({round,phase,...selectionIssue});act={damage:0,brokenDamage:0,breakDamage:0,hits:[]};}
-              else if(!plan && number(s.m.turnMp)>s.mp){s.mpExhaustedRounds.push(round);act={damage:0,brokenDamage:0,breakDamage:0,hits:[]};}
+            let directTrace=null;
+            if(burst){
+              const used=indexes.skills.get(burst.skillId);
+              s.currentSkillIds.push(burst.skillId);s.gauge-=burst.cost;s.uses.push({round,phase,skillId:burst.skillId});
+              if(used && ['Decrease','RatioDecrease'].includes(clean(used.parameterVariationType)) && clean(used.parameterType)==='HitPoint')s.performedAttackThisRound=true;
+              if(timeline){
+                const targetIds=clean(used?.relation)==='Friendlies'?state.filter(t=>t.hp>0).map(t=>t.m.id):[enemy.id];
+                directTrace={round,phase,actorId:s.m.id,actorKind:'ally',skillId:burst.skillId,wrapperIds:[],targetIds,
+                  damage:0,breakDamage:0,staggerGaugeAfter:gauge,triggeredStagger:false,hpBefore:s.hp,hpAfter:s.hp,mpBefore:s.mp,mpAfter:s.mp,
+                  appliedStatuses:[],missed:false,reflected:false,skipReason:null,isLimitBurst:true};
+                s._trace.activeTrace=directTrace;
+              }
+            }else if(!partyRoleCast){
+              if(selectionIssue){if(selectionIssue.resource==='MP')s.mpExhaustedRounds.push(round);s.resourceSkips.push({round,phase,...selectionIssue});s._trace?.pushSkip(s,selectionIssue.skillId,[],selectionIssue.reason);act={damage:0,brokenDamage:0,breakDamage:0,hits:[]};}
+              else if(!plan && number(s.m.turnMp)>s.mp){s.mpExhaustedRounds.push(round);s._trace?.pushSkip(s,s.m.skillId || s.m.supportAttackId,s.m.wrapperIds || [],'Insufficient MP for the selected command.');act={damage:0,brokenDamage:0,breakDamage:0,hits:[]};}
               else{
                 if(plan){
                   s.traceTurn ??= round;
                   act={...turn,hits:liveTurnHits(s,plan,round)};
                   if(opening)s.openingDone=true;
                   if(rotationTurn)s.rotationIndex++;
-                }else s.mp-=number(s.m.turnMp);
+                }else{
+                  const mpBefore=s.mp;
+                  s.mp-=number(s.m.turnMp);
+                  if(timeline){
+                    directTrace={round,phase,actorId:s.m.id,actorKind:'ally',skillId:number(s.m.skillId || s.m.supportAttackId),wrapperIds:s.m.wrapperIds || [],targetIds:[enemy.id],
+                      damage:0,breakDamage:0,staggerGaugeAfter:gauge,triggeredStagger:false,hpBefore:s.hp,hpAfter:s.hp,mpBefore,mpAfter:s.mp,
+                      appliedStatuses:[],missed:false,reflected:false,skipReason:null};
+                    s._trace.activeTrace=directTrace;
+                  }
+                }
                 paidSupport=!plan?.turn.roleStandby;
                 if(s.m.setupDuration && act.hits?.length>=0 && !selectionIssue)s.setupUntil=round+s.m.setupDuration;
               }
             }
-            if(burst){const skill=indexes.skills.get(burst.skillId);if(skill && ['Decrease','RatioDecrease'].includes(clean(skill.parameterVariationType)) && clean(skill.parameterType)==='HitPoint')s.performedAttackThisRound=true;}
             consume(s,lb,act.hits || [act]);
             if(phase==='normal')for(const effect of s.protectEffects)effect.actions--;
             s.actedRound=round;
             if(burst && plan){const used=indexes.skills.get(burst.skillId);if(used)skillStateEffects(s,used,'AfterDamageCalculation',round);s.resourceEvents.push({round,kind:'limit',skillId:burst.skillId,damage:burst.damage,hpAfter:s.hp,mpAfter:s.mp,goodLuckAfter:s.goodLuck});}
+            if(directTrace){directTrace.hpAfter=s.hp;directTrace.mpAfter=s.mp;directTrace.staggerGaugeAfter=gauge;timeline.push(directTrace);s._trace.activeTrace=null;}
             if(burst)fill(s,lb.recuperate*lb.mult);
             if(phase==='normal' && !refundedBy && !bossThreat && hasIncoming && plan && s.hp>0){
               const incoming=receiveIncoming(s,plan,lb,null,0);
@@ -2164,22 +2287,43 @@
               let executed=false;
               if(finish.kind==='protection'){
                 const payment=payLiveSkill(s,plan,skill,leaf,round);
-                if(payment){s.currentSkillIds.push(skill.id);skillStateEffects(s,skill,'BeforeDamageCalculation',round);applyProtection(payment,false);skillStateEffects(s,skill,'AfterDamageCalculation',round,{anyHit:true});s.deliverEffects?.(skill.id,round);s.onSkillEnd?.(skill,{anyHit:true});executed=true;}
+                if(payment){
+                  let fTrace=null;
+                  if(timeline){
+                    fTrace={round,phase:'finish',actorId:s.m.id,actorKind:'ally',skillId:skill.id,wrapperIds:[],targetIds:state.filter(t=>t.hp>0).map(t=>t.m.id),
+                      damage:0,breakDamage:0,staggerGaugeAfter:gauge,triggeredStagger:false,hpBefore:payment.hpBefore,hpAfter:s.hp,mpBefore:payment.mpBefore,mpAfter:s.mp,
+                      appliedStatuses:selected.guards.map(g=>g.status).filter(Boolean),missed:false,reflected:false,skipReason:null,isFinish:true};
+                    s._trace.activeTrace=fTrace;
+                  }
+                  s.currentSkillIds.push(skill.id);skillStateEffects(s,skill,'BeforeDamageCalculation',round);applyProtection(payment,false);skillStateEffects(s,skill,'AfterDamageCalculation',round,{anyHit:true});s.deliverEffects?.(skill.id,round);s.onSkillEnd?.(skill,{anyHit:true});
+                  if(fTrace){fTrace.hpAfter=s.hp;fTrace.mpAfter=s.mp;timeline.push(fTrace);s._trace.activeTrace=null;}
+                  executed=true;
+                }
               }else if(finish.kind==='healing'){
                 const payment=payLiveSkill(s,plan,skill,leaf,round);
                 if(payment){
+                  let fTrace=null;
+                  if(timeline){
+                    fTrace={round,phase:'finish',actorId:s.m.id,actorKind:'ally',skillId:skill.id,wrapperIds:[],targetIds:selected.recipients.map(r=>r.characterId),
+                      damage:0,breakDamage:0,staggerGaugeAfter:gauge,triggeredStagger:false,hpBefore:payment.hpBefore,hpAfter:s.hp,mpBefore:payment.mpBefore,mpAfter:s.mp,
+                      appliedStatuses:[],missed:false,reflected:false,skipReason:null,isFinish:true,healed:selected.effectiveHealing};
+                    s._trace.activeTrace=fTrace;
+                  }
                   s.currentSkillIds.push(skill.id);
                   skillStateEffects(s,skill,'BeforeDamageCalculation',round);
                   for(const recipient of selected.recipients)recipient.target.hp=recipient.hpAfter;
                   recordRecoveryAccumulators(s,skill,selected.recipients);
                   skillStateEffects(s,skill,'AfterDamageCalculation',round,{anyHit:true});s.deliverEffects?.(skill.id,round);s.onSkillEnd?.(skill,{anyHit:true});
+                  if(fTrace){fTrace.hpAfter=s.hp;fTrace.mpAfter=s.mp;timeline.push(fTrace);s._trace.activeTrace=null;}
                   s.resourceEvents.push({round,phase:'finish',kind:'finish-heal',skillId:skill.id,visionId:finish.visionId,...payment,hpAfter:s.hp,mpAfter:s.mp,healing:selected.healing,effectiveHealing:selected.effectiveHealing,recipients:selected.recipients.map(({target,...recipient})=>recipient),context:selected.context,common:selected.common});
                   executed=true;
                 }
               }else for(const hit of liveTurnHits(s,plan,round)){
                 if(hit.actionBoundary)continue;
                 s.damageElements.add(clean(hit.brokenElement ?? hit.element ?? 'Unknown'));
-                executed=true;damage+=number(hit.brokenDamage,hit.damage);
+                const dealt=number(hit.brokenDamage,hit.damage);
+                executed=true;damage+=dealt;
+                if(timeline && s._trace.activeTrace){s._trace.activeTrace.damage+=dealt;s._trace.activeTrace.staggerGaugeAfter=gauge;}
               }
               if(executed && finish.kind!=='protection' && selected.guards?.length && s.lastSkillAnyHit!==false)applyProtection({},true);
               if(executed)s.finishUses.push({round,phase:'finish',skillId:skill.id,visionId:finish.visionId});
@@ -2204,6 +2348,7 @@
           mpExhaustedRounds:Object.fromEntries(state.map(s=>[s.m.id,s.mpExhaustedRounds])),remainingMp:Object.fromEntries(state.map(s=>[s.m.id,s.mp])),
           survivalProgress:Object.fromEntries(state.map(s=>[s.m.id,s.survivalProgress ?? (s.hp>0?1:0)])),remainingHp:Object.fromEntries(state.map(s=>[s.m.id,s.hp])),hpSpent:Object.fromEntries(state.map(s=>[s.m.id,s.hpSpent])),resourceSkips:Object.fromEntries(state.map(s=>[s.m.id,s.resourceSkips])),
           stateLeafResults:Object.fromEntries(state.map(s=>[s.m.id,s.stateLeafResults])),resourceEvents:Object.fromEntries(state.map(s=>[s.m.id,s.resourceEvents])),
+          ...(timeline?{timeline}:{}),
           remainingGoodLuck:Object.fromEntries(state.map(s=>[s.m.id,s.goodLuck])),overclockCharges:Object.fromEntries(state.map(s=>[s.m.id,Math.max(0,...s.overclocks.map(clock=>clock.charges))])),overheat:Object.fromEntries(state.map(s=>[s.m.id,rounds<s.overheatUntil])),overclockStates:Object.fromEntries(state.map(s=>[s.m.id,s.overclocks.map(clock=>({...clock}))])),demonForm:Object.fromEntries(state.map(s=>[s.m.id,s.demonForm]))});
       }
       const mean=key=>outcomes.reduce((sum,o)=>sum+o[key],0)/samples;
@@ -2564,38 +2709,52 @@
     const actionPolicyScope='Ordered native attack, setup and reaction commands over the selected horizon, including Additional-phase choices, Good Luck thresholds and ally standby. The model resolves overlapping menu grants to their projected command and uses its configured Limit Burst, Finish, ally and encounter sample rules.';
     const stoppedActionSearch=Symbol('stopped action search');
     function evaluate(input){
-      if(!input.exhaustiveActions)return evaluateAssignment(input);
-      let lastUpdate=0;
-      const search={complete:false,checked:0,legal:0,scope:actionPolicyScope};
-      const report=final=>{
-        const now=Date.now();
-        if(final || !lastUpdate || now-lastUpdate>=150){
-          lastUpdate=now;
-          input.onSearchProgress?.({stage:'action policies',checked:search.checked,total:final && search.complete?search.checked:null,legal:search.legal});
-        }
-      };
-      const check=()=>{
-        if(input.shouldStop?.())throw stoppedActionSearch;
-        // A large fixed kit can produce millions of states before the gear worker replaces its model.
-        if(analysisCache.size>=1024)analysisCache.clear();
-        if(liveRollCache.size>=512)liveRollCache.clear();
-        if(mpCostCache.size>=1024)mpCostCache.clear();
-        if(limitCache.size>=256)limitCache.clear();
-        report(false);
-      };
       let result;
-      if((!Array.isArray(input.equippedSkillIds) && !input.current) || input.fixedRoute || input.refineEvaluation){
-        result={valid:false,score:-Infinity,reason:'Exhaustive action search requires one fixed ability assignment.'};
-      }else try{
-        check();
-        result=evaluateAssignment({...input,quickSearch:false,actionSearch:search,checkPolicy:check});
-        search.complete=true;
-      }catch(error){
-        if(error!==stoppedActionSearch)throw error;
-        result={valid:false,score:-Infinity,reason:'Action search stopped before this assignment was exhausted.'};
+      if(!input.exhaustiveActions){
+        result=evaluateAssignment(input);
+      }else{
+        let lastUpdate=0;
+        const search={complete:false,checked:0,legal:0,scope:actionPolicyScope};
+        const report=final=>{
+          const now=Date.now();
+          if(final || !lastUpdate || now-lastUpdate>=150){
+            lastUpdate=now;
+            input.onSearchProgress?.({stage:'action policies',checked:search.checked,total:final && search.complete?search.checked:null,legal:search.legal});
+          }
+        };
+        const check=()=>{
+          if(input.shouldStop?.())throw stoppedActionSearch;
+          // A large fixed kit can produce millions of states before the gear worker replaces its model.
+          if(analysisCache.size>=1024)analysisCache.clear();
+          if(liveRollCache.size>=512)liveRollCache.clear();
+          if(mpCostCache.size>=1024)mpCostCache.clear();
+          if(limitCache.size>=256)limitCache.clear();
+          report(false);
+        };
+        let evalResult;
+        if((!Array.isArray(input.equippedSkillIds) && !input.current) || input.fixedRoute || input.refineEvaluation){
+          evalResult={valid:false,score:-Infinity,reason:'Exhaustive action search requires one fixed ability assignment.'};
+        }else try{
+          check();
+          evalResult=evaluateAssignment({...input,quickSearch:false,actionSearch:search,checkPolicy:check});
+          search.complete=true;
+        }catch(error){
+          if(error!==stoppedActionSearch)throw error;
+          evalResult={valid:false,score:-Infinity,reason:'Action search stopped before this assignment was exhausted.'};
+        }
+        report(true);
+        result={...evalResult,actionSearch:search};
       }
-      report(true);
-      return {...result,actionSearch:search};
+      if(input.recordTimeline && result?.valid && !result.timeline){
+        const charId=Number((result.actionPlan || result.fallbackActionPlan)?.characterId ?? input.characterId);
+        const solo=simulateFight([{id:charId,agility:result.baseAgility ?? result.stats?.Agility,setupAgility:result.setupAgility,
+          passiveIds:unique([...(result.alwaysPassiveIds || []),...(result.passiveIds || [])]),passiveIdOccurrences:result.passiveIdOccurrences,
+          skillId:result.skillId,wrapperIds:result.turn?.wrapperIds || [],damage:result.damage,brokenDamage:result.brokenDamage,breakDamage:result.breakDamage,
+          hits:result.hits,limit:result.limit,setupLimit:result.setupLimit,setupDuration:result.turn?.setupDuration,availableMp:result.availableMp,
+          turnMp:result.turnMp,actionPlan:result.actionPlan,fallbackActionPlan:result.fallbackActionPlan,finish:result.finish}],Infinity,undefined,null,true);
+        result={...result,timeline:solo.timeline || []};
+      }
+      return result;
     }
     function evaluateAssignment({actionSearch,checkPolicy,onActionBest,characterId,visionId,equipment,current=false,equippedSkillIds,lockedSkillIds,refineEvaluation,fixedRoute,quickSearch=false,onSearchProgress,shouldStop=()=>false,supportRoles,fixedActionId,jointAbilityBudget=options.jointAbilityBudget}){
       const report=!quickSearch && !actionSearch?progressReporter(onSearchProgress):null;
@@ -2811,7 +2970,7 @@
         const changingMp=allPassives.some(id=>mpStatePassiveIds.has(id));
         const statePassives=allPassives.some(id=>(indexes.passives.get(id)?.effects || []).some(effectId=>['DmgMulNTNum','DmgMulCmdNum','DmgMulHitCnt','AllParamUp','DmgMulRetaliation','DmgMulByRecoveryVal','BreakDmgByProtect'].includes(clean(indexes.effects.get(effectId)?.type))));
         const actionPlan=turn.explicitPolicy || accuracyModeled || statePassives || hasIncoming || timedEnemy || historyScaled || changingMp || turn.hasNativeRepeats || allPassives.some(id=>openingPassiveIds.has(id)) || turn.focus || turn.stateful || turn.openingTurn || turn.rotationTurns || turn.leaves.some(leaf=>hpCostsFor(leaf.skillId).length || indexes.skills.get(leaf.skillId)?.hasUnit==='Jake' || clean(indexes.skills.get(leaf.skillId)?.attr)==='Mechabo' || (indexes.skills.get(leaf.skillId)?.effects || []).some(id=>[54100,54101].includes(id))) || allPassives.some(id=>[1511,1499,1404].includes(id))?fallbackActionPlan:null;
-        const fight=simulateFight([{id:characterId,agility:baseAgility,setupAgility:turn.focus?stats.Agility:undefined,passiveIds:allPassives,passiveIdOccurrences,damage:damage.damage,brokenDamage:damage.brokenDamage,breakDamage:damage.breakDamage,hits:damage.hits,limit,setupLimit,setupDuration:turn.setupDuration,availableMp,turnMp:turn.mp,actionPlan,fallbackActionPlan,finish:prepared.finish}],quickSearch && !fixedRoute?2:Infinity,checkPolicy,report);
+        const fight=simulateFight([{id:characterId,agility:baseAgility,setupAgility:turn.focus?stats.Agility:undefined,passiveIds:allPassives,passiveIdOccurrences,skillId:skill.id,wrapperIds:turn.wrapperIds || [],damage:damage.damage,brokenDamage:damage.brokenDamage,breakDamage:damage.breakDamage,hits:damage.hits,limit,setupLimit,setupDuration:turn.setupDuration,availableMp,turnMp:turn.mp,actionPlan,fallbackActionPlan,finish:prepared.finish}],quickSearch && !fixedRoute?2:Infinity,checkPolicy,report);
         simulated=true;
         if(turn.explicitPolicy && !turn.roleStandby && !fight.anyCommandPlayed && (initiallyUnaffordable || !fight.alwaysPreempted))return;
         if(options.jointOptimization && !prepared.fixed){
@@ -3366,7 +3525,7 @@
       return best;
     }
     let unassumedPartyModel;
-    function evaluateParty(members,{samples=Infinity,compareSupportPolicies=true,requestedOnly=false,onSearchProgress}={}){
+    function evaluateParty(members,{samples=Infinity,compareSupportPolicies=true,requestedOnly=false,onSearchProgress,recordTimeline=false}={}){
       if(selectedEffects.length){
         unassumedPartyModel ??=createModel(catalog,snapshot,enemy,{...options,assumedEffects:[],mode:'party'});
         const actual=members.map(member=>({...member,evaluation:unassumedPartyModel.evaluate({
@@ -3374,7 +3533,7 @@
           fixedActionId:member.fixedActionId})}));
         if(actual.some(member=>!member.evaluation.valid))return {valid:false,score:-Infinity,effectCoverage:[],effectCoverageFraction:null,
           reason:'A character preview could not be replayed without assumed effects.'};
-        return unassumedPartyModel.evaluateParty(actual,{samples,compareSupportPolicies,requestedOnly,onSearchProgress});
+        return unassumedPartyModel.evaluateParty(actual,{samples,compareSupportPolicies,requestedOnly,onSearchProgress,recordTimeline});
       }
       const report=progressReporter(onSearchProgress);
       // A supplied numeric member preview can have no replay of its own. A copied owner's commands
@@ -3461,11 +3620,11 @@
       const compareOptional=compareSupportPolicies && !requestedOnly;
       const canCompareTimedSupport=compareOptional && availableCasters.some(m=>(m.evaluation.supportActions || []).some(action=>
         action.effectId>0 && action.duration>0 && usefulOffensiveSupport(action)));
-      const simulate=(overrides,orderRequested=true,multiSupport=true,earlyRefresh=true)=>{
+      const simulate=(overrides,orderRequested=true,multiSupport=true,earlyRefresh=true,timeline=false)=>{
         return simulateFight(members.map(m=>{
         const override=overrides[m.characterId];
         const e=override?.supportedTurn?{...m.evaluation,supportSourceId:override.supportSourceId,supportedTurn:override.supportedTurn,supportedActionPlan:override.supportedActionPlan,supportedFinishContext:override.supportedFinishContext}:{...m.evaluation,...override};
-        return {id:m.characterId,agility:e.baseAgility ?? e.stats.Agility,setupAgility:e.setupAgility,damage:e.damage,brokenDamage:e.brokenDamage,breakDamage:number(e.breakDamage),hits:e.hits,limit:e.limit,availableMp:e.availableMp,turnMp:e.turnMp,setupLimit:e.setupLimit,setupDuration:e.turn?.setupDuration,actionPlan:e.actionPlan,fallbackActionPlan:e.fallbackActionPlan,finish:e.finish,bonusLimit:e.bonusLimit,supportedActionPlan:e.supportedActionPlan,supportedFinishContext:e.supportedFinishContext,
+        return {id:m.characterId,agility:e.baseAgility ?? e.stats.Agility,setupAgility:e.setupAgility,skillId:e.skillId,wrapperIds:e.turn?.wrapperIds || [],damage:e.damage,brokenDamage:e.brokenDamage,breakDamage:number(e.breakDamage),hits:e.hits,limit:e.limit,availableMp:e.availableMp,turnMp:e.turnMp,setupLimit:e.setupLimit,setupDuration:e.turn?.setupDuration,actionPlan:e.actionPlan,fallbackActionPlan:e.fallbackActionPlan,finish:e.finish,bonusLimit:e.bonusLimit,supportedActionPlan:e.supportedActionPlan,supportedFinishContext:e.supportedFinishContext,
           passiveIds:unique([...(e.alwaysPassiveIds || []),...(e.passiveIds || [])]),passiveIdOccurrences:e.passiveIdOccurrences,supportSourceId:e.supportSourceId,supportedTurn:e.supportedTurn,
           rolePolicy:orderRequested && requestedPolicies.has(m.characterId)?[...requestedPolicies.get(m.characterId),...(e.rolePolicy || [])]:e.rolePolicy,
           requestedStatuses:requestedByMember.get(m.characterId),openingEffects:openingEffects.get(m.characterId),
@@ -3476,11 +3635,12 @@
             return commandTurn(turn,prepared,m.equipment || prepared.saved.equipment,{freeActiveIds:[],equippedIds:e.equippedSkillIds || [],reservedIds:[]},turn.steps[0].skillId);
           },
           ...(canCompareTimedSupport || requests.length?{actionPlan:e.actionPlan || e.fallbackActionPlan}:{})};
-        }),samples,undefined,report);
+        }),samples,undefined,report,timeline);
       };
-      let fight=simulate({},false);
+      let fightArgs=[{},false,true,true];
+      let fight=simulate({},false,true,true,!compareSupportPolicies && recordTimeline);
       const baselineFightDamage=fight.damage;
-      if(compareSupportPolicies && requestedPolicies.size)fight=simulate({});
+      if(compareSupportPolicies && requestedPolicies.size){fightArgs=[{},true,true,true];fight=simulate(...fightArgs);}
       const coverageOf=(f,request)=>{
         const row=f.effectWindows.get(request.characterId+'/'+request.status);
         // Missed normal turns (including a knockout) cannot satisfy a before-action requirement.
@@ -3689,13 +3849,13 @@
       if(compareSupportPolicies && requestedPolicies.size && scenario.rounds>1 && members.some(m=>m.evaluation.supportActionGrants?.length)){
         const afterExpiry=simulate({},true,true,false),lateCoverage=coverageFraction(afterExpiry),earlyCoverage=coverageFraction(fight);
         if(lateCoverage>earlyCoverage || lateCoverage===earlyCoverage && fightScore(afterExpiry)>=bestScore){
-          fight=afterExpiry;bestScore=fightScore(afterExpiry);
+          fight=afterExpiry;bestScore=fightScore(afterExpiry);fightArgs=[{},true,true,false];
         }
       }
       if(compareSupportPolicies && requestedPolicies.size && members.some(m=>m.evaluation.supportSelectorIds?.length)){
         const single=simulate({},true,false),singleCoverage=coverageFraction(single),multiCoverage=coverageFraction(fight);
         if(singleCoverage>multiCoverage || singleCoverage===multiCoverage && fightScore(single)>=bestScore){
-          fight=single;bestScore=fightScore(single);
+          fight=single;bestScore=fightScore(single);fightArgs=[{},true,false,true];
         }
       }
       const policyTotal=report?[...proposals.values()].reduce((sum,choices)=>sum+choices.length,0):0;
@@ -3720,11 +3880,12 @@
           const candidateCoverage=coverageFraction(candidate),bestCoverage=coverageFraction(fight);
           if(candidateCoverage>bestCoverage || candidateCoverage===bestCoverage &&
             (score>bestScore || score===bestScore && useDamageTieBreak && candidate.damage>fight.damage)){
-            bestScore=score;best=proposal;fight=candidate;actionOverrides=overrides;
+            bestScore=score;best=proposal;fight=candidate;actionOverrides=overrides;fightArgs=[overrides,true,true,true];
           }
         }
         if(best)selected.push(best);
       }
+      if(recordTimeline && !fight.timeline)fight=simulate(...fightArgs,true);
       const supportPolicies=selected.map(row=>{
         const used=row.used;
         if(used.kind==='opener'){
@@ -3804,7 +3965,7 @@
       });
       // Individual buff rates can come from different samples. Count complete setups at the same action.
       const completeSetupCoverage=Object.fromEntries([...fight.completeSetCounts].map(([id,counts])=>[id,counts.map(count=>count/fight.initiativeSamples)]));
-      return {score,effectCoverage,completeSetupCoverage,effectCoverageFraction:coverageFraction(fight),damage,breakDamage,roundDamage,roundBreakDamage,healing,protection,supportGain,roleOptions,limitUses:fight.uses,gauge:fight.gauge,mpExhaustedRounds:fight.mpExhaustedRounds,remainingMp:fight.remainingMp,remainingHp:fight.remainingHp,survivalProgress:fight.survivalProgress,hpSpent:fight.hpSpent,resourceSkips:fight.resourceSkips,stateLeafResults:fight.stateLeafResults,resourceEvents:fight.resourceEvents,remainingGoodLuck:fight.remainingGoodLuck,overclockCharges:fight.overclockCharges,overclockStates:fight.overclockStates,overheat:fight.overheat,demonForm:fight.demonForm,staggers:fight.staggers,firstStagger:fight.firstStagger,rounds:scenario.rounds,supportUsed,supportPolicies,supportDescription,actionOverrides,supportSearchTruncated:!compareSupportPolicies,warnings:globalWarnings,
+      return {score,effectCoverage,completeSetupCoverage,effectCoverageFraction:coverageFraction(fight),damage,breakDamage,roundDamage,roundBreakDamage,healing,protection,supportGain,roleOptions,limitUses:fight.uses,gauge:fight.gauge,mpExhaustedRounds:fight.mpExhaustedRounds,remainingMp:fight.remainingMp,remainingHp:fight.remainingHp,survivalProgress:fight.survivalProgress,hpSpent:fight.hpSpent,resourceSkips:fight.resourceSkips,stateLeafResults:fight.stateLeafResults,resourceEvents:fight.resourceEvents,...(fight.timeline?{timeline:fight.timeline}:{}),remainingGoodLuck:fight.remainingGoodLuck,overclockCharges:fight.overclockCharges,overclockStates:fight.overclockStates,overheat:fight.overheat,demonForm:fight.demonForm,staggers:fight.staggers,firstStagger:fight.firstStagger,rounds:scenario.rounds,supportUsed,supportPolicies,supportDescription,actionOverrides,supportSearchTruncated:!compareSupportPolicies,warnings:globalWarnings,
         supportOpeners:fight.supportOpeners,initiativeSamples:fight.initiativeSamples,gambleSamples:fight.gambleSamples,combatSamples:fight.combatSamples,extraActions:fight.extraActions,expectedExtraActions:fight.expectedExtraActions,finishUses:fight.finishUses || {},expectedFinishUses:fight.expectedFinishUses || {},finishCount:Object.values(fight.finishUses || {}).reduce((sum,uses)=>sum+uses.length,0),remainingGuards:fight.remainingGuards || {},phaseEvents:fight.phaseEvents,sampleKind:fight.sampleKind,representativeSample:fight.representativeSample,usesAreRepresentative:true,expectedLimitUses:fight.expectedLimitUses,
         tieBreakDamage:useDamageTieBreak?damage:0,baselineDamage:baseline,goals:[...goals],objectiveWeights:'Selected goals combine damage and offensive support gain relative to enemy HP, stagger relative to the stagger bar, LB gain relative to 100, and durability in enemy-HP units. Ally healing compares one cast with the other party members’ total maximum HP. Protection compares mitigation per ally.'};
     }
@@ -3822,6 +3983,7 @@
           damageDelta:fixed.valid && without.valid?fixed.fightDamage-without.fightDamage:null,
           staggerDelta:fixed.valid && without.valid?fixed.fightBreakDamage-without.fightBreakDamage:null,
           hpDelta:fixed.valid && without.valid?fixed.remainingHp-without.remainingHp:null,
+          gaugeDelta:fixed.valid && without.valid?(fixed.gaugePerRound ?? 0)-(without.gaugePerRound ?? 0):null,
           healingDelta:fixed.valid && without.valid?fixed.healing-without.healing:null,
           protectionDelta:fixed.valid && without.valid?fixed.protection-without.protection:null,
           scoreDelta:fixed.valid && without.valid?fixed.score-without.score:null});

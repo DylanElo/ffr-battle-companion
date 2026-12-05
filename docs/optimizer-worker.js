@@ -8,23 +8,64 @@ function currentOf(model,snapshot,id,onSearchProgress){
   return evaluation.valid?evaluation:null;
 }
 function describeParties(result,model,explain=false,onExplainProgress,quickSearch=false){
-  return {...result,results:(result.results || []).map(party=>({...party,members:party.members.map(member=>{
-    const state={};
-    for(const key of ['remainingHp','hpSpent','resourceSkips','stateLeafResults','resourceEvents','remainingGoodLuck','overclockCharges','overclockStates','overheat','demonForm','remainingMp','mpExhaustedRounds','extraActions','expectedExtraActions','phaseEvents','finishUses','expectedFinishUses','remainingGuards']){
-      const values=party.evaluation?.[key];
-      if(values && Object.hasOwn(values,member.characterId))state[key]=values[member.characterId];
+  const results=(result.results || []).map((party,partyIndex)=>{
+    if(explain && partyIndex===0 && model.scenario && party.members?.length && party.members.every(m=>m.evaluation?.stats) && party.evaluation && !party.evaluation.timeline){
+      const replay=model.evaluateParty(party.members.map(m=>({
+        characterId:m.characterId,visionId:m.visionId,equipment:m.equipment,evaluation:m.evaluation,
+      })),{compareSupportPolicies:!party.evaluation.supportSearchTruncated,recordTimeline:true});
+      if(replay?.timeline)party={...party,evaluation:{...party.evaluation,timeline:replay.timeline}};
     }
-    for(const key of ['gambleSamples','combatSamples','sampleKind','initiativeSamples'])if(Object.hasOwn(party.evaluation || {},key))state[key]=party.evaluation[key];
-    if(state.stateLeafResults?.length)state.leafResults=state.stateLeafResults;
-    state.limitUses=party.evaluation?.limitUses?.[member.characterId] || [];
-    return {...member,abilityReasons:explain?model.explainAbilities(member,{quickSearch,onSearchProgress:part=>onExplainProgress?.(member,part)}):[],
-      explanationEvaluation:{...member.evaluation,...state},
-      evaluation:{...member.evaluation,...party.evaluation?.actionOverrides?.[member.characterId],...state}};
-  }),
-  ...(Array.isArray(party.benchMembers)?{benchMembers:party.benchMembers.map(member=>({
-    ...member,
-    abilityReasons:explain?model.explainAbilities(member,{quickSearch,onSearchProgress:part=>onExplainProgress?.(member,part)}):[],
-  }))}:{})}))};
+    const members=party.members.map(member=>{
+      const state={};
+      for(const key of ['remainingHp','hpSpent','resourceSkips','stateLeafResults','resourceEvents','remainingGoodLuck','overclockCharges','overclockStates','overheat','demonForm','remainingMp','mpExhaustedRounds','extraActions','expectedExtraActions','phaseEvents','finishUses','expectedFinishUses','remainingGuards']){
+        const values=party.evaluation?.[key];
+        if(values && Object.hasOwn(values,member.characterId))state[key]=values[member.characterId];
+      }
+      for(const key of ['gambleSamples','combatSamples','sampleKind','initiativeSamples'])if(Object.hasOwn(party.evaluation || {},key))state[key]=party.evaluation[key];
+      if(state.stateLeafResults?.length)state.leafResults=state.stateLeafResults;
+      state.limitUses=party.evaluation?.limitUses?.[member.characterId] || [];
+      const abilityReasons=explain?model.explainAbilities(member,{quickSearch,onSearchProgress:part=>onExplainProgress?.(member,part)}):[];
+      if(explain && partyIndex===0 && party.members.length>1 && Number.isFinite(party.evaluation?.damage)){
+        const usedSupportIds=new Set([
+          ...(party.evaluation.supportPolicies || []).filter(p=>Number(p.characterId)===Number(member.characterId)).map(p=>Number(p.skillId)),
+          ...(member.evaluation?.supportProviders || []).filter(p=>!p.blockedReason).map(p=>Number(p.skillId)),
+          ...(member.evaluation?.effectProviders || []).filter(p=>!p.blockedReason && p.skillId).map(p=>Number(p.skillId)),
+        ]);
+        const equipped=member.evaluation?.equippedSkillIds || [];
+        for(const reason of abilityReasons){
+          if((Math.abs(reason.damageDelta ?? 0)>=0.5) || reason.without?.valid===false)continue;
+          const sid=Number(reason.id);
+          if(!usedSupportIds.has(sid) && !equipped.includes(sid))continue;
+          if(!usedSupportIds.has(sid))continue;
+          const withoutEval=model.evaluate({
+            characterId:member.characterId,visionId:member.visionId,equipment:member.equipment,
+            equippedSkillIds:equipped.filter(x=>x!==sid),quickSearch:true,
+          });
+          if(!withoutEval?.valid)continue;
+          const withoutParty=model.evaluateParty(party.members.map(other=>Number(other.characterId)===Number(member.characterId)?
+            {characterId:other.characterId,visionId:other.visionId,equipment:other.equipment,evaluation:withoutEval}:other),
+            {compareSupportPolicies:true,samples:4});
+          if(!withoutParty || !Number.isFinite(withoutParty.damage))continue;
+          const pDmg=party.evaluation.damage-withoutParty.damage;
+          const pBrk=Number(party.evaluation.breakDamage)-Number(withoutParty.breakDamage);
+          if(Math.abs(pDmg)>=0.5 || Math.abs(pBrk)>=0.5){
+            reason.partySupportDelta=true;
+            if(Math.abs(pDmg)>=0.5)reason.damageDelta=pDmg;
+            if(Math.abs(pBrk)>=0.5)reason.staggerDelta=pBrk;
+          }
+        }
+      }
+      return {...member,abilityReasons,
+        explanationEvaluation:{...member.evaluation,...state},
+        evaluation:{...member.evaluation,...party.evaluation?.actionOverrides?.[member.characterId],...state}};
+    });
+    return {...party,members,
+      ...(Array.isArray(party.benchMembers)?{benchMembers:party.benchMembers.map(member=>({
+        ...member,
+        abilityReasons:explain?model.explainAbilities(member,{quickSearch,onSearchProgress:part=>onExplainProgress?.(member,part)}):[],
+      }))}:{})};
+  });
+  return {...result,results};
 }
 // Find the paid sources needed to cast a support sequence. An assigned Resonance can make
 // a whole set free; a Spirit can cover several children and the selector with a single slot.
@@ -484,7 +525,35 @@ function exhaustiveSingle(request,makeModel,start){
   const exhaustive={...coverage,...unknowns,stage:'Finished',detail:null,completed:true,catalogCoverageComplete,coverageComplete};
   self.postMessage({id,type:'result',result:payload(winner?[member(winner)]:[],exhaustive,!coverageComplete)});
 }
-let rulesPromise,workerCatalog=null,workerCatalogToken=null;
+let rulesPromise,workerCatalog=null,workerCatalogToken=null,activeSlotScoreId=null;
+const warmModels=new Map(),catalogObjectIds=new WeakMap();
+let nextCatalogObjectId=1;
+function catalogCacheKey(catalogToken,catalog){
+  if(catalogToken!=null)return String(catalogToken);
+  if(!catalogObjectIds.has(catalog))catalogObjectIds.set(catalog,nextCatalogObjectId++);
+  return 'obj:'+catalogObjectIds.get(catalog);
+}
+function modelFor(catalogToken,catalog,snapshot,enemy,modelOptions){
+  const key=JSON.stringify([
+    catalogCacheKey(catalogToken,catalog),
+    enemy?.id ?? null,
+    snapshot.party || [],
+    snapshot.player || {},
+    (snapshot.characters || []).map(c=>[c.id,c.experience,c.joinStatus,c.usable,c.activeSkillIds,c.equippedSkillIds,c.equipment,c.baseParameters]),
+    snapshot.resonances || [],
+    modelOptions,
+  ]);
+  if(warmModels.has(key)){
+    const cached=warmModels.get(key);
+    warmModels.delete(key);warmModels.set(key,cached);
+    return cached;
+  }
+  const model=CompanionBattle.createModel(catalog,snapshot,enemy,modelOptions);
+  if(model.requestError)throw new Error(model.requestError);
+  if(warmModels.size>=8)warmModels.delete(warmModels.keys().next().value);
+  warmModels.set(key,model);
+  return model;
+}
 // Restrict gear search to these characters without changing the battle model's full progression data.
 function manualRoster(catalog,snapshot,options) {
   const active=options.manualPartyIds, bench=options.benchIds ?? [];
@@ -524,7 +593,10 @@ function manualRoster(catalog,snapshot,options) {
 self.onmessage = async event => {
   const {id,snapshot,enemyId} = event.data;
   const incomingToken=event.data.catalogToken ?? null;
-  if(event.data.catalog){workerCatalog=event.data.catalog;workerCatalogToken=incomingToken;}
+  if(event.data.catalog){
+    if(incomingToken!==workerCatalogToken || event.data.catalog!==workerCatalog)warmModels.clear();
+    workerCatalog=event.data.catalog;workerCatalogToken=incomingToken;
+  }
   const catalog=event.data.catalog || (incomingToken && incomingToken===workerCatalogToken?workerCatalog:null);
   const options={...event.data.options};
   for(const key of ['deadline','timeMs','partyTimeMs','evaluationTimeMs','seedEvaluationTimeMs','visionSlices'])delete options[key];
@@ -534,23 +606,190 @@ self.onmessage = async event => {
       rulesPromise ||= fetch('skill-rules.json?v=1').then(response=>{if(!response.ok)throw new Error('Native skill eligibility rules are unavailable.');return response.json();}).catch(err=>{rulesPromise=null;throw err;});
       catalog.skillRules=await rulesPromise;
     }
-    const manual=event.data.mode!=='single' && event.data.mode!=='unlocks' && options.manualPartyIds!==undefined?manualRoster(catalog,snapshot,options):null;
+    const mode=event.data.mode;
+    const manual=mode!=='single' && mode!=='unlocks' && mode!=='evaluate-draft' && mode!=='score-slot-choices' && options.manualPartyIds!==undefined?manualRoster(catalog,snapshot,options):null;
     if(manual)Object.assign(options,manual.activeOptions);
     const battleSnapshot=manual?{...snapshot,party:manual.active}:snapshot;
     const enemy=enemyId===CompanionBattle.GENERAL_ENEMY_ID?CompanionBattle.generalEnemy(catalog,battleSnapshot):catalog.enemies.find(row=>row.id===Number(enemyId));
     if(!enemy)throw new Error('Select an enemy from the native catalog.');
-    if(event.data.mode==='unlocks'){
+    if(mode==='unlocks'){
       const result=CompanionUnlocks.recommend(catalog,snapshot,event.data.characterId,event.data.build,enemy,options,
         {core:Companion,stats:CompanionStats,battle:CompanionBattle},message=>self.postMessage({id,type:'progress',message}));
       self.postMessage({id,type:'result',result});
       return;
     }
+    if(mode==='evaluate-draft'){
+      const membersInput=Array.isArray(event.data.partyMembers)?event.data.partyMembers:[];
+      const draftOptions={...options,jointOptimization:true,includeSupportOptions:true,fillAbilitySlots:false};
+      if(membersInput.length>1)delete draftOptions.assumedEffects;
+      const draftModel=modelFor(incomingToken,catalog,battleSnapshot,enemy,draftOptions);
+      if(!membersInput.length){
+        self.postMessage({id,type:'draft-evaluated',result:{valid:true,score:0,members:[],evaluation:null,scenario:draftModel.scenario,modelEvidence:draftModel.evidence}});
+        return;
+      }
+      const evaluated=membersInput.map(row=>{
+        const characterId=Number(row.characterId);
+        const saved=savedSetup(snapshot,characterId);
+        const eq=row.equipment || saved?.equipment || {visionId:-1,weaponId:-1,armorId:-1,accessoryIds:[]};
+        const visionId=Number(row.visionId ?? eq.visionId ?? -1);
+        const hasSkills=Array.isArray(row.equippedSkillIds);
+        const equippedSkillIds=hasSkills?row.equippedSkillIds.filter(n=>Number(n)>0).map(Number):undefined;
+        const evaluation=draftModel.evaluate({
+          characterId,visionId,equipment:{...eq,visionId},
+          ...(equippedSkillIds!==undefined?{equippedSkillIds,current:false}:{current:true}),
+          lockedSkillIds:row.lockedSkillIds,fixedActionId:row.fixedActionId,fixedRoute:row.fixedRoute,
+        });
+        return {characterId,visionId,equipment:{...eq,visionId},evaluation,roles:evaluation.roles || [],score:evaluation.score ?? -Infinity};
+      });
+      if(evaluated.some(m=>!m.evaluation?.valid)){
+        const bad=evaluated.find(m=>!m.evaluation?.valid);
+        self.postMessage({id,type:'draft-evaluated',result:{valid:false,reason:bad?.evaluation?.reason || 'Draft loadout could not be evaluated.',members:evaluated,evaluation:null,scenario:draftModel.scenario,modelEvidence:draftModel.evidence}});
+        return;
+      }
+      const partyEval=draftModel.evaluateParty(evaluated,{compareSupportPolicies:options.compareSupportPolicies!==false,recordTimeline:true});
+      if(!partyEval || !Number.isFinite(partyEval.score)){
+        self.postMessage({id,type:'draft-evaluated',result:{valid:false,reason:partyEval?.reason || 'Party draft could not be evaluated.',members:evaluated,evaluation:partyEval || null,scenario:draftModel.scenario,modelEvidence:draftModel.evidence}});
+        return;
+      }
+      const described=describeParties({results:[{members:evaluated,evaluation:partyEval}]},draftModel,event.data.explain!==false,null,true).results[0];
+      self.postMessage({id,type:'draft-evaluated',result:{valid:true,score:partyEval.score,members:described.members,evaluation:partyEval,scenario:draftModel.scenario,modelEvidence:draftModel.evidence}});
+      return;
+    }
+    if(mode==='score-slot-choices'){
+      activeSlotScoreId=id;
+      const characterId=Number(event.data.characterId);
+      const baseBuild=event.data.baseBuild || {};
+      const partyMembers=Array.isArray(event.data.partyMembers)?event.data.partyMembers:[];
+      const slotKey=String(event.data.slotKey || 'weaponId');
+      const candidateIds=Array.isArray(event.data.candidateIds)?event.data.candidateIds:[];
+      const chunkSize=Math.max(1,Number(event.data.chunkSize) || 10);
+      const saved=savedSetup(snapshot,characterId);
+      const slotOptions={...options,jointOptimization:true,includeSupportOptions:true,fillAbilitySlots:false};
+      if(partyMembers.length>1)delete slotOptions.assumedEffects;
+      const slotModel=modelFor(incomingToken,catalog,battleSnapshot,enemy,slotOptions);
+      const baseVision=Number(baseBuild.visionId ?? baseBuild.equipment?.visionId ?? saved?.equipment?.visionId ?? -1);
+      const baseEq={visionId:baseVision,weaponId:Number(baseBuild.weaponId ?? baseBuild.equipment?.weaponId ?? -1),
+        armorId:Number(baseBuild.armorId ?? baseBuild.equipment?.armorId ?? -1),
+        accessoryIds:[...(baseBuild.accessoryIds ?? baseBuild.equipment?.accessoryIds ?? [])].map(Number)};
+      const baseSkills=(Array.isArray(baseBuild.equippedSkillIds)?baseBuild.equippedSkillIds:saved?.equippedSkillIds || []).filter(n=>Number(n)>0).map(Number);
+      const otherMembers=[];
+      if(partyMembers.length>1){
+        for(const row of partyMembers){
+          const oid=Number(row.characterId);
+          if(oid===characterId)continue;
+          const osaved=savedSetup(snapshot,oid);
+          const oeq=row.equipment || osaved?.equipment || {visionId:-1,weaponId:-1,armorId:-1,accessoryIds:[]};
+          const ovision=Number(row.visionId ?? oeq.visionId ?? -1);
+          const oskills=Array.isArray(row.equippedSkillIds)?row.equippedSkillIds.filter(n=>Number(n)>0).map(Number):undefined;
+          const oeval=slotModel.evaluate({characterId:oid,visionId:ovision,equipment:{...oeq,visionId:ovision},
+            ...(oskills!==undefined?{equippedSkillIds:oskills,current:false}:{current:true}),fixedActionId:row.fixedActionId});
+          if(oeval?.valid)otherMembers.push({characterId:oid,visionId:ovision,equipment:{...oeq,visionId:ovision},evaluation:oeval,roles:oeval.roles || []});
+        }
+      }
+      const evalBuild=(visionId,eq,skills,forVision=false)=>{
+        if(forVision){
+          const prep=slotModel.prep(characterId,visionId);
+          const allowed=new Set([...prep.learn.learnedActiveIds,...prep.learn.learnedPassiveIds,...prep.learn.masterSkillIds,...prep.free]);
+          const compatible=baseSkills.filter(sid=>allowed.has(sid));
+          if(compatible.length===baseSkills.length){
+            const exact=slotModel.evaluate({characterId,visionId,equipment:eq,equippedSkillIds:compatible,fixedActionId:baseBuild.fixedActionId,quickSearch:true});
+            if(exact?.valid)return exact;
+          }
+          return slotModel.evaluate({characterId,visionId,equipment:eq,quickSearch:true,jointAbilityBudget:6});
+        }
+        return slotModel.evaluate({characterId,visionId,equipment:eq,equippedSkillIds:skills,fixedActionId:baseBuild.fixedActionId,quickSearch:true});
+      };
+      const baseEval=evalBuild(baseVision,baseEq,baseSkills,false);
+      let teammateRoleMembers=otherMembers,basePartyEval=null;
+      if(otherMembers.length && baseEval?.valid){
+        basePartyEval=slotModel.evaluateParty([...otherMembers,{characterId,visionId:baseVision,equipment:baseEq,evaluation:baseEval,roles:baseEval.roles || []}],{compareSupportPolicies:true,samples:8});
+        if(basePartyEval?.actionOverrides){
+          teammateRoleMembers=otherMembers.map(m=>{
+            const ov=basePartyEval.actionOverrides[m.characterId];
+            return ov?.rolePolicy?{...m,evaluation:{...m.evaluation,rolePolicy:ov.rolePolicy}}:m;
+          });
+        }
+      }
+      const rounds=Math.max(1,Number(slotModel.scenario?.rounds || 1));
+      const metricsOf=(ev,pEval)=>{
+        if(!ev?.valid || (pEval && !Number.isFinite(pEval.score)))return null;
+        const damage=pEval?Number(pEval.damage || 0):Number(ev.fightDamage || 0);
+        const breakDamage=pEval?Number(pEval.breakDamage || 0):Number(ev.fightBreakDamage || 0);
+        const hp=pEval?Number(pEval.remainingHp?.[characterId] ?? ev.remainingHp ?? 0):Number(ev.remainingHp || 0);
+        const mp=pEval?Number(pEval.remainingMp?.[characterId] ?? ev.remainingMp ?? 0):Number(ev.remainingMp || 0);
+        const firstStagger=pEval?Number(pEval.firstStagger || 0):Number(ev.firstStagger || 0);
+        const gauge=pEval?Number(pEval.gauge?.[characterId] ?? ev.gaugePerRound ?? 0):Number(ev.gaugePerRound || 0);
+        const exhausted=pEval?(pEval.mpExhaustedRounds?.[characterId] || []):ev.mpExhaustedRounds || [];
+        return {damage,breakDamage,hp,mp,firstStagger,gauge,outOfMpRound:exhausted.length?Number(exhausted[0]):null};
+      };
+      const baseMetrics=metricsOf(baseEval,basePartyEval) || {damage:0,breakDamage:0,hp:0,mp:0,firstStagger:0,gauge:0,outOfMpRound:null};
+      const effStagger=r=>r>0?r:rounds+1;
+      const round2=v=>Math.round(v*100)/100;
+      const accMatch=slotKey.match(/^accessory(\d+)$/),skillMatch=slotKey.match(/^skill:(\d+)$/);
+      let chunk={},count=0;
+      for(const rawCid of candidateIds){
+        if(activeSlotScoreId!==id)return;
+        const cid=Number(rawCid);
+        let eq=baseEq,vision=baseVision,skills=baseSkills,forVision=false;
+        if(slotKey==='visionId'){vision=cid;eq={...baseEq,visionId:cid};forVision=true;}
+        else if(slotKey==='weaponId'){eq={...baseEq,weaponId:cid};}
+        else if(slotKey==='armorId'){eq={...baseEq,armorId:cid};}
+        else if(accMatch){
+          const idx=Number(accMatch[1]),next=baseEq.accessoryIds.slice();
+          while(next.length<=idx)next.push(-1);
+          next[idx]=cid;
+          eq={...baseEq,accessoryIds:next};
+        }else if(slotKey==='accessoryIds'){
+          eq={...baseEq,accessoryIds:Array.isArray(rawCid)?rawCid.map(Number):[cid]};
+        }else if(skillMatch || slotKey==='skill'){
+          const full=(Array.isArray(baseBuild.equippedSkillIds)?baseBuild.equippedSkillIds:saved?.equippedSkillIds || []).slice().map(n=>Number(n || -1));
+          const idx=skillMatch?Number(skillMatch[1]):Math.max(0,full.findIndex(n=>n<=0));
+          while(full.length<=idx)full.push(-1);
+          if(cid>0){
+            const dup=full.indexOf(cid);
+            if(dup>=0 && dup!==idx)full[dup]=-1;
+          }
+          full[idx]=cid;
+          skills=full.filter(n=>n>0);
+        }
+        const candEval=evalBuild(vision,eq,skills,forVision);
+        let candParty=null;
+        if(candEval?.valid && teammateRoleMembers.length){
+          candParty=slotModel.evaluateParty([...teammateRoleMembers,{characterId,visionId:vision,equipment:eq,evaluation:candEval,roles:candEval.roles || []}],{compareSupportPolicies:false,samples:4});
+        }
+        const m=metricsOf(candEval,candParty);
+        chunk[cid]=m?{
+          valid:true,
+          damageDelta:round2(m.damage-baseMetrics.damage),
+          breakDelta:round2(m.breakDamage-baseMetrics.breakDamage),
+          hpDelta:round2(m.hp-baseMetrics.hp),
+          mpDelta:round2(m.mp-baseMetrics.mp),
+          firstStaggerDelta:effStagger(m.firstStagger)-effStagger(baseMetrics.firstStagger),
+          firstStagger:m.firstStagger,
+          baselineFirstStagger:baseMetrics.firstStagger,
+          gaugeDelta:round2(m.gauge-baseMetrics.gauge),
+          outOfMpRound:m.outOfMpRound,
+        }:{
+          valid:false,
+          reason:candEval?.reason || 'Incompatible with current loadout.',
+          damageDelta:null,breakDelta:null,hpDelta:null,mpDelta:null,firstStaggerDelta:null,gaugeDelta:null,outOfMpRound:null,
+        };
+        count++;
+        if(count<candidateIds.length && count%chunkSize===0){
+          self.postMessage({id,type:'slot-deltas',slotKey,deltas:chunk,done:false});
+          chunk={};
+          await new Promise(resolve=>setTimeout(resolve,0));
+        }
+      }
+      if(activeSlotScoreId===id)self.postMessage({id,type:'slot-deltas',slotKey,deltas:chunk,done:true});
+      return;
+    }
     options.jointOptimization=true;
-    if(event.data.mode!=='single')delete options.assumedEffects;
+    if(mode!=='single')delete options.assumedEffects;
     const makeModel=searchSnapshot=>{
-      const model=CompanionBattle.createModel(catalog,searchSnapshot,enemy,{...options,includeSupportOptions:true,fillAbilitySlots:event.data.mode==='single'});
-      if(model.requestError)throw new Error(model.requestError);
-      return model;
+      const m=CompanionBattle.createModel(catalog,searchSnapshot,enemy,{...options,includeSupportOptions:true,fillAbilitySlots:mode==='single'});
+      if(m.requestError)throw new Error(m.requestError);
+      return m;
     };
     if(event.data.mode==='single' && options.exhaustive===true){
       exhaustiveSingle({...event.data,catalog},makeModel,performance.now());

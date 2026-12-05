@@ -99,15 +99,47 @@ export function moveDetails(ev, indexes) {
 // ---------- what each piece adds ----------
 
 // A removal check: the same build without one piece. Positive deltas are what the piece adds.
+function hasMeasurableDelta(reason) {
+  if (!reason) return false;
+  if (reason.without?.valid === false || ['required-for-action', 'required-for-evaluation'].includes(reason.reason)) return true;
+  return ['damageDelta', 'staggerDelta', 'hpDelta', 'gaugeDelta', 'healingDelta', 'protectionDelta']
+    .some(key => Number.isFinite(reason[key]) && Math.abs(reason[key]) >= .5);
+}
+export function gainBadge(reason) {
+  if (!reason) return '';
+  if (reason.reason === 'budget-exhausted') return '<span class="gain-badge gain-muted">Unchecked</span>';
+  if (reason.without?.valid === false || ['required-for-action', 'required-for-evaluation'].includes(reason.reason)) {
+    return '<span class="gain-badge gain-required">Required</span>';
+  }
+  const picks = [
+    ['damageDelta', 'dmg', 0],
+    ['staggerDelta', 'brk', 0],
+    ['healingDelta', 'heal', 0],
+    ['protectionDelta', 'mit', 0],
+    ['gaugeDelta', 'LB/t', 1],
+    ['hpDelta', 'HP', 0],
+  ];
+  const badges = [];
+  for (const [key, unit, digits] of picks) {
+    const val = reason[key];
+    if (!Number.isFinite(val) || Math.abs(val) < .5) continue;
+    const fmt = digits ? Math.abs(val).toLocaleString(undefined, { maximumFractionDigits: digits }) : whole(Math.abs(val));
+    badges.push(`<span class="gain-badge ${val > 0 ? 'gain-positive' : 'gain-negative'}">${val > 0 ? '+' : '−'}${h(fmt)} ${unit}</span>`);
+    if (badges.length >= 2) break;
+  }
+  if (badges.length) return badges.join('');
+  if (Number.isFinite(reason.scoreDelta) && reason.scoreDelta > 1e-8) return '<span class="gain-badge gain-positive">+Goal</span>';
+  return '<span class="gain-badge gain-neutral">0 delta</span>';
+}
 function gainText(reason) {
   if (!reason) return '';
   if (reason.reason==='budget-exhausted') return 'Comparison not run within the search time.';
   if (reason.without?.valid === false || ['required-for-action', 'required-for-evaluation'].includes(reason.reason)) return 'Needed for the attack.';
-  const parts = [['damageDelta', 'damage'], ['staggerDelta', 'stagger']].filter(([key]) => Number.isFinite(reason[key]) && Math.abs(reason[key]) >= .5)
+  const parts = [['damageDelta', reason.partySupportDelta ? 'party damage' : 'damage'], ['staggerDelta', 'stagger']].filter(([key]) => Number.isFinite(reason[key]) && Math.abs(reason[key]) >= .5)
     .map(([key, label]) => `${reason[key] > 0 ? '+' : '−'}${whole(Math.abs(reason[key]))} ${label} per round`);
-  for (const [key,label] of [['hpDelta','HP remaining'],['healingDelta','ally HP per heal'],['protectionDelta','combined ally mitigation points']]) {
+  for (const [key,label] of [['hpDelta','HP remaining'],['gaugeDelta','LB gauge/turn'],['healingDelta','ally HP per heal'],['protectionDelta','combined ally mitigation points']]) {
     const value = reason[key];
-    if (Number.isFinite(value) && Math.abs(value) >= .5) parts.push(`${value > 0 ? '+' : '−'}${whole(Math.abs(value))} ${label}`);
+    if (Number.isFinite(value) && Math.abs(value) >= .5) parts.push(`${value > 0 ? '+' : '−'}${key==='gaugeDelta'?n(Math.abs(value)):whole(Math.abs(value))} ${label}`);
   }
   if (parts.length) return `${parts.join(', ')}.`;
   if (Number.isFinite(reason.scoreDelta) && reason.scoreDelta > 1e-8) return 'Improves the score for your selected goals.';
@@ -145,7 +177,7 @@ export function gearExplanation(member, indexes) {
     const stats = Object.entries(item?.stats || {}).filter(([, v]) => Number(v) !== 0).map(([k, v]) => `${labels[k] || k} ${Number(v) > 0 ? '+' : ''}${n(v)}`).join(' · ');
     const effects = list(item?.passiveIds).map(pid => lookup(indexes, 'passives', pid)).filter(Boolean);
     const uncounted = new Set(list(reason?.unmodeledEffects).map(t => Number(t.passiveId)));
-    return `<details class="gear-choice" data-keep="gear-${slot}-${index ?? 0}"><summary><span class="dim">${label}</span><b>${h(title)}</b></summary>
+    return `<details class="gear-choice" data-keep="gear-${slot}-${index ?? 0}"><summary><span class="dim">${label}</span><b>${h(title)}</b>${item ? gainBadge(reason) : ''}</summary>
       ${item ? `${gainText(reason) ? `<p>${h(gainText(reason))}</p>` : ''}${stats ? `<p class="dim">${h(stats)}</p>` : ''}
       ${effects.map(p => `<p><b>${h(p.name)}</b>${uncounted.has(p.id) ? ' <span class="dim">(not counted)</span>' : ''}${description(p, indexes) ? ` — ${h(description(p, indexes))}` : ''}</p>`).join('')}`
       : `<p>${h(emptyReasons[reason?.reason] || 'This result has no item comparison for this slot.')}</p>`}
@@ -157,12 +189,14 @@ export function gearExplanation(member, indexes) {
 export function abilityList(member, indexes, moves = []) {
   const ev = member.explanationEvaluation || member.evaluation || {}, ids = list(ev.equippedSkillIds), reasons = list(member.abilityReasons);
   if (!ids.length) return '<p class="dim small">No paid abilities equipped.</p>';
-  const scope = member.explanationEvaluation && reasons.length ? '<p class="dim small">Ability gains show what changes when this character acts alone. The party forecast includes effects supplied by teammates.</p>' : '';
+  const scope = member.explanationEvaluation && reasons.length ? '<p class="dim small">Ability gains show what changes when removed alone; supported role abilities also measure party-wide impact.</p>' : '';
   return `${scope}<div class="build-gear" aria-label="Abilities">${ids.map(id => {
     const a = ability(indexes, id), reason = reasons.find(r => Number(r.id) === Number(id));
     const grants = a?.grants ? [...list(a.grants.activeIds), ...list(a.grants.passiveIds)].map(g => ability(indexes, g)?.name).filter(Boolean) : [];
-    const value = roleOf(Number(id), ev, moves) || gainText(reason);
-    return `<details class="gear-choice is-ability" data-keep="ab-${h(id)}"><summary><b>${h(a?.name || `New ability #${id}`)}</b><span class="dim">${n(reason?.cost ?? a?.equipCost)} AP</span></summary>
+    const role = roleOf(Number(id), ev, moves);
+    const value = role ? (hasMeasurableDelta(reason) ? `${role} ${gainText(reason)}` : role) : gainText(reason);
+    const badge = hasMeasurableDelta(reason) ? gainBadge(reason) : (role ? '<span class="gain-badge gain-neutral">Role</span>' : gainBadge(reason));
+    return `<details class="gear-choice is-ability" data-keep="ab-${h(id)}"><summary><b>${h(a?.name || `New ability #${id}`)}</b><span class="dim">${n(reason?.cost ?? a?.equipCost)} AP</span>${badge}</summary>
       ${value ? `<p>${h(value)}</p>` : ''}${a && description(a, indexes) ? `<p class="dim">${h(description(a, indexes))}</p>` : ''}
       ${grants.length ? `<p class="dim">Includes ${h(grants.join(', '))}.</p>` : ''}
     </details>`;

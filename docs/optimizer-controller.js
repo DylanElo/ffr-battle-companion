@@ -1,21 +1,68 @@
 import {renderOptimizer, partyTimeText, partyStepText, partyStepPercent} from './optimizer-ui.js?v=58';
 
-export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),getHeldPlans=()=>({}),getReserveOthers=()=>true,rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
-  const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',manualPartyIds:[0,0,0,0],benchIds:[],progress:'',partyIndex:0};
+export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),getHeldPlans=()=>({}),getReserveOthers=()=>true,rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty,workbenchUi=null,getPlans=()=>getHeldPlans()||{},saveWorkbenchPlans=null,equipWorkbenchSave=null,optimizeMember=null,cancelSolo=null,getSoloBusy=()=>false,getSoloProgress=()=>'',previewUnlocks=null,getUnlocksState=()=>null,toggleRequestedEffect=null,getSuggestedBossId=()=>0,getPartyLevel=()=>1,getConstraintsHtml=()=>'',onToast=()=>{},isDesktopPicker=()=>typeof matchMedia!=='function'||matchMedia('(min-width: 900px)').matches}){
+  const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',manualPartyIds:[0,0,0,0],benchIds:[],progress:'',partyIndex:0,workbenchCharId:0,workbenchTab:'summary',diffMode:'saved-vs-draft',workbenchOpenSlot:null,slotQuery:'',slotSort:'default',abilityFilters:{q:'',kind:'all',affordable:false},preferDraftInspector:false,draftBuilds:{}};
   let result=null,busy=false,error='',worker=null,warmWorker=null,warmToken=null,nextCatalogToken=1,run=0,sourceHash='',checkpoint=null,clock=null,equipBusy=false;
-  const catalogTokens=new WeakMap();
+  let draftEval=null,slotDeltas=null,draftEvalRun=0,slotScoreRun=0,warmCatalogObj=null;
+  const catalogTokens=new WeakMap(),indexesCache=new WeakMap();
   const tokenFor=cat=>{
     if(!cat || typeof cat!=='object')return null;
     if(!catalogTokens.has(cat))catalogTokens.set(cat,nextCatalogToken++);
     return catalogTokens.get(cat);
+  };
+  const indexesFor=cat=>{
+    let idx=indexesCache.get(cat);
+    if(!idx){
+      idx=Object.fromEntries(['characters','visions','equipment','skills','passives','masterSkills','effects','enemies'].map(k=>[k,new Map((cat?.[k] || []).map(row=>[Number(row.id),row]))]));
+      if(cat && typeof cat==='object')indexesCache.set(cat,idx);
+    }
+    return idx;
   };
   let sourceCatalog,sourceSnapshot,heldSignature='',expandedMemberId=null,teamOwnsScenario=false,availableIds=new Set();
   const scenarioDefaults={difficulty:'save',mpPercent:100,critical:false,broken:false,debuffOutcome:'guaranteed',incomingMode:'boss',incomingDamage:0,incomingType:'Physic'};
   state.fixedBuilds={};
   state.debuffOutcome='guaranteed';
   const refresh=()=>{if(isVisible())rerender();};
-  function finishWorker(){busy=false;checkpoint=null;clearTimeout(clock);clock=null;worker=null;}
-  function cancel(){run++;const active=worker || warmWorker;if(busy && worker){worker.terminate();if(worker===warmWorker){warmWorker=null;warmToken=null;}}else if(!busy && !worker && active===warmWorker){/* keep idle warm worker */}worker=null;busy=false;checkpoint=null;clearTimeout(clock);clock=null;}
+  function attachWarmHandlers(w){
+    if(!w)return;
+    w.onmessage=event=>{
+      if(busy)return;
+      const msg=event.data || {};
+      if(msg.type==='draft-evaluated' && msg.id===draftEvalRun){
+        draftEval={...(draftEval || {}),...msg.result,pending:false};
+        refresh();
+        return;
+      }
+      if(msg.type==='slot-deltas' && msg.id===slotScoreRun){
+        const prev=slotDeltas || {key:'',characterId:0,slotKey:'',loading:true,done:false,scored:0,total:0,deltas:{}};
+        const merged={...prev.deltas,...(msg.deltas || {})};
+        slotDeltas={...prev,deltas:merged,scored:Object.keys(merged).length,done:!!msg.done,loading:!msg.done};
+        if(workbenchUi){
+          if(state.slotSort!=='default' && msg.done && state.workbenchOpenSlot)patchWorkbenchPicker();
+          else workbenchUi.patchSlotDeltasDOM?.(slotDeltas);
+          if(!isDesktopPicker() && typeof document!=='undefined' && document.getElementById?.('slot-picker')){
+            if(state.slotSort!=='default' && msg.done)refresh();
+          }
+        }
+        return;
+      }
+      if(msg.type==='error'){
+        if(msg.id===draftEvalRun){draftEval={valid:false,pending:false,reason:msg.message || 'Evaluation failed.'};refresh();}
+        else if(msg.id===slotScoreRun){slotDeltas={...(slotDeltas || {}),loading:false,done:true,error:msg.message || ''};workbenchUi?.patchSlotDeltasDOM?.(slotDeltas);}
+      }
+    };
+    w.onerror=()=>{if(!busy && w===warmWorker){warmWorker=null;warmToken=null;}};
+  }
+  function getWarmWorker(){
+    if(typeof Worker==='undefined')return null;
+    if(warmWorker && warmWorker instanceof Worker)return warmWorker;
+    warmWorker=new Worker(new URL('./optimizer-worker.js?v=82',import.meta.url));
+    warmToken=null;
+    attachWarmHandlers(warmWorker);
+    return warmWorker;
+  }
+  function finishWorker(){busy=false;checkpoint=null;clearTimeout(clock);clock=null;worker=null;if(warmWorker)attachWarmHandlers(warmWorker);}
+  function cancel(){run++;draftEvalRun++;slotScoreRun++;const active=worker || warmWorker;if(busy && worker){worker.terminate();if(worker===warmWorker){warmWorker=null;warmToken=null;}}else if(!busy && !worker && active===warmWorker){/* keep idle warm worker */}worker=null;busy=false;checkpoint=null;clearTimeout(clock);clock=null;}
   // The search's step, bar and clock change in place; rebuilding the page every second would disturb the player.
   function showProgress(){
     if(!isVisible())return;
@@ -47,18 +94,169 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
         const active=[...new Set(snapshot.party || [])].filter(id=>availableIds.has(id)).slice(0,4);
         state.manualPartyIds=[...active,...Array(4-active.length).fill(0)];
         state.benchIds=[];teamOwnsScenario=false;
+        state.draftBuilds={};state.workbenchOpenSlot=null;state.workbenchCharId=0;state.preferDraftInspector=false;draftEval=null;slotDeltas=null;
         Object.assign(state,scenarioDefaults,{against:'enemy',enemyId:0});
       }else{
         state.manualPartyIds=state.manualPartyIds.map(id=>availableIds.has(id)?id:0);
         state.benchIds=state.benchIds.filter(id=>availableIds.has(id));
       }
       state.fixedBuilds={};
+      if(catalog!==sourceCatalog){draftEval=null;slotDeltas=null;}
       invalidate();sourceHash=hash;sourceCatalog=catalog;sourceSnapshot=snapshot;
     }
     const signature=JSON.stringify([Boolean(getReserveOthers?.()),outsidePlans(),getEffectPlans?.() || {}]);
     if(signature!==heldSignature){invalidate();heldSignature=signature;}
   }
-  function invalidate(){cancel();result=null;error='';state.partyIndex=0;expandedMemberId=null;}
+  function draftFor(charId){
+    syncSource();
+    const id=Number(charId);
+    if(!(id>0) || !availableIds.has(id))return null;
+    const saved=getSnapshot()?.characters?.find(c=>c.id===id);
+    if(!Object.hasOwn(state.draftBuilds,id)){
+      const seed=state.fixedBuilds[id] || getPlans()?.[id] || saved?.equipment;
+      if(!seed)return null;
+      const cloned=globalThis.Companion.withLocks({...structuredClone(seed),equippedSkillIds:[...(seed.equippedSkillIds ?? saved?.equippedSkillIds ?? [])].filter(x=>x>0)},(seed.accessoryIds || []).length);
+      state.draftBuilds[id]=cloned;
+    }
+    return state.draftBuilds[id];
+  }
+  function selectedWorkbenchChar(){
+    syncSource();
+    const active=state.manualPartyIds.filter(Boolean);
+    const id=Number(state.workbenchCharId);
+    if(id>0 && (active.includes(id) || state.benchIds.includes(id)))return id;
+    return active[0] || state.benchIds[0] || 0;
+  }
+  function clearDraftEval(edited=false){
+    draftEvalRun++;
+    draftEval=draftEval?{...draftEval,pending:false,signature:'',editedSinceSearch:edited || !!draftEval.editedSinceSearch}:null;
+    if(edited)state.preferDraftInspector=true;
+  }
+  function currentOptionsForWorker(){
+    const {manualPartyIds,benchIds}=roster();
+    const plans=getEffectPlans();
+    const effectRequests=Object.fromEntries(manualPartyIds.filter(id=>plans[id]?.length).map(id=>[id,[...plans[id]]]));
+    return {...state,reserveNonParty:Boolean(getReserveOthers?.()),manualPartyIds,benchIds,effectRequests,partySize:manualPartyIds.length};
+  }
+  function evaluateDraft(){
+    syncSource();
+    if(!workbenchUi || busy || getSoloBusy() || typeof Worker==='undefined')return;
+    const {manualPartyIds}=roster();
+    if(!manualPartyIds.length){draftEval=null;return;}
+    const catalog=getCatalog(),snapshot=getSnapshot();
+    if(!catalog?.characters?.length || !snapshot?.characters?.length)return;
+    const partyMembers=manualPartyIds.map(cid=>{
+      const d=draftFor(cid) || {};
+      return {characterId:cid,visionId:Number(d.visionId ?? -1),equipment:{visionId:Number(d.visionId ?? -1),weaponId:Number(d.weaponId ?? -1),armorId:Number(d.armorId ?? -1),accessoryIds:[...(d.accessoryIds || [])]},
+        equippedSkillIds:[...(d.equippedSkillIds || [])],lockedSkillIds:[...(d.locks?.skillIds || [])],fixedActionId:d.recommendedActionId || d.actionId || undefined};
+    });
+    const opts=currentOptionsForWorker();
+    const enemyId=state.against==='general'?'general':state.enemyId;
+    const sig=JSON.stringify([tokenFor(catalog),snapshot.source?.sha256,enemyId,opts.goals,opts.minHealers,opts.minProtectors,opts.difficulty,opts.mpPercent,opts.broken,opts.critical,opts.debuffOutcome,opts.incomingMode,opts.incomingDamage,opts.incomingType,opts.effectRequests,partyMembers]);
+    if(draftEval?.signature===sig && !draftEval.error)return;
+    const w=getWarmWorker();if(!w)return;
+    const id=++draftEvalRun;
+    draftEval={...(draftEval || {}),pending:true,signature:sig};
+    try{
+      const tok=tokenFor(catalog),sendCat=warmToken!==tok;
+      w.postMessage({id,mode:'evaluate-draft',catalogToken:tok,...(sendCat?{catalog}:{}),snapshot,enemyId,options:opts,partyMembers});
+      warmToken=tok;
+    }catch(e){draftEval={valid:false,pending:false,reason:e.message||'Could not start draft evaluation.'};}
+  }
+  function scoreSlotChoices(charId,slotKey){
+    syncSource();
+    if(!workbenchUi || busy || getSoloBusy() || typeof Worker==='undefined')return;
+    const catalog=getCatalog(),snapshot=getSnapshot();
+    const indexes=indexesFor(catalog);
+    const build=draftFor(charId);
+    if(!catalog || !snapshot || !build || !slotKey)return;
+    const pickerModel=workbenchUi.buildWorkbenchPickerChoices({
+      catalog,snapshot,indexes,charId,draftBuild:build,plans:getPlans(),reserve:Boolean(getReserveOthers?.()),
+      slotKey:slotKey.startsWith('accessory:')?slotKey:slotKey,slotQuery:'',slotSort:'default',abilityFilters:state.abilityFilters,
+    });
+    const candidateIds=pickerModel.choices.map(c=>Number(c.id));
+    const workerSlotKey=slotKey==='vision'?'visionId':slotKey==='weapon'?'weaponId':slotKey==='armor'?'armorId':
+      slotKey.startsWith('accessory:')?'accessory'+slotKey.slice(10):slotKey;
+    const {manualPartyIds}=roster();
+    const partyMembers=manualPartyIds.map(cid=>{
+      const d=draftFor(cid) || {};
+      return {characterId:cid,visionId:Number(d.visionId ?? -1),equipment:{visionId:Number(d.visionId ?? -1),weaponId:Number(d.weaponId ?? -1),armorId:Number(d.armorId ?? -1),accessoryIds:[...(d.accessoryIds || [])]},equippedSkillIds:[...(d.equippedSkillIds || [])]};
+    });
+    const w=getWarmWorker();if(!w)return;
+    const id=++slotScoreRun;
+    slotDeltas={key:`${charId}:${slotKey}`,characterId:charId,slotKey,loading:true,done:false,scored:0,total:candidateIds.length,deltas:{}};
+    try{
+      const tok=tokenFor(catalog),sendCat=warmToken!==tok;
+      w.postMessage({id,mode:'score-slot-choices',catalogToken:tok,...(sendCat?{catalog}:{}),snapshot,
+        enemyId:state.against==='general'?'general':state.enemyId,options:currentOptionsForWorker(),
+        characterId:charId,baseBuild:build,partyMembers,slotKey:workerSlotKey,candidateIds,chunkSize:8});
+      warmToken=tok;
+    }catch{slotDeltas={...slotDeltas,loading:false,done:true};}
+  }
+  function patchWorkbenchPicker(){
+    if(!workbenchUi || !isDesktopPicker() || !state.workbenchOpenSlot)return false;
+    const cid=selectedWorkbenchChar(),build=draftFor(cid);
+    if(!cid || !build)return false;
+    return workbenchUi.patchWorkbenchPickerInPlace({
+      catalog:getCatalog(),snapshot:getSnapshot(),indexes:indexesFor(getCatalog()),charId:cid,draftBuild:build,
+      plans:getPlans(),reserve:Boolean(getReserveOthers?.()),slotKey:state.workbenchOpenSlot,
+      slotQuery:state.slotQuery,slotSort:state.slotSort,abilityFilters:state.abilityFilters,slotDeltas,
+    });
+  }
+  function setDraftSlot(charId,slotKey,rawChoiceId){
+    const d=draftFor(charId);if(!d)return false;
+    const id=Number(rawChoiceId),catalog=getCatalog(),snapshot=getSnapshot(),indexes=indexesFor(catalog);
+    const C=globalThis.Companion;
+    if(slotKey.startsWith('skill:')){
+      const slotIndex=Number(slotKey.slice(6));
+      const nextSkills=[...(d.equippedSkillIds || [])];
+      const prev=Number(nextSkills[slotIndex] ?? -1);
+      if(id===prev){state.workbenchOpenSlot=null;rerender();return true;}
+      if(id>0){
+        const dup=nextSkills.indexOf(id);
+        if(dup>=0 && dup!==slotIndex)nextSkills[dup]=-1;
+      }
+      while(nextSkills.length<=slotIndex)nextSkills.push(-1);
+      nextSkills[slotIndex]=id;
+      d.equippedSkillIds=nextSkills.filter(x=>x>0);
+      d.locks.skillIds=(d.locks?.skillIds || []).map(x=>x===prev?id:x).filter(x=>x>0);
+    }else{
+      const prevId=Number(slotKey.startsWith('accessory:')?d.accessoryIds[Number(slotKey.slice(10))]:d[slotKey+'Id']);
+      if(id===prevId){state.workbenchOpenSlot=null;rerender();return true;}
+      if(slotKey==='vision'){
+        d.visionId=id;
+        try{
+          const learned=workbenchUi?.learnedForBuild?.(globalThis.CompanionStats,catalog,snapshot,charId,d) || globalThis.CompanionStats?.learned?.(catalog,snapshot,charId,id);
+          if(learned && workbenchUi?.dropUnavailable){
+            const {kept,dropped}=workbenchUi.dropUnavailable((d.equippedSkillIds || []).filter(x=>x>0),learned);
+            d.equippedSkillIds=kept;d.locks.skillIds=(d.locks?.skillIds || []).filter(x=>kept.includes(x));
+            if(dropped.length)onToast(`Removed ${dropped.length} Resonance-only abilit${dropped.length===1?'y':'ies'}.`);
+          }
+        }catch{}
+      }else if(slotKey.startsWith('accessory:'))d.accessoryIds[Number(slotKey.slice(10))]=id;
+      else d[slotKey+'Id']=id;
+      if(!(id>0)){
+        if(slotKey.startsWith('accessory:'))d.locks.accessories[Number(slotKey.slice(10))]=false;
+        else d.locks[slotKey]=false;
+      }
+    }
+    delete d.actionRoute;
+    if(state.fixedBuilds[charId])state.fixedBuilds={...state.fixedBuilds,[charId]:structuredClone(d)};
+    state.workbenchOpenSlot=null;slotScoreRun++;slotDeltas=null;
+    clearDraftEval(true);evaluateDraft();rerender();
+    return true;
+  }
+  function acceptSingleBuild(charId,nextBuild){
+    syncSource();
+    if(!nextBuild)return false;
+    state.draftBuilds[Number(charId)]=structuredClone(nextBuild);
+    if(state.fixedBuilds[charId])state.fixedBuilds={...state.fixedBuilds,[charId]:structuredClone(nextBuild)};
+    state.workbenchCharId=Number(charId);
+    state.workbenchOpenSlot=null;
+    clearDraftEval(true);evaluateDraft();rerender();
+    return true;
+  }
+  function invalidate(){cancel();result=null;error='';state.partyIndex=0;expandedMemberId=null;clearDraftEval(false);}
   function roster(){
     syncSource();
     return {manualPartyIds:state.manualPartyIds.filter(Boolean),benchIds:state.benchIds.slice()};
@@ -92,6 +290,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     if(included && !build)return true;
     invalidate();
     if(build)state.fixedBuilds={...state.fixedBuilds,[id]:structuredClone(build)};
+    if(build)state.draftBuilds[id]=globalThis.Companion.withLocks({...structuredClone(build),equippedSkillIds:[...(build.equippedSkillIds || [])].filter(x=>x>0)},(build.accessoryIds || []).length);
     if(scenario && !teamOwnsScenario){
       for(const key of Object.keys(scenarioDefaults))state[key]=scenario[key] ?? scenarioDefaults[key];
       if(scenario.enemyId!==undefined){
@@ -118,7 +317,23 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   }
   function render(view={}){
     syncSource();
-    return renderOptimizer({catalog:getCatalog(),snapshot:getSnapshot(),state,effectPlans:getEffectPlans(),result:busy?checkpoint:result,busy,error,faces:getFaces(),canEquip:canEquip(),expandedMemberId,...view});
+    const catalog=getCatalog(),snapshot=getSnapshot(),busyNow=busy;
+    if(view.workbench && workbenchUi && snapshot && snapshot.characters?.length){
+      const {manualPartyIds}=roster();
+      if(manualPartyIds.length && !draftEval && !busyNow && !getSoloBusy() && typeof Worker!=='undefined'){
+        Promise.resolve().then(()=>evaluateDraft());
+      }
+      return workbenchUi.renderWorkbench({
+        catalog,snapshot,indexes:indexesFor(catalog),state,effectPlans:getEffectPlans(),plans:getPlans(),
+        reserve:Boolean(getReserveOthers?.()),result:busyNow?checkpoint:result,busy:busyNow,
+        soloBusy:getSoloBusy(),soloProgress:getSoloProgress(),error,faces:getFaces(),canEquip:canEquip(),
+        draftBuilds:state.draftBuilds,draftEval,slotDeltas,
+        suggestedBossId:getSuggestedBossId(manualPartyIds),partyLevelNum:getPartyLevel(manualPartyIds),
+        unlocksState:getUnlocksState(),constraintsStripHtml:getConstraintsHtml('party'),
+        desktopPicker:isDesktopPicker(),
+      });
+    }
+    return renderOptimizer({catalog,snapshot,state,effectPlans:getEffectPlans(),result:busyNow?checkpoint:result,busy:busyNow,error,faces:getFaces(),canEquip:canEquip(),expandedMemberId,...view});
   }
   // Opened from a boss page: search that encounter, and show it even if it isn't a boss.
   function setEnemy(id){syncSource();if(Number(id)===state.enemyId)return;invalidate();state.enemyId=Number(id);state.enemyQ='';state.bossOnly=!!getCatalog().enemies.find(e=>e.id===Number(id))?.isBoss;}
@@ -191,6 +406,8 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
           }
           if(!results.length && checkpoint){keepCompleted('Search ended without a stronger party.');return;}
           result={...report,results};
+          state.preferDraftInspector=false;
+          if(draftEval)draftEval.editedSinceSearch=false;
           finishWorker();
         }
       }
@@ -258,12 +475,121 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
         if(id===run)refresh();
       }
     }else if(button.hasAttribute('data-share-party-index')){
-      const party=selectedParty(button.dataset.sharePartyIndex);
-      if(party)shareParty(party,{enemyId:state.enemyId,against:state.against,current:result.current});
+      const party=selectedParty(button.dataset.sharePartyIndex) || (draftEval?.valid?draftEval:null);
+      if(party)shareParty(party,{enemyId:state.enemyId,against:state.against,current:result?.current});
+    }else if(workbenchUi && isVisible() && button.dataset){
+      const ds=button.dataset;
+      if(ds.wbSelectChar){
+        state.workbenchCharId=Number(ds.wbSelectChar);state.workbenchOpenSlot=null;slotScoreRun++;slotDeltas=null;rerender();
+      }else if(ds.wbTab){
+        state.workbenchTab=ds.wbTab;if(['summary','ledger'].includes(ds.wbTab))evaluateDraft();rerender();
+      }else if(ds.wbDiffMode){
+        state.diffMode=ds.wbDiffMode;rerender();
+      }else if(ds.wbKeepSeat){
+        if(busy || getSoloBusy())return;
+        const cid=Number(ds.wbKeepSeat);
+        if(state.fixedBuilds[cid]){delete state.fixedBuilds[cid];}
+        else{const d=draftFor(cid);if(d)state.fixedBuilds={...state.fixedBuilds,[cid]:structuredClone(d)};}
+        invalidate();rerender();
+      }else if(ds.openSlot && !button.closest('#slot-picker')){
+        if(busy || getSoloBusy())return;
+        const cid=selectedWorkbenchChar();if(!cid)return;
+        state.workbenchOpenSlot=ds.openSlot;state.slotQuery='';scoreSlotChoices(cid,ds.openSlot);rerender();
+      }else if(ds.lock && !button.closest('#slot-picker')){
+        if(busy || getSoloBusy())return;
+        const cid=selectedWorkbenchChar(),d=draftFor(cid);if(!d)return;
+        const key=ds.lock,lk=d.locks;
+        if(key.startsWith('skill:')){const sid=Number(key.slice(6));lk.skillIds=lk.skillIds.includes(sid)?lk.skillIds.filter(x=>x!==sid):[...lk.skillIds,sid];}
+        else if(key.startsWith('accessory:'))lk.accessories[Number(key.slice(10))]=!lk.accessories[Number(key.slice(10))];
+        else if(Number(d[key+'Id'])>0)lk[key]=!lk[key];
+        if(state.fixedBuilds[cid])state.fixedBuilds={...state.fixedBuilds,[cid]:structuredClone(d)};
+        rerender();
+      }else if(button.hasAttribute('data-wb-close-picker')){
+        state.workbenchOpenSlot=null;slotScoreRun++;slotDeltas=null;rerender();
+      }else if(ds.wbPickChoice!==undefined){
+        if(busy || getSoloBusy())return;
+        const cid=selectedWorkbenchChar();
+        if(cid && state.workbenchOpenSlot)setDraftSlot(cid,state.workbenchOpenSlot,ds.wbPickChoice);
+      }else if(button.hasAttribute('data-wb-eval-draft')){
+        clearDraftEval(false);evaluateDraft();rerender();
+      }else if(ds.wbApplyOptimized!==undefined){
+        if(busy || getSoloBusy())return;
+        const party=result?.results?.[Number(ds.wbApplyOptimized)];
+        if(party?.members){
+          for(const m of party.members){
+            const cid=Number(m.characterId),prev=draftFor(cid);
+            const nextEq=structuredClone(m.equipment || {});
+            nextEq.visionId=Number(m.visionId ?? nextEq.visionId ?? -1);
+            nextEq.equippedSkillIds=[...(m.evaluation?.equippedSkillIds || prev?.equippedSkillIds || [])];
+            nextEq.locks=prev?.locks?{...prev.locks,accessories:[...prev.locks.accessories]}:globalThis.Companion.emptyLocks((nextEq.accessoryIds || []).length);
+            state.draftBuilds[cid]=nextEq;
+            if(state.fixedBuilds[cid])state.fixedBuilds[cid]=structuredClone(nextEq);
+          }
+          state.preferDraftInspector=true;clearDraftEval(false);evaluateDraft();onToast('Applied optimized party into draft.');rerender();
+        }
+      }else if(button.hasAttribute('data-wb-view-optimized')){
+        state.preferDraftInspector=false;if(draftEval)draftEval.editedSinceSearch=false;rerender();
+      }else if(ds.wbRevertChar){
+        if(busy || getSoloBusy())return;
+        const cid=Number(ds.wbRevertChar),s=getSnapshot()?.characters?.find(c=>c.id===cid);
+        if(s?.equipment){
+          state.draftBuilds[cid]=globalThis.Companion.withLocks({...structuredClone(s.equipment),equippedSkillIds:[...(s.equippedSkillIds || [])].filter(x=>x>0)},(s.equipment.accessoryIds || []).length);
+          if(state.fixedBuilds[cid])state.fixedBuilds[cid]=structuredClone(state.draftBuilds[cid]);
+          clearDraftEval(true);evaluateDraft();rerender();
+        }
+      }else if(button.hasAttribute('data-wb-revert-all')){
+        if(busy || getSoloBusy())return;
+        state.draftBuilds={};
+        for(const id of Object.keys(state.fixedBuilds)){
+          const cid=Number(id),d=draftFor(cid);
+          if(d)state.fixedBuilds[cid]=structuredClone(d);
+        }
+        clearDraftEval(true);evaluateDraft();onToast('Reverted workbench draft to saved gear.');rerender();
+      }else if(ds.diffRevertChar){
+        if(busy || getSoloBusy())return;
+        const cid=Number(ds.diffRevertChar),s=getSnapshot()?.characters?.find(c=>c.id===cid);
+        const cname=indexesFor(getCatalog()).characters.get(cid)?.name || `#${cid}`;
+        if(s?.equipment){
+          state.draftBuilds[cid]=globalThis.Companion.withLocks({...structuredClone(s.equipment),equippedSkillIds:[...(s.equippedSkillIds || [])].filter(x=>x>0)},(s.equipment.accessoryIds || []).length);
+          clearDraftEval(true);evaluateDraft();onToast(`Reverted ${cname} to saved.`);rerender();
+        }
+      }else if(ds.diffRevertSlot){
+        if(busy || getSoloBusy())return;
+        const [cidStr,slotKey]=ds.diffRevertSlot.split(':'),cid=Number(cidStr),d=draftFor(cid),s=getSnapshot()?.characters?.find(c=>c.id===cid);
+        if(d && s?.equipment){
+          if(slotKey==='visionId')d.visionId=s.equipment.visionId;
+          else if(slotKey==='weaponId')d.weaponId=s.equipment.weaponId;
+          else if(slotKey==='armorId')d.armorId=s.equipment.armorId;
+          else if(slotKey.startsWith('accessory'))d.accessoryIds[Number(slotKey.slice(9))]=s.equipment.accessoryIds?.[Number(slotKey.slice(9))] ?? -1;
+          else if(slotKey==='equippedSkillIds')d.equippedSkillIds=[...(s.equippedSkillIds || [])].filter(x=>x>0);
+          delete d.actionRoute;
+          clearDraftEval(true);evaluateDraft();rerender();
+        }
+      }else if(button.hasAttribute('data-wb-save-plans')){
+        if(busy || getSoloBusy())return;
+        const {manualPartyIds,benchIds}=roster();
+        const batch=Object.fromEntries([...manualPartyIds,...benchIds].map(id=>[id,draftFor(id)]).filter(([,v])=>v));
+        saveWorkbenchPlans?.(batch);rerender();
+      }else if(button.hasAttribute('data-wb-equip-save')){
+        if(busy || getSoloBusy())return;
+        const {manualPartyIds,benchIds}=roster();
+        const members=[...manualPartyIds,...benchIds].map(cid=>{
+          const d=draftFor(cid);return {characterId:cid,visionId:d.visionId,equipment:d,evaluation:{equippedSkillIds:d.equippedSkillIds,skillId:d.recommendedActionId}};
+        });
+        equipWorkbenchSave?.(members,manualPartyIds);
+      }else if(ds.wbOptimizeChar){
+        if(busy || getSoloBusy())return;
+        const cid=Number(ds.wbOptimizeChar),d=draftFor(cid);
+        if(cid && d)optimizeMember?.(cid,d,{...Object.fromEntries(Object.keys(scenarioDefaults).map(k=>[k,state[k]])),enemyId:state.against==='general'?'general':state.enemyId});
+      }else if(ds.wbFindUnlocks){
+        const cid=Number(ds.wbFindUnlocks),d=draftFor(cid);
+        if(cid && d)previewUnlocks?.(cid,d,{...Object.fromEntries(Object.keys(scenarioDefaults).map(k=>[k,state[k]])),enemyId:state.against==='general'?'general':state.enemyId});
+      }
     }
   });
   document.addEventListener('input',event=>{
     const input=event.target;
+    if(workbenchUi && input.id==='wb-slot-q'){state.slotQuery=input.value;if(!patchWorkbenchPicker())refresh();return;}
     if(input.id==='optimizer-enemy-q'){cancel();state.enemyQ=input.value;result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();return;}
     if((input.id==='optimizer-mp' || input.id==='optimizer-incoming-damage') && input.dataset){
       syncSource();cancel();
@@ -275,13 +601,25 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       }else{
         state.incomingDamage=Math.max(0,Math.min(99999999,Math.trunc(Number(raw)||0)));
       }
-      result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();
+      result=null;error='';state.partyIndex=0;expandedMemberId=null;
+      if(workbenchUi){clearDraftEval(false);evaluateDraft();}
+      rerender();
       const field=document.getElementById?.(input.id);
       if(field && field.dataset){field.value=raw;field.dataset.committedValue=raw;}
     }
   });
   document.addEventListener('change',event=>{
     const input=event.target;
+    if(workbenchUi && input.id==='wb-slot-sort'){state.slotSort=input.value;if(!patchWorkbenchPicker())refresh();return;}
+    if(workbenchUi && (input.id==='wb-ability-kind' || input.id==='wb-ability-affordable')){
+      state.abilityFilters[input.id==='wb-ability-kind'?'kind':'affordable']=input.id==='wb-ability-kind'?input.value:input.checked;
+      if(!patchWorkbenchPicker())refresh();return;
+    }
+    if(workbenchUi && input.dataset?.wbReqEffect){
+      const [cidStr,status]=input.dataset.wbReqEffect.split(':');
+      toggleRequestedEffect?.(Number(cidStr),status,input.checked);
+      invalidate();clearDraftEval(false);evaluateDraft();refresh();return;
+    }
     if((input.id==='optimizer-mp' || input.id==='optimizer-incoming-damage') && input.dataset?.committedValue===String(input.value)){
       input.value=input.id==='optimizer-mp'?String(state.mpPercent):String(state.incomingDamage);
       return;
@@ -304,13 +642,13 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       }else if(key==='debuffOutcome')state.debuffOutcome=input.checked?'landed':'guaranteed';
       else state[key]=input.type==='checkbox'?(key.startsWith('min')?Number(input.checked):input.checked):
         key==='incomingDamage'?Math.max(0,Math.min(99999999,Math.trunc(Number(input.value)||0))):key==='enemyId'?Number(input.value):key==='incomingType'?(input.value==='Magic'?'Magic':'Physic'):input.value;
-      result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();
+      result=null;error='';state.partyIndex=0;expandedMemberId=null;if(workbenchUi){clearDraftEval(false);evaluateDraft();}rerender();
     }else if(input.dataset?.partyGoal){
       syncSource();cancel();
       const goal=input.dataset.partyGoal;
       state.goals=input.checked?[...new Set([...state.goals,goal])]:state.goals.filter(g=>g!==goal);
       if(!state.goals.length)state.goals=[goal];
-      result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();
+      result=null;error='';state.partyIndex=0;expandedMemberId=null;if(workbenchUi){clearDraftEval(false);evaluateDraft();}rerender();
     }
   });
   function clearConstraint(kind){
@@ -327,5 +665,5 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     invalidate();delete state.fixedBuilds[characterId];rerender();
     return true;
   }
-  return {render,cancel,invalidate,includeCharacter,getFixedBuild,clearFixedBuild,clearConstraint,heldGear,roster,setRosterSeat,moveRosterSeat,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy};
+  return {render,cancel,invalidate,includeCharacter,getFixedBuild,clearFixedBuild,clearConstraint,heldGear,roster,setRosterSeat,moveRosterSeat,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy,draftFor,setDraftSlot,acceptSingleBuild,evaluateDraft,selectedWorkbenchChar,scoreSlotChoices,state};
 }

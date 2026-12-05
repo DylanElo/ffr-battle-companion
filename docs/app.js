@@ -15,6 +15,7 @@ import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=8';
 import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=9';
 import {encounterVariantLabels} from './encounter-labels.js?v=1';
 import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=8';
+import * as wbUi from './workbench-ui.js?v=1';
 
 const C = globalThis.Companion;
 const $ = s => document.querySelector(s);
@@ -396,24 +397,12 @@ function constraintsStrip(mode = 'party') {
 
 function party() {
   if (!hasSave()) return welcome();
-  const {manualPartyIds,benchIds} = optimizerController.roster();
+  const {manualPartyIds} = optimizerController.roster();
   optimizerController.setEnemy(ui.enemyId);
-  const general = optimizerController.against() === 'general', enemy = general ? null : index.enemies.get(ui.enemyId), suggested = suggestedBoss(manualPartyIds);
   const notice=ui.handoff?.saveHash===snapshot.source.sha256 && optimizerController.getFixedBuild(ui.handoff.characterId) ? teamForecastNote(ui.handoff.goal) : '';
-  const bosses = catalog.enemies.filter(e => e.isBoss || e.id === ui.enemyId).sort(byEncounter);
-  return `<div class="team-workspace">
-    <header class="team-heading"><h1>Party builder</h1><div class="team-target">
-      ${enemy ? enemyFace(enemy.id, 'sm') : ''}
-      <label for="next-enemy">Encounter</label>
-      <select id="next-enemy" data-key="next-enemy"${optimizerController.isBusy() ? ' disabled' : ''}>${opt('general', 'Any fight (party level ' + partyLevel(manualPartyIds) + ')', general)}${bosses.map(e => opt(e.id, `${e.name} (${encounterLevel(e)})${e.id === suggested?.id && e.id !== ui.enemyId ? ' · Suggested' : ''}`, !general && e.id === ui.enemyId)).join('')}</select>
-      ${enemy ? `<button type="button" class="ghost" data-inspect-boss="${enemy.id}">Boss info</button>` : ''}
-    </div></header>
-    ${constraintsStrip('party')}
+  return `${optimizerController.render({ fixedAgainst: true, picture, workbench: true })}
     ${notice?`<p class="note">${h(name('characters',ui.handoff.characterId))}’s kept build. ${h(notice)}</p>`:''}
-    ${optimizerController.render({ fixedAgainst: true, picture })}
-    ${!manualPartyIds.length && !benchIds.length && recruited().length ? '<div class="toolbar"><button type="button" class="ghost small" data-view="characters">Edit a character loadout</button></div>' : ''}
-    ${ui.carried || ui.transferIssues.length ? workspacePanel() : ''}
-  </div>`;
+    ${ui.carried || ui.transferIssues.length ? workspacePanel() : ''}`;
 }
 
 // ---------- bosses: weaknesses and what you own that hits them ----------
@@ -657,17 +646,20 @@ function blockedByPartySearch() {
   return true;
 }
 
-function findUnlocks() {
-  if (!draft || ui.deep?.busy) return;
+function findUnlocks(wbOptions = null) {
+  const activeDraft = wbOptions?.build ? C.withLocks(structuredClone(wbOptions.build), (wbOptions.build.accessoryIds || []).length) : draft;
+  const activeChar = wbOptions?.characterId ?? ui.charId;
+  if (!activeDraft || ui.deep?.busy) return;
   cancelUnlockSearch();
-  const refusal = C.validPlan(catalog, snapshot, ui.charId, draft, plans, ui.reserve)
-    || validateAbilities(draft.equippedSkillIds || [], learnedFor(draft.visionId), index);
+  const dismissal = wbOptions?.learnedFor ? C.validPlan(catalog, snapshot, activeChar, activeDraft, plans, ui.reserve) : null;
+  const refusal = dismissal ?? (C.validPlan(catalog, snapshot, activeChar, activeDraft, plans, ui.reserve)
+    || validateAbilities(activeDraft.equippedSkillIds || [], wbOptions?.learned ?? learnedFor(activeDraft.visionId), index));
   if (refusal) { ui.unlocks = {error: refusal}; render(); return; }
-  const id = unlockRun, charId = ui.charId, g = goalFor(charId);
+  const id = unlockRun, charId = activeChar, g = { ...goalFor(charId), ...(wbOptions?.scenario || {}) };
   ui.unlocks = {busy: true, progress: 'Checking your owned Resonances…'};
   const failed=message=>{
     if(id!==unlockRun)return;
-    cancelUnlockSearch();ui.unlocks={error:message};if(view==='characters')render();
+    cancelUnlockSearch();ui.unlocks={error:message};if(view==='characters' || view==='party')render();
   };
   let worker;
   try{
@@ -677,7 +669,7 @@ function findUnlocks() {
   }
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
   worker.onmessage = e => {
-    if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
+    if (id !== unlockRun || e.data.id !== id || (!wbOptions && ui.charId !== charId)) return;
     if (e.data.type === 'progress') {
       ui.unlocks.progress=e.data.message;
       const line=document.getElementById('unlock-progress');
@@ -687,28 +679,36 @@ function findUnlocks() {
     unlockWorker = null;
     if (e.data.type === 'error') { cancelUnlockSearch(); ui.unlocks = {error: e.data.message}; }
     else { cancelUnlockSearch(); ui.unlocks = {...e.data.result, goals: [...g.goals]}; }
-    if(view==='characters')render();
+    if(view==='characters' || view==='party')render();
   };
   worker.onerror = e => { if (worker === warmUnlockWorker) { warmUnlockWorker = null; warmUnlockToken = null; } failed(e.message || 'The unlock search couldn’t start.'); };
   try{
     const token = workerCatalogToken(catalog);
     const sendCatalog = warmUnlockToken !== token;
-    worker.postMessage({id, mode: 'unlocks', catalogToken: token, ...(sendCatalog ? {catalog} : {}), snapshot, characterId: charId, build: structuredClone(draft), enemyId: g.enemyId,
-    options: {goals: [...g.goals], assumedEffects:g.assumedEffects, actionId:g.actionId, requirements:g.requirements, debuffOutcome:g.debuffOutcome, difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType,
-      critical: false, broken: false, minHealers: 0, minProtectors: 0, maxEvaluations: 53}});
+    worker.postMessage({id, mode: 'unlocks', catalogToken: token, ...(sendCatalog ? {catalog} : {}), snapshot, characterId: charId, build: structuredClone(activeDraft), enemyId: g.enemyId,
+    options: {goals: [...g.goals], assumedEffects:g.assumedEffects, actionId:g.actionId, requirements:g.requirements, debuffOutcome:g.debuffOutcome, difficulty: g.difficulty || 'save', mpPercent: Number.isFinite(Number(g.mpPercent)) ? Number(g.mpPercent) : 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType,
+      critical: !!g.critical, broken: !!g.broken, minHealers: 0, minProtectors: 0, maxEvaluations: 53}});
     warmUnlockToken = token;
   }
   catch(e){if (worker === warmUnlockWorker) { warmUnlockWorker = null; warmUnlockToken = null; } failed(e.message || 'The unlock search could not be sent to the worker.');return;}
   render();
 }
-function deepSearch() {
+function deepSearch(wbOptions = null) {
   cancelDeep();
-  const id = deepRun, charId = ui.charId, g = goalFor(charId), enemyId = g.enemyId, goals = [...g.goals];
+  const wbCharId = wbOptions?.characterId ? Number(wbOptions.characterId) : 0;
+  if (wbCharId) {
+    ui.charId = ui.perspective = wbCharId;
+    if (wbOptions.build) draft = C.withLocks(withAbilities(wbOptions.build, snapshot?.characters?.find(c => c.id === wbCharId)), (wbOptions.build.accessoryIds || []).length);
+  }
+  const id = deepRun, charId = ui.charId, baseG = goalFor(charId);
+  const shared = wbOptions?.scenario || (typeof optimizerController !== 'undefined' && optimizerController.teamScenario?.()) || null;
+  const g = shared ? { ...baseG, ...shared, assumedEffects: baseG.assumedEffects, requirements: baseG.requirements, actionId: baseG.actionId, goals: shared.goals || baseG.goals } : baseG;
+  const enemyId = g.enemyId, goals = [...g.goals];
   const held = (typeof optimizerController !== 'undefined' && optimizerController.heldGear?.()) || {};
   const reservedPlans = { ...held, ...plans };
   const pins = C.searchOptionsFor(draft);
   const refusal = C.checkLocks(catalog, snapshot, charId, draft, reservedPlans, ui.reserve);
-  if (refusal) { ui.deep = { error: refusal }; render(); return; }
+  if (refusal) { ui.deep = { error: refusal, workbenchCharId: wbCharId }; render(); return; }
   const before = structuredClone(draft);
   const beforeReason = C.validPlan(catalog, snapshot, charId, before, reservedPlans, ui.reserve)
     || validateAbilities(before.equippedSkillIds || [], learnedFor(before.visionId), index);
@@ -720,8 +720,8 @@ function deepSearch() {
   const baselineRoute=!beforeReason && (recentRoute || (!exhaustive && before.actionRoute &&
     draftCommandRoute({visionId:before.visionId,equipment:before,evaluation:before.actionRoute},before)));
   const limitMs=exhaustive?0:characterSearchMs(), startedAt=Date.now();
-  ui.deep = { busy: true, progress: 'Starting…', exhaustive:exhaustive?{completed:false}:null, startedAt, limitMs, before, beforeReason, enemyId, goals, pinned, request: g, pick: 0 };
-  const refresh=()=>{if(view==='characters')render();};
+  ui.deep = { busy: true, workbenchCharId: wbCharId, progress: 'Starting…', exhaustive:exhaustive?{completed:false}:null, startedAt, limitMs, before, beforeReason, enemyId, goals, pinned, request: g, pick: 0 };
+  const refresh=()=>{if(view==='characters' || (wbCharId && view==='party'))render();};
   let worker;
   let checkpoint = null, previewAt = 0, previewPending = false;
   const finish = (result,status='ready',note='') => {
@@ -733,7 +733,12 @@ function deepSearch() {
       lastProgress:ui.deep.progress, gearEvaluations:result.gearEvaluations, totalVisions:result.totalVisions,
       visionsSeeded:result.visionsSeeded, visionsCompared:result.visionsCompared, searchReasons:result.reasons || [],
       note:note || (result.results.length || exhaustive?'':'No completed build matched this request within the search budget. Try relaxing a requirement or locking fewer pieces.') };
-    cancelDeep(); if (ui.deep.results.length) applyDeep(0); refresh();
+    cancelDeep();
+    if (ui.deep.results.length) {
+      applyDeep(0);
+      if (wbCharId && typeof optimizerController !== 'undefined') optimizerController.acceptSingleBuild?.(wbCharId, draft);
+    }
+    refresh();
   };
   const fail = message => {
     if (checkpoint) {
@@ -813,7 +818,7 @@ function deepSearch() {
     const taken = new Set([...takenVisions(), ...heldVisions]);
     worker.postMessage({ id, mode: 'single', catalogToken: token, ...(sendCatalog ? {catalog} : {}), snapshot, characterId: charId, enemyId, baseline: beforeReason ? null : before, ...(baselineRoute?{baselineRoute}:{}), taken: [...taken],
     available: [...C.stock(snapshot, charId, reservedPlans, ui.reserve)],
-    options: { goals, assumedEffects:g.assumedEffects, actionId:g.actionId,requirements:g.requirements,debuffOutcome:g.debuffOutcome,difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType, broken: false, critical: false, minHealers: 0, minProtectors: 0,
+    options: { goals, assumedEffects:g.assumedEffects, actionId:g.actionId,requirements:g.requirements,debuffOutcome:g.debuffOutcome,difficulty: g.difficulty || 'save', mpPercent: Number.isFinite(Number(g.mpPercent)) ? Number(g.mpPercent) : 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType, broken: !!g.broken, critical: !!g.critical, minHealers: 0, minProtectors: 0,
       ...(exhaustive?{exhaustive:true}:{perLoadoutBudget:gearTrialsPerVision,candidatesPerVision:4,maxEvaluations:characterGearBudget}),
       characterSearchMs:limitMs, visionIds:pins.visionIds, locks:{...pins.locks,
         accessorySlots:before.accessoryIds.map((value,i)=>before.locks.accessories[i] && value>0?value:null)} } });
@@ -1272,7 +1277,55 @@ function partyPlans(members) {
   return next;
 }
 const optimizerController = createOptimizerController({ getCatalog: () => catalog, getSnapshot: () => snapshot, getFaces: () => faces, rerender: () => render(), isVisible:()=>view==='party',
-  getEffectPlans:effectPlans, getHeldPlans:()=>plans, getReserveOthers:()=>ui.reserve,
+  getEffectPlans:effectPlans, getHeldPlans:()=>plans, getReserveOthers:()=>ui.reserve, getPlans: () => plans,
+  workbenchUi: typeof wbUi === 'undefined' ? null : { ...wbUi, dropUnavailable, learnedForBuild },
+  getSuggestedBossId: ids => typeof suggestedBoss === 'function' ? (suggestedBoss(ids)?.id ?? 0) : 0,
+  getPartyLevel: ids => typeof partyLevel === 'function' ? partyLevel(ids) : 1,
+  getConstraintsHtml: mode => typeof constraintsStrip === 'function' ? constraintsStrip(mode) : '',
+  getSoloBusy: () => Boolean(ui.deep?.busy),
+  getSoloProgress: () => ui.deep?.progress || '',
+  cancelSolo: () => cancelDeep(),
+  getUnlocksState: () => ui.unlocks,
+  onToast: msg => toast(msg),
+  optimizeMember: (cid, build, scen) => {
+    if (ui.deep?.busy) return;
+    deepSearch({ characterId: cid, build, scenario: scen });
+  },
+  previewUnlocks: (cid, build, scen) => {
+    findUnlocks({ characterId: cid, build, scenario: scen, learnedFor });
+  },
+  toggleRequestedEffect: (cid, status, checked) => {
+    const selected = new Set(goalFor(cid).assumedEffects);
+    if (checked) selected.add(status); else selected.delete(status);
+    setGoal(cid, { assumedEffects: [...selected] });
+  },
+  saveWorkbenchPlans: batch => {
+    const merged = { ...plans };
+    for (const [idStr, build] of Object.entries(batch)) {
+      const id = Number(idStr);
+      const saved = snapshot.characters.find(c => c.id === id);
+      const clean = { ...structuredClone(build), equippedSkillIds: [...(build.equippedSkillIds || [])].filter(x => x > 0) };
+      const prob = C.validPlan(catalog, snapshot, id, clean, merged, ui.reserve);
+      if (prob) { toast(`${name('characters', id)}: ${prob}`); return false; }
+      merged[id] = clean;
+      if (saved && sameDraft(clean, saved.equipment, saved)) delete merged[id];
+    }
+    cancelDeep(); ui.deep = null;
+    plans = merged;
+    if (ui.charId && !draft) setDraft();
+    else if (ui.charId && plans[ui.charId]) setDraft(plans[ui.charId]);
+    const stored = storePlans();
+    if (stored) toast('Saved workbench changes to plans.');
+    return stored;
+  },
+  equipWorkbenchSave: (members, activeIds) => {
+    const combined = partyPlans(members);
+    for (const [id, plan] of Object.entries(plans || {})) {
+      if (combined[id]) continue;
+      if (!C.validPlan(catalog, snapshot, Number(id), plan, combined, false)) combined[id] = plan;
+    }
+    return applyPlans(combined, activeIds).catch(e => error(e.message));
+  },
   stageParty: members => {
     const next = partyPlans(members);
     const changes = [];
@@ -1553,7 +1606,8 @@ function render() {
   const appEl = $('#app');
   appEl.dataset.view = view;
   patchRegion(appEl, `${contextBar()}${RENDER[view]()}`);
-  const host = $('#picker-host'), wantKey = view === 'characters' && ui.openSlot ? `${ui.charId}:${ui.openSlot}` : '';
+  const wbMobileOpen = view === 'party' && hasSave() && !matchMedia('(min-width: 900px)').matches && optimizerController.state?.workbenchOpenSlot;
+  const host = $('#picker-host'), wantKey = view === 'characters' && ui.openSlot ? `${ui.charId}:${ui.openSlot}` : wbMobileOpen ? `wb:${optimizerController.selectedWorkbenchChar()}:${optimizerController.state.workbenchOpenSlot}` : '';
   let picker = $('#slot-picker');
   if (host) {
     if (!wantKey) {
@@ -1563,12 +1617,23 @@ function render() {
       picker = null;
     } else if (!picker || !picker.open || host.dataset.slot !== wantKey) {
       const pickerScroll = picker?.scrollTop || 0;
-      host.innerHTML = buildSlotPickerMarkup();
+      if (wbMobileOpen) {
+        const wbChar = optimizerController.selectedWorkbenchChar();
+        const wbDraft = optimizerController.draftFor(wbChar);
+        const body = wbChar && wbDraft ? wbUi.renderDockedPicker({
+          catalog, snapshot, indexes: index, charId: wbChar, draftBuild: wbDraft, plans, reserve: ui.reserve,
+          slotKey: optimizerController.state.workbenchOpenSlot, slotQuery: optimizerController.state.slotQuery,
+          slotSort: optimizerController.state.slotSort, abilityFilters: optimizerController.state.abilityFilters, slotDeltas: null,
+        }) : '';
+        host.innerHTML = body ? `<dialog class="window slot-picker" id="slot-picker" aria-label="Choose a piece">${body.replace('data-wb-close-picker', 'data-close-picker')}</dialog>` : '';
+      } else {
+        host.innerHTML = buildSlotPickerMarkup();
+      }
       host.dataset.slot = wantKey;
       picker = $('#slot-picker');
       if (picker) {
         if (!picker.open) picker.showModal();
-        if ($('#slot-q')) { $('#slot-q').value = ui.slotQ; filterPicker(); }
+        if (!wbMobileOpen && $('#slot-q')) { $('#slot-q').value = ui.slotQ; filterPicker(); }
         picker.scrollTop = pickerScroll;
       }
     }
@@ -1599,6 +1664,13 @@ function filterPicker() {
   $('#picker-empty').hidden = count > 0;
 }
 function closePicker() {
+  if (view === 'party' && optimizerController?.state) {
+    const key = optimizerController.state.workbenchOpenSlot;
+    optimizerController.state.workbenchOpenSlot = null;
+    render();
+    [...document.querySelectorAll('[data-open-slot]')].find(b => b.dataset.openSlot === key)?.focus({ preventScroll: true });
+    return;
+  }
   const key = ui.openSlot; ui.openSlot = null; ui.slotQ = ''; render();
   [...document.querySelectorAll('[data-open-slot]')].find(b => b.dataset.openSlot === key)?.focus({ preventScroll: true });
 }
@@ -1799,7 +1871,7 @@ document.addEventListener('click', e => {
     return;
   }
   if (t.hasAttribute('data-close-picker')) { closePicker(); return; }
-  if ((t.dataset.openSlot || t.dataset.pickAbility || t.dataset.pickSlot || t.dataset.lock) && blockedByBuild()) return;
+  if ((t.dataset.openSlot || t.dataset.pickAbility || t.dataset.pickSlot || t.dataset.lock) && (view === 'party' || blockedByBuild())) return;
   if (t.dataset.openSlot) { ui.openSlot = t.dataset.openSlot; ui.slotQ = ''; render(); return; }
   if (t.dataset.pickAbility) {
     const slotIndex = +ui.openSlot?.slice(6), ids = [...(draft.equippedSkillIds || [])], id = +t.dataset.pickAbility;
@@ -1892,6 +1964,7 @@ document.addEventListener('click', e => {
     cancelDeep(); ui.deep = null;
     const relId = Number(t.dataset.release);
     delete plans[t.dataset.release]; storePlans();
+    if (typeof optimizerController !== 'undefined' && optimizerController.state?.draftBuilds) delete optimizerController.state.draftBuilds[relId];
     if (relId === ui.charId) {
       const saved = snapshot?.characters?.find(c => c.id === ui.charId);
       setDraft(saved?.equipment);
@@ -1976,6 +2049,10 @@ document.addEventListener('click', e => {
         draft[slot + 'Id'] = itemId;
       }
     }
+    if (typeof optimizerController !== 'undefined' && optimizerController.state?.draftBuilds) {
+      optimizerController.state.draftBuilds[targetChar] = structuredClone(draft);
+      optimizerController.evaluateDraft?.();
+    }
     view = 'characters'; scrollTo({ top: 0 }); render();
     toast(`Equipped ${name('equipment', itemId)} on ${name('characters', targetChar)}`); return;
   }
@@ -1994,6 +2071,7 @@ document.addEventListener('click', e => {
     const why = C.validPlan(catalog, snapshot, ui.charId, draft, reservedPlans, ui.reserve) || draftAbilityIssue();
     if (why) { toast(why); return; }
     plans[ui.charId] = structuredClone(draft);
+    if (optimizerController?.state?.draftBuilds) optimizerController.state.draftBuilds[ui.charId] = structuredClone(draft);
     const held = optimizerController.getFixedBuild?.(ui.charId);
     const saved = snapshot.characters.find(c => c.id === ui.charId);
     if (held && !sameDraft(draft, held, saved)) optimizerController.clearFixedBuild?.(ui.charId);

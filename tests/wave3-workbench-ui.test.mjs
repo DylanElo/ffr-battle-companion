@@ -1,0 +1,204 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import * as wbUi from '../docs/workbench-ui.js';
+import { createOptimizerController } from '../docs/optimizer-controller.js';
+import { dropUnavailable, learnedForBuild } from '../docs/abilities.js';
+
+const require = createRequire(import.meta.url);
+const Companion = require('../docs/core.js');
+const CompanionStats = require('../docs/stats.js');
+const native = require('../docs/data/catalog.json');
+const rules = require('../docs/skill-rules.json');
+
+globalThis.Companion = Companion;
+globalThis.CompanionStats = CompanionStats;
+
+function makeFixture() {
+  const baseChar = native.characters.find(c => c.id === 1001);
+  const wA = { ...native.equipment.find(e => Companion.eligible(e, baseChar, 'weapon')), id: 95101, name: 'Iron Sword', stats: { Attack: 25 }, passiveIds: [] };
+  const wB = { ...wA, id: 95102, name: 'Excalibur', stats: { Attack: 140, MaxHitPoint: 200 } };
+  const arm = { ...native.equipment.find(e => Companion.eligible(e, baseChar, 'armor')), id: 95103, name: 'Chainmail', stats: { Defence: 20 }, passiveIds: [] };
+  const atk = { ...native.skills.find(s => s.id === 414700), id: 95001, name: 'Slash', cost: 10, equipCost: 0 };
+  const catalog = {
+    ...native, skillRules: rules,
+    characters: [
+      { ...baseChar, id: 1, name: 'Rain', levelParamId: 1, baseSkillEquipCost: 200, passiveIds: [], stats: { ...baseChar.stats, Attack: 180, MaxHitPoint: 3000, MagicPoint: 100, Agility: 60 } },
+      { ...baseChar, id: 2, name: 'Fina', levelParamId: 1, baseSkillEquipCost: 200, passiveIds: [], stats: { ...baseChar.stats, Attack: 120, Intelligence: 200, MaxHitPoint: 2600, MagicPoint: 120, Agility: 55 } },
+    ],
+    skills: [atk],
+    equipment: [wA, wB, arm],
+    enemies: [{ id: 99000, name: 'OmegaBot', level: 50, isBoss: true, stats: { MaxHitPoint: 50000, MaxBreakPoint: 100, Defence: 50, Mind: 50, Agility: 30 }, resistances: { Fire: 'Weakness' }, skillIds: [], passiveIds: [] }],
+    statGrowth: { 1: { rows: [{ level: 1, requiredExperience: 0, adds: {}, skillIds: [] }] } },
+  };
+  const snapshot = {
+    source: { sha256: 'wb-test-save' },
+    characters: [
+      { id: 1, joinStatus: 'Join', usable: true, experience: 0, baseParameters: [], activeSkillIds: [atk.id], equippedSkillIds: Array(8).fill(-1), equipment: { visionId: -1, weaponId: wA.id, armorId: -1, accessoryIds: [-1, -1] } },
+      { id: 2, joinStatus: 'Join', usable: true, experience: 0, baseParameters: [], activeSkillIds: [atk.id], equippedSkillIds: Array(8).fill(-1), equipment: { visionId: -1, weaponId: -1, armorId: arm.id, accessoryIds: [-1, -1] } },
+    ],
+    inventory: [{ id: wA.id, quantity: 1 }, { id: wB.id, quantity: 1 }, { id: arm.id, quantity: 1 }],
+    resonances: [],
+    party: [1, 2],
+    player: { difficulty: 'Normal' },
+  };
+  const indexes = {
+    characters: new Map(catalog.characters.map(c => [c.id, c])),
+    visions: new Map(catalog.visions.map(v => [v.id, v])),
+    equipment: new Map(catalog.equipment.map(e => [e.id, e])),
+    skills: new Map(catalog.skills.map(s => [s.id, s])),
+    passives: new Map(catalog.passives.map(p => [p.id, p])),
+    masterSkills: new Map(catalog.masterSkills.map(m => [m.id, m])),
+    effects: new Map(catalog.effects.map(e => [e.id, e])),
+    enemies: new Map(catalog.enemies.map(e => [e.id, e])),
+  };
+  return { catalog, snapshot, indexes, wA, wB, arm };
+}
+
+test('Phase 1/2B: workbench-ui renders 3 panes, inline docked picker, and streams delta formatting CSP-cleanly', () => {
+  const { catalog, snapshot, indexes, wA, wB } = makeFixture();
+  const badges = wbUi.deltaBadgesHtml({ damageDelta: 4200, firstStaggerDelta: -1, firstStagger: 1, hpDelta: 200, gaugeDelta: 5.5, outOfMpRound: 4 });
+  assert.match(badges, /\+4,200 dmg\/rd/);
+  assert.match(badges, /Break R1/);
+  assert.match(badges, /\+200 HP/);
+  assert.match(badges, /\+5\.5 LB\/t/);
+  assert.match(badges, /OOM R4/);
+
+  const sorted = wbUi.sortChoicesByCombat(
+    [{ id: wA.id, isCurrent: true }, { id: wB.id, isCurrent: false }, { id: -1, isCurrent: false }],
+    { [wA.id]: { valid: true, damageDelta: 0 }, [wB.id]: { valid: true, damageDelta: 3000 }, [-1]: { valid: true, damageDelta: -1500 } },
+    'damage',
+  );
+  assert.deepEqual(sorted.map(x => x.id), [wA.id, wB.id, -1]);
+
+  const html = wbUi.renderWorkbench({
+    catalog, snapshot, indexes,
+    state: {
+      manualPartyIds: [1, 2, 0, 0], benchIds: [], enemyId: 99000, against: 'enemy',
+      goals: ['damage'], difficulty: 'Normal', mpPercent: 100, incomingMode: 'boss',
+      workbenchCharId: 1, workbenchTab: 'summary', workbenchOpenSlot: 'weapon',
+    },
+    plans: {}, reserve: true, desktopPicker: true,
+    draftBuilds: { 1: { visionId: -1, weaponId: wA.id, armorId: -1, accessoryIds: [-1, -1], equippedSkillIds: [], locks: Companion.emptyLocks(2) } },
+    slotDeltas: { loading: false, done: true, scored: 2, total: 2, deltas: { [wB.id]: { valid: true, damageDelta: 3000 } } },
+  });
+
+  assert.match(html, /id="workbench-rail"/);
+  assert.match(html, /id="workbench-stage"/);
+  assert.match(html, /id="workbench-inspector"/);
+  assert.match(html, /id="wb-slot-picker"/);
+  assert.match(html, /Excalibur/);
+  assert.match(html, /\+3,000 dmg\/rd/);
+  assert.match(html, /id="optimizer-difficulty"/);
+  assert.match(html, /data-wb-optimize-char="1"/);
+  assert.doesNotMatch(html, /\bstyle=/i);
+
+  const css = fs.readFileSync(path.join(process.cwd(), 'docs', 'workbench.css'), 'utf8');
+  assert.match(css, /\.workbench-grid/);
+  assert.match(css, /min-width:\s*300px|minmax\(300px/);
+});
+
+test('Phase 1/2B: optimizer-controller drives workbench seat selection, inline picker deltas, live draft eval, and revert without confirm', async () => {
+  const { catalog, snapshot, wA, wB } = makeFixture();
+  const handlers = {};
+  const workers = [];
+  const effectPlans = { 1: [] };
+  const toasts = [];
+  let savedBatch = null;
+
+  class MockWorker {
+    constructor() { workers.push(this); }
+    postMessage(msg) { this.lastMsg = msg; }
+    terminate() { this.terminated = true; }
+  }
+  const origWorker = globalThis.Worker;
+  const origDoc = globalThis.document;
+  globalThis.Worker = MockWorker;
+  globalThis.document = {
+    addEventListener: (k, fn) => { handlers[k] = fn; },
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+
+  try {
+    let renders = 0;
+    const ctrl = createOptimizerController({
+      getCatalog: () => catalog,
+      getSnapshot: () => snapshot,
+      getEffectPlans: () => effectPlans,
+      rerender: () => { renders++; },
+      isVisible: () => true,
+      stageParty: () => {},
+      equipParty: () => {},
+      shareParty: () => {},
+      workbenchUi: { ...wbUi, dropUnavailable, learnedForBuild },
+      toggleRequestedEffect: (cid, status, on) => {
+        effectPlans[cid] = on ? [status] : [];
+      },
+      saveWorkbenchPlans: batch => { savedBatch = batch; return true; },
+      onToast: m => toasts.push(m),
+    });
+
+    const clickBtn = (attrs = {}, ds = {}) => handlers.click({
+      target: {
+        closest: () => ({
+          hasAttribute: name => Boolean(attrs[name]),
+          dataset: ds,
+          closest: () => null,
+        }),
+      },
+    });
+
+    // Initial render schedules evaluate-draft on idle warm worker
+    ctrl.render({ workbench: true });
+    await Promise.resolve();
+    assert.ok(workers.length >= 1, 'warm worker created for workbench draft evaluation');
+    const w = workers[0];
+    assert.equal(w.lastMsg.mode, 'evaluate-draft');
+    assert.equal(w.lastMsg.partyMembers.length, 2);
+
+    // Select seat #2 cleanly in-page
+    await clickBtn({}, { wbSelectChar: '2' });
+    assert.equal(ctrl.selectedWorkbenchChar(), 2);
+    await clickBtn({}, { wbSelectChar: '1' });
+
+    // Open weapon slot -> triggers score-slot-choices
+    await clickBtn({}, { openSlot: 'weapon' });
+    assert.equal(ctrl.state.workbenchOpenSlot, 'weapon');
+    assert.equal(w.lastMsg.mode, 'score-slot-choices');
+    assert.equal(w.lastMsg.slotKey, 'weaponId');
+    assert.ok(w.lastMsg.candidateIds.includes(wB.id));
+
+    // Stream delta chunk back -> merges into controller state
+    w.onmessage({ data: { id: w.lastMsg.id, type: 'slot-deltas', slotKey: 'weaponId', deltas: { [wB.id]: { valid: true, damageDelta: 4500 } }, done: true } });
+
+    // Pick stronger weapon -> updates draft & launches evaluate-draft
+    await clickBtn({}, { wbPickChoice: String(wB.id) });
+    assert.equal(ctrl.draftFor(1).weaponId, wB.id);
+    assert.equal(ctrl.state.workbenchOpenSlot, null);
+    assert.equal(w.lastMsg.mode, 'evaluate-draft');
+
+    // Toggle Keep Seat -> sets fixedBuilds[1] cleanly
+    await clickBtn({}, { wbKeepSeat: '1' });
+    assert.equal(ctrl.getFixedBuild(1).weaponId, wB.id);
+
+    // Save plans -> commits cleanly without window.confirm
+    await clickBtn({ 'data-wb-save-plans': true }, {});
+    assert.ok(savedBatch && savedBatch[1].weaponId === wB.id);
+
+    // Diff slot revert -> restores weapon to saved wA.id
+    await clickBtn({}, { diffRevertSlot: '1:weaponId' });
+    assert.equal(ctrl.draftFor(1).weaponId, wA.id);
+
+    // Requested effect checkbox -> updates effectPlans and re-evaluates draft
+    handlers.change({ target: { id: '', dataset: { wbReqEffect: '1:Deshell' }, checked: true } });
+    assert.deepEqual(effectPlans[1], ['Deshell']);
+    assert.equal(w.lastMsg.mode, 'evaluate-draft');
+  } finally {
+    globalThis.Worker = origWorker;
+    globalThis.document = origDoc;
+  }
+});

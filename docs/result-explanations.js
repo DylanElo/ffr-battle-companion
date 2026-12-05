@@ -56,3 +56,16 @@ export function renderResultExplanations({evaluation = {}, scenario = {}, enemyN
     </details>
   </section>`;
 }
+
+export function renderCompactExplanation(input = {}) {
+  const { evaluation = {}, scenario = {}, enemyName = '', exhaustive = null, open = false } = input;
+  const evalSafe = evaluation || {}, scen = scenario || {};
+  const rounds = numeric(scen.rounds) ? `${scen.rounds}R` : '';
+  const diff = scen.difficulty || 'Normal';
+  const mode = exhaustive ? (exhaustive.completed ? 'Exhaustive' : 'Bounded') : 'Simulated';
+  const defeated = evalSafe.remainingHp === 0 && evalSafe.fightDamage === 0 && scen.incomingMode === 'boss';
+  const coverage = evalSafe.coverage || evalSafe.passiveAnalysis?.coverage || {};
+  const badgeText = [mode, rounds, diff, enemyName || scen.enemyName, numeric(coverage.unsupported) && coverage.unsupported > 0 ? `${coverage.unsupported} unsupported` : ''].filter(Boolean).join(' · ');
+  const inner = renderResultExplanations(input);
+  return `<div class="result-assumptions-compact">${defeated ? '<p class="note warning-note"><strong>Defeated in every simulated fight.</strong> Zero damage against this boss.</p>' : ''}<details class="compact-assumptions" data-keep="compact-assumptions"${open ? ' open' : ''}><summary><span class="assumption-pill">${h(badgeText || 'Model Assumptions')}</span><span class="dim small">Assumptions &amp; limits</span></summary>${inner}</details></div>`;
+}
