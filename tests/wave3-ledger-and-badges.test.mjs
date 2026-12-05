@@ -170,3 +170,24 @@ test('Diff Inspector offers Revert only when the draft is the candidate', () => 
     assert.match(html, /Mythril Sword/);
   }
 });
+
+test('Diff Inspector offers Apply buttons only for Draft → Optimized', () => {
+  const idx = makeIndexes();
+  const member = weaponId => ({ characterId: 1, visionId: 2001, equipment: { weaponId, armorId: -1, accessoryIds: [-1, -1] }, evaluation: { equippedSkillIds: [10] } });
+  const pair = { baseline: { members: [member(1001)], evaluation: {} }, candidate: { members: [member(1002)], evaluation: {} }, indexes: idx };
+  const html = renderDiffInspector({ ...pair, mode: 'draft-vs-optimized', baselineLabel: 'Draft', candidateLabel: 'Optimized' });
+  assert.match(html, /data-diff-apply-slot="1:weaponId"/);
+  assert.match(html, /data-diff-apply-char="1"/);
+  assert.doesNotMatch(renderDiffInspector({ ...pair, mode: 'saved-vs-optimized' }), /data-diff-apply/);
+  assert.doesNotMatch(renderDiffInspector({ ...pair, mode: 'saved-vs-draft' }), /data-diff-apply/);
+});
+
+test('Diff KPIs show no change against an unscored baseline instead of a gain from zero', () => {
+  const idx = makeIndexes();
+  const member = { characterId: 1, visionId: 2001, equipment: { weaponId: 1001, armorId: -1, accessoryIds: [-1, -1] }, evaluation: { equippedSkillIds: [10] } };
+  const html = renderDiffInspector({ baseline: { members: [member], evaluation: {} },
+    candidate: { members: [member], evaluation: { damage: 12000, breakDamage: 10, remainingHp: { 1: 900 }, remainingMp: { 1: 20 } } }, indexes: idx });
+  assert.doesNotMatch(html, /\+12,000/);
+  assert.match(html, /Saved has not been scored yet/);
+  assert.match(html, /12,000/);
+});

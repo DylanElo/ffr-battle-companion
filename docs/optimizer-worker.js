@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=32', 'passives.js?v=36', 'damage.js?v=8', 'mp-costs.js?v=2', 'stats.js?v=26', 'boss-threat.js?v=6', 'battle.js?v=63', 'search.js?v=50', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=32', 'passives.js?v=36', 'damage.js?v=8', 'mp-costs.js?v=2', 'stats.js?v=26', 'boss-threat.js?v=6', 'battle.js?v=64', 'search.js?v=51', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress){
@@ -9,7 +9,8 @@ function currentOf(model,snapshot,id,onSearchProgress){
 }
 function describeParties(result,model,explain=false,onExplainProgress,quickSearch=false){
   const results=(result.results || []).map((party,partyIndex)=>{
-    if(explain && partyIndex===0 && model.scenario && party.members?.length && party.members.every(m=>m.evaluation?.stats) && party.evaluation && !party.evaluation.timeline){
+    // Every returned option (maxResults is 3) gets a timeline, so the Combat Ledger works for Options 2 and 3.
+    if(explain && model.scenario && party.members?.length && party.members.every(m=>m.evaluation?.stats) && party.evaluation && !party.evaluation.timeline){
       const replay=model.evaluateParty(party.members.map(m=>({
         characterId:m.characterId,visionId:m.visionId,equipment:m.equipment,evaluation:m.evaluation,
       })),{compareSupportPolicies:!party.evaluation.supportSearchTruncated,recordTimeline:true});
@@ -610,7 +611,11 @@ self.onmessage = async event => {
     const manual=mode!=='single' && mode!=='unlocks' && mode!=='evaluate-draft' && mode!=='score-slot-choices' && options.manualPartyIds!==undefined?manualRoster(catalog,snapshot,options):null;
     if(manual)Object.assign(options,manual.activeOptions);
     const battleSnapshot=manual?{...snapshot,party:manual.active}:snapshot;
-    const enemy=enemyId===CompanionBattle.GENERAL_ENEMY_ID?CompanionBattle.generalEnemy(catalog,battleSnapshot):catalog.enemies.find(row=>row.id===Number(enemyId));
+    // Draft scoring keeps the full snapshot, but an "Any fight" enemy is levelled to the Workbench's
+    // active party, as it is for the party search, so Draft and Optimized meet the same enemy.
+    const draftParty=(mode==='evaluate-draft' || mode==='score-slot-choices') && Array.isArray(options.manualPartyIds)?options.manualPartyIds.map(Number).filter(id=>id>0):null;
+    const enemySnapshot=draftParty?.length?{...battleSnapshot,party:draftParty}:battleSnapshot;
+    const enemy=enemyId===CompanionBattle.GENERAL_ENEMY_ID?CompanionBattle.generalEnemy(catalog,enemySnapshot):catalog.enemies.find(row=>row.id===Number(enemyId));
     if(!enemy)throw new Error('Select an enemy from the native catalog.');
     if(mode==='unlocks'){
       const result=CompanionUnlocks.recommend(catalog,snapshot,event.data.characterId,event.data.build,enemy,options,
@@ -673,7 +678,12 @@ self.onmessage = async event => {
         accessoryIds:[...(baseBuild.accessoryIds ?? baseBuild.equipment?.accessoryIds ?? [])].map(Number)};
       const baseSkills=(Array.isArray(baseBuild.equippedSkillIds)?baseBuild.equippedSkillIds:saved?.equippedSkillIds || []).filter(n=>Number(n)>0).map(Number);
       const otherMembers=[];
-      if(partyMembers.length>1){
+      // A bench character is not in the active party: score its slot choices on its own,
+      // rather than as a fifth combatant beside the four active members.
+      const inActiveParty=partyMembers.some(row=>Number(row.characterId)===characterId);
+      // Only the player's own pinned command holds across a swap; picking a piece drops the optimizer's suggestion.
+      const pinnedActionId=Number(baseBuild.actionId)>0?Number(baseBuild.actionId):undefined;
+      if(partyMembers.length>1 && inActiveParty){
         for(const row of partyMembers){
           const oid=Number(row.characterId);
           if(oid===characterId)continue;
@@ -691,13 +701,11 @@ self.onmessage = async event => {
           const prep=slotModel.prep(characterId,visionId);
           const allowed=new Set([...prep.learn.learnedActiveIds,...prep.learn.learnedPassiveIds,...prep.learn.masterSkillIds,...prep.free]);
           const compatible=baseSkills.filter(sid=>allowed.has(sid));
-          if(compatible.length===baseSkills.length){
-            const exact=slotModel.evaluate({characterId,visionId,equipment:eq,equippedSkillIds:compatible,fixedActionId:baseBuild.fixedActionId,quickSearch:true});
-            if(exact?.valid)return exact;
-          }
-          return slotModel.evaluate({characterId,visionId,equipment:eq,quickSearch:true,jointAbilityBudget:6});
+          // Choosing a Resonance keeps the compatible abilities and drops the rest (setDraftSlot),
+          // so score exactly that loadout, not one with freshly optimized passives.
+          return slotModel.evaluate({characterId,visionId,equipment:eq,equippedSkillIds:compatible,fixedActionId:pinnedActionId,quickSearch:true});
         }
-        return slotModel.evaluate({characterId,visionId,equipment:eq,equippedSkillIds:skills,fixedActionId:baseBuild.fixedActionId,quickSearch:true});
+        return slotModel.evaluate({characterId,visionId,equipment:eq,equippedSkillIds:skills,fixedActionId:pinnedActionId,quickSearch:true});
       };
       const baseEval=evalBuild(baseVision,baseEq,baseSkills,false);
       let teammateRoleMembers=otherMembers,basePartyEval=null;

@@ -1,7 +1,7 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=13';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=4';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=90';
+import {createOptimizerController} from './optimizer-controller.js?v=91';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=20';
 import {shareCard, partyImage} from './share-image.js?v=12';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker, renderAbilityChoices} from './slot-ui.js?v=17';
@@ -15,7 +15,7 @@ import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=9';
 import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=9';
 import {encounterVariantLabels} from './encounter-labels.js?v=1';
 import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=10';
-import * as wbUi from './workbench-ui.js?v=2';
+import * as wbUi from './workbench-ui.js?v=3';
 
 const C = globalThis.Companion;
 const $ = s => document.querySelector(s);
@@ -670,7 +670,7 @@ function findUnlocks(wbOptions = null) {
   let worker;
   try{
     if (warmUnlockWorker && warmUnlockWorker instanceof Worker) { worker = warmUnlockWorker; }
-    else { worker = new Worker(new URL('./optimizer-worker.js?v=83', import.meta.url)); warmUnlockWorker = worker; warmUnlockToken = null; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=84', import.meta.url)); warmUnlockWorker = worker; warmUnlockToken = null; }
     unlockWorker = worker;
   }
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
@@ -735,7 +735,7 @@ function deepSearch(wbOptions = null) {
     // A stop may reuse an older checkpoint. Progress counters can have advanced since that build.
     const finalCounts=result===checkpoint?null:result.exhaustive;
     const coverage=exhaustive?{...ui.deep.exhaustive,...finalCounts,completed:status==='exhaustive'}:null;
-    ui.deep = { results: result.results, current: result.current, before, beforeReason, beforeEvaluation: result.before, beforeStatus:result.beforeStatus,
+    ui.deep = { workbenchCharId: wbCharId, results: result.results, current: result.current, before, beforeReason, beforeEvaluation: result.before, beforeStatus:result.beforeStatus,
       scenario: result.scenario, evidence: result.modelEvidence, pick: 0, enemyId, goals, pinned, request: g, status, exhaustive:coverage,
       lastProgress:ui.deep.progress, gearEvaluations:result.gearEvaluations, totalVisions:result.totalVisions,
       visionsSeeded:result.visionsSeeded, visionsCompared:result.visionsCompared, searchReasons:result.reasons || [],
@@ -754,7 +754,7 @@ function deepSearch(wbOptions = null) {
       finish(checkpoint,'limited');
       ui.deep.error=message; refresh();
     } else if(exhaustive){ finish({results:[]},'limited'); ui.deep.error=message; refresh(); }
-    else { ui.deep={error:message}; cancelDeep(); refresh(); }
+    else { ui.deep={error:message, workbenchCharId: wbCharId}; cancelDeep(); refresh(); }
   };
   const stop = timed => {
     if (id !== deepRun) return;
@@ -765,11 +765,11 @@ function deepSearch(wbOptions = null) {
       finish(checkpoint,timed?'limited':'stopped',timed?`${message} Kept the best completed build.`:'');
     }
     else if(exhaustive){ finish({results:[]},'stopped','Stopped before a build completed. Your draft is unchanged.'); }
-    else { ui.deep = {note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); refresh(); }
+    else { ui.deep = {workbenchCharId: wbCharId, note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); refresh(); }
   };
   try{
     if (warmSingleWorker && warmSingleWorker instanceof Worker) { worker = warmSingleWorker; }
-    else { worker = new Worker(new URL('./optimizer-worker.js?v=83', import.meta.url)); warmSingleWorker = worker; warmSingleToken = null; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=84', import.meta.url)); warmSingleWorker = worker; warmSingleToken = null; }
     deepWorker = worker;
   }
   catch(e){fail(e.message || 'The search worker could not start.');return;}
@@ -1293,7 +1293,8 @@ const optimizerController = createOptimizerController({ getCatalog: () => catalo
   getSoloProgress: () => ui.deep?.progress || '',
   // A Workbench solo search that refused (lock conflict) or found nothing explains why there.
   getSoloNote: () => ui.deep && !ui.deep.busy && ui.deep.workbenchCharId ? (ui.deep.error || ui.deep.note || '') : '',
-  cancelSolo: () => cancelDeep(),
+  // Same as the Builder's Stop: keep the best completed build, or clear the busy state.
+  cancelSolo: () => { if (deepStop) deepStop(); else { cancelDeep(); ui.deep = null; render(); } },
   getUnlocksState: () => ui.unlocks,
   onToast: msg => toast(msg),
   optimizeMember: (cid, build, scen) => {
@@ -1690,7 +1691,7 @@ function filterPicker() {
 function closePicker() {
   if (view === 'party' && optimizerController?.state) {
     const key = optimizerController.state.workbenchOpenSlot;
-    optimizerController.state.workbenchOpenSlot = null;
+    optimizerController.closeSlotPicker();
     render();
     [...document.querySelectorAll('[data-open-slot]')].find(b => b.dataset.openSlot === key)?.focus({ preventScroll: true });
     return;

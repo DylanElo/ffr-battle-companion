@@ -828,16 +828,21 @@
         if(!projectUptime)return 1;
         const maxMp=number(state.stats.MaxMagicPoint ?? state.stats.MagicPoint);
         const costSources=occurrences.filter(id=>mpCostPassiveIds.has(id) || openingSourceIds.has(id));
-        const priceKey=costSources.join(',');
-        if(!costBySource.has(priceKey))costBySource.set(priceKey,turn.steps?.length?priceTurn(turn,costSources,{lbPercent:0}).turn.mp:number(turn.mp));
-        const cost=costBySource.get(priceKey);
+        // Price every round: a timed BeginTurn discount (an opening) expires after its duration,
+        // so its round-1 price must not be assumed for the whole fight.
+        const costAt=round=>{
+          const priceKey=`${costSources.join(',')}@${round}`;
+          if(!costBySource.has(priceKey))costBySource.set(priceKey,turn.steps?.length?priceTurn(turn,costSources,{lbPercent:0,round}).turn.mp:number(turn.mp));
+          return costBySource.get(priceKey);
+        };
+        const costs=Array.from({length:scenario.rounds},(_,i)=>costAt(i+1));
         let mp=Math.floor(maxMp*scenario.mpPercent/100),casts=scenario.rounds;
-        if(cost*casts>mp){
+        if(costs.reduce((sum,cost)=>sum+cost,0)>mp){
           const regen=mpRecoveryEntries(occurrences).reduce((sum,g)=>sum+D.mpRecoveryAmount(maxMp,g.value,g.ratio),0);
           casts=0;
           for(let round=0;round<scenario.rounds;round++){
             mp=Math.min(maxMp,mp+regen);
-            if(mp>=cost){mp-=cost;casts++;}
+            if(mp>=costs[round]){mp-=costs[round];casts++;}
           }
         }
         const survival=threat>0?Math.max(1,state.stats.MaxHitPoint/threat):scenario.rounds;
@@ -963,6 +968,11 @@
           if(goals.has('durability') || requirements.survive || requirements.minHp)score+=statGain('HitPoint')+statGain('Defence')+statGain('Mind')+
             m.physicalReductionPercent+m.magicReductionPercent+m.physicalEvasionPercent+m.magicEvasionPercent;
           if(goals.has('healing'))score+=statGain('Divine');
+          if(goals.has('limit') && prepared.limitMax>0){
+            // Limit Burst sources change no damage modifier, so rank them by their gauge traits (in % of the gauge).
+            const lt=limitTraits(passiveIds,prepared.limitMax),gauge=Math.max(1,prepared.limitMax);
+            score+=Math.max(0,lt.mult-1)*100+100*(lt.initial+lt.fillOnStagger+lt.recuperate)/gauge;
+          }
           // A resistance or resource source may enable another cast without increasing damage per hit.
           const economy=baseUptime<1 && (statGain('MagicPoint')>0 || passiveIds.some(pid=>mpCostPassiveIds.has(pid)) ||
             mpRecoveryEntries(passiveIds).length || [...incomingElements].some(element=>m.resistances[element]));
@@ -3218,7 +3228,9 @@
           const byBreak=base.slice().sort((a,b)=>b.roll.breakDamage-a.roll.breakDamage)[0];
           const requiredElement=requirements.element && base.find(x=>x.roll.element===requirements.element && x.roll.damage>0);
           considered=[...new Set([requiredElement,sustained[0],base[0],bestPhysical,bestMagic,base.find(x=>x.roll.resistance==='Weakness'),byBreak,
-            base.find(x=>prepared.free.has(x.skill.id)),...sustained].filter(Boolean).map(x=>x.skill))].slice(0,8);
+            // Fill the rest alternately by sustained value and by per-cast value: MP passives are not
+            // equipped yet here, so a strong spell that looks unaffordable must not be crowded out.
+            base.find(x=>prepared.free.has(x.skill.id)),...sustained.flatMap((x,i)=>[x,base[i]])].filter(Boolean).map(x=>x.skill))].slice(0,8);
         }
         const streams=considered.map((skill,i)=>{
           if(quickSearch)onSearchProgress?.({stage:'actions',checked:i+1,total:considered.length});
@@ -3999,7 +4011,8 @@
       if(!costliestAttack.has(prepared)){
         let highestCost=0,choice=null;
         for(const skill of prepared.active){
-          if(options.actionId && skill.id!==options.actionId || !(skill.cost>0))continue;
+          // Benchmark gear against an attack: a costly Raise or party buff is not what the build spends MP on.
+          if(options.actionId && skill.id!==options.actionId || !(skill.cost>0) || !options.actionId && !isAttack(skill))continue;
           const cost=mpCostForStep(skill,[],{lbPercent:0}).cost;
           if(cost>highestCost){choice=skill;highestCost=cost;}
         }

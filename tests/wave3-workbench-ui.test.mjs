@@ -248,3 +248,55 @@ test('Workbench stock counts teammates\' unsaved drafts, worker ids never collid
     globalThis.document = origDoc;
   }
 });
+
+test('Stop solo is wired, a new encounter re-scores the draft, and an edit drops the stale command pin', async () => {
+  const { catalog, snapshot, wB } = makeFixture();
+  catalog.enemies = [...catalog.enemies, { ...catalog.enemies[0], id: 99001, name: 'OmegaBot Mk II' }];
+  const handlers = {};
+  const workers = [];
+  class MockWorker {
+    constructor() { workers.push(this); this.sent = []; }
+    postMessage(msg) { this.lastMsg = msg; this.sent.push(msg); }
+    terminate() { this.terminated = true; }
+  }
+  const origWorker = globalThis.Worker, origDoc = globalThis.document;
+  globalThis.Worker = MockWorker;
+  globalThis.document = { addEventListener: (k, fn) => { handlers[k] = fn; }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] };
+  try {
+    let stops = 0;
+    const ctrl = createOptimizerController({
+      getCatalog: () => catalog, getSnapshot: () => snapshot, getEffectPlans: () => ({}), rerender: () => {}, isVisible: () => true,
+      stageParty: () => {}, equipParty: () => {}, shareParty: () => {}, workbenchUi: { ...wbUi, dropUnavailable, learnedForBuild },
+      cancelSolo: () => { stops++; },
+    });
+    const clickBtn = (attrs = {}, ds = {}) => handlers.click({ target: { closest: () => ({ hasAttribute: n => Boolean(attrs[n]), dataset: ds, closest: () => null }) } });
+
+    await clickBtn({ 'data-wb-cancel-solo': true });
+    assert.equal(stops, 1, 'Stop solo reaches the solo search');
+
+    ctrl.setEnemy(99000);
+    ctrl.render({ workbench: true });
+    await Promise.resolve();
+    const w = workers[0];
+    const drafts = () => w.sent.filter(m => m.mode === 'evaluate-draft');
+    assert.equal(drafts().length, 1);
+    // The worker answers; then the encounter changes and the next render must score again.
+    w.onmessage({ data: { id: drafts()[0].id, type: 'draft-evaluated', result: { valid: true, score: 1, members: [], evaluation: { damage: 1 } } } });
+    ctrl.render({ workbench: true });
+    await Promise.resolve();
+    assert.equal(drafts().length, 1, 'an unchanged draft is not re-scored');
+    ctrl.setEnemy(99001);
+    ctrl.render({ workbench: true });
+    await Promise.resolve();
+    assert.equal(drafts().length, 2, 'a new encounter re-scores the draft');
+    assert.equal(drafts()[1].enemyId, 99001);
+
+    const d = ctrl.draftFor(1);
+    d.recommendedActionId = 12345;
+    ctrl.setDraftSlot(1, 'weapon', wB.id);
+    assert.equal(ctrl.draftFor(1).recommendedActionId, undefined, 'the optimizer suggestion goes with the edit');
+  } finally {
+    globalThis.Worker = origWorker;
+    globalThis.document = origDoc;
+  }
+});

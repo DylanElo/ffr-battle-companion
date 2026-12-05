@@ -1,13 +1,21 @@
 // 3-pane Workbench UI: Left Rail (Roster & Scenario), Center Stage (Loadout + Inline Docked Picker), Right Inspector (Summary / Ledger / Diff).
 import { h, abilityList, alwaysOnList, gearExplanation, moveDetails, partySupportPolicies, supportMoves } from './build-details.js?v=20';
 import { renderSlot, renderAbilityList, filterAvailableAbilities } from './slot-ui.js?v=17';
-import { renderCombatLedger, renderDiffInspector } from './ledger-ui.js?v=2';
+import { renderCombatLedger, renderDiffInspector } from './ledger-ui.js?v=3';
 import { renderCompactExplanation } from './result-explanations.js?v=14';
 import { renderUnlockRecommendations } from './unlock-ui.js?v=15';
 import { incomingControls } from './encounter-ui.js?v=9';
 import { partyBattleSetup } from './battle-setup-ui.js?v=9';
 import { describeItem } from './piece-details.js?v=8';
-import { abilityLoad, equippableAbilities, canEquip, sameDraft } from './abilities.js?v=13';
+import { abilityLoad, equippableAbilities, canEquip, sameDraft, learnedForBuild } from './abilities.js?v=13';
+import { encounterVariantLabels } from './encounter-labels.js?v=1';
+// Same labels as the Bosses page, so forms sharing a name and level stay distinguishable.
+const variantLabelCache = new WeakMap();
+const variantLabels = enemies => {
+  if (!enemies) return new Map();
+  if (!variantLabelCache.has(enemies)) variantLabelCache.set(enemies, encounterVariantLabels(enemies));
+  return variantLabelCache.get(enemies);
+};
 import { partyTimeText, partyStepText, partyStepPercent } from './optimizer-ui.js?v=59';
 
 const list = v => (Array.isArray(v) ? v : []);
@@ -116,17 +124,9 @@ function safeBuildStats(statsApi, catalog, snapshot, charId, eq, indexes) {
   }
 }
 
-function safeLearnedFor(statsApi, catalog, snapshot, charId, draftBuild, C) {
-  try {
-    const visionId = Number(draftBuild?.visionId) > 0 ? Number(draftBuild.visionId) : -1;
-    const base = statsApi.learned(catalog, snapshot, charId, visionId);
-    if (!C?.equipmentIds) return base;
-    // Reuse abilities.learnedForBuild behavior cleanly if available via global or fallback
-    const computed = statsApi.characterStats(catalog, snapshot, charId, draftBuild);
-    return { ...base, skillBudget: computed?.skillBudget ?? base.skillBudget };
-  } catch {
-    return null;
-  }
+function safeLearnedFor(statsApi, catalog, snapshot, charId, draftBuild) {
+  // The AP budget follows the draft's gear, EquipCost passives included, exactly as setDraftSlot checks it.
+  try { return learnedForBuild(statsApi, catalog, snapshot, charId, draftBuild); } catch { return null; }
 }
 
 export function buildWorkbenchPickerChoices({
@@ -460,7 +460,7 @@ export function renderWorkbench({
         <label class="visually-hidden" for="next-enemy">Encounter</label>
         <select id="next-enemy" data-key="next-enemy"${off}>
           ${option('general', `Any fight (party level ${partyLevelNum})`, general)}
-          ${bosses.map(e => option(e.id, `${e.name} (Lv ${e.level})${e.id === suggestedBossId && e.id !== Number(state.enemyId) ? ' · Suggested' : ''}`, !general && e.id === Number(state.enemyId))).join('')}
+          ${bosses.map(e => option(e.id, `${e.name}${variantLabels(catalog.enemies).has(e.id) ? ` · ${variantLabels(catalog.enemies).get(e.id)}` : ''} (Lv ${e.level})${e.id === suggestedBossId && e.id !== Number(state.enemyId) ? ' · Suggested' : ''}`, !general && e.id === Number(state.enemyId))).join('')}
         </select>
         ${enemy ? `<button type="button" class="ghost small" data-inspect-boss="${enemy.id}">Boss info</button>` : ''}
         ${weakEls.length ? `<button type="button" class="ghost small" data-find-elements="${h(weakEls.join(','))}">Weak: ${h(weakEls.join('/'))}</button>` : ''}
@@ -722,15 +722,17 @@ export function renderWorkbench({
   const altSwitcher = results.length > 1 ? `<div class="diff-mode-bar">${results.map((p, i) =>
     `<button type="button" class="small-btn" data-party-tab="${i}" aria-pressed="${i === pick}">${i === 0 ? 'Best' : `Option ${i + 1}`}: ${whole(p.evaluation?.damage)} dmg</button>`).join('')}</div>` : '';
 
+  // Bench edits count toward the Diff tab badge, so they appear in its rows too.
+  const diffIds = [...activeIds, ...bench.filter(id => !activeIds.includes(id))];
   const savedBaseline = {
-    members: activeIds.map(id => {
+    members: diffIds.map(id => {
       const s = savedFor(id);
       return { characterId: id, visionId: s?.equipment?.visionId ?? -1, equipment: s?.equipment || {}, evaluation: { equippedSkillIds: s?.equippedSkillIds || [] } };
     }),
     evaluation: result?.current || {},
   };
   const draftState = {
-    members: activeIds.map(id => {
+    members: diffIds.map(id => {
       const d = draftFor(id);
       const dm = draftEval?.members?.find(m => Number(m.characterId) === id);
       return { characterId: id, visionId: d?.visionId ?? -1, equipment: d || {}, evaluation: dm?.evaluation || { equippedSkillIds: d?.equippedSkillIds || [] } };

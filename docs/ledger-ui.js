@@ -298,12 +298,19 @@ export function renderDiffInspector({ baseline, candidate, baselineLabel = 'Save
   const staggerText = bStagger === cStagger ? (cStagger ? `R${cStagger}` : 'None')
     : `${bStagger ? `R${bStagger}` : 'None'} → ${cStagger ? `R${cStagger}` : 'None'}`;
 
-  const kpis = `<div class="diff-kpi-grid">
-    <div class="ledger-kpi"><span class="dim small">Damage / rd</span><b>${n(candDmg)}</b><span class="small ${dmgDelta > 0 ? 'tone-ok' : dmgDelta < 0 ? 'tone-danger' : 'dim'}">${h(signed(dmgDelta))}${dmgPct ? ` (${h(dmgPct)})` : ''}</span></div>
-    <div class="ledger-kpi"><span class="dim small">Break / rd</span><b>${n(candEval.breakDamage)}</b><span class="small ${brkDelta > 0 ? 'tone-ok' : brkDelta < 0 ? 'tone-danger' : 'dim'}">${h(signed(brkDelta))}</span></div>
-    <div class="ledger-kpi"><span class="dim small">First Stagger</span><b>${h(staggerText)}</b></div>
-    <div class="ledger-kpi"><span class="dim small">Party End HP</span><b>${n(candHp)}</b><span class="small ${candHp - baseHp > 0 ? 'tone-ok' : candHp - baseHp < 0 ? 'tone-danger' : 'dim'}">${h(signed(candHp - baseHp))}</span></div>
-    <div class="ledger-kpi"><span class="dim small">Party End MP</span><b>${n(candMp)}</b><span class="small ${candMp - baseMp > 0 ? 'tone-ok' : candMp - baseMp < 0 ? 'tone-danger' : 'dim'}">${h(signed(candMp - baseMp))}</span></div>
+  // Without a scored baseline (no search yet, or the draft is still being scored) a delta would
+  // be measured from zero: show the candidate's numbers and say the comparison is not ready.
+  const scored = e => e && e.damage != null && Number.isFinite(Number(e.damage));
+  const comparable = scored(baseEval) && scored(candEval);
+  const delta = (d, extra = '') => comparable
+    ? `<span class="small ${d > 0 ? 'tone-ok' : d < 0 ? 'tone-danger' : 'dim'}">${h(signed(d))}${extra}</span>`
+    : '<span class="small dim">—</span>';
+  const kpis = `${comparable ? '' : `<p class="dim small">${h(scored(candEval) ? `${baselineLabel} has not been scored yet, so no change is shown.` : `${candidateLabel} has not been scored yet.`)}</p>`}<div class="diff-kpi-grid">
+    <div class="ledger-kpi"><span class="dim small">Damage / rd</span><b>${scored(candEval) ? n(candDmg) : '—'}</b>${delta(dmgDelta, dmgPct ? ` (${h(dmgPct)})` : '')}</div>
+    <div class="ledger-kpi"><span class="dim small">Break / rd</span><b>${scored(candEval) ? n(candEval.breakDamage) : '—'}</b>${delta(brkDelta)}</div>
+    <div class="ledger-kpi"><span class="dim small">First Stagger</span><b>${h(comparable ? staggerText : scored(candEval) ? (cStagger ? `R${cStagger}` : 'None') : '—')}</b></div>
+    <div class="ledger-kpi"><span class="dim small">Party End HP</span><b>${scored(candEval) ? n(candHp) : '—'}</b>${delta(candHp - baseHp)}</div>
+    <div class="ledger-kpi"><span class="dim small">Party End MP</span><b>${scored(candEval) ? n(candMp) : '—'}</b>${delta(candMp - baseMp)}</div>
   </div>`;
 
   const rows = buildDiffRows(baseline?.members, candidate?.members, indexes, focusCharacterId);
@@ -312,22 +319,26 @@ export function renderDiffInspector({ baseline, candidate, baselineLabel = 'Save
   // Revert edits the Workbench draft back to the save, so it is offered only when the draft is
   // the candidate column; in the Optimized comparisons it would silently discard the draft.
   const canRevert = mode === 'saved-vs-draft';
-  const table = rows.length ? `${canRevert ? `<div class="diff-actions-bar">
-    ${changedCharIds.map(cid => {
-      const cname = nameOf('characters', cid, indexes) || `#${cid}`;
-      return `<button type="button" class="small-btn" data-diff-revert-char="${cid}">Revert ${h(cname)} to ${h(baselineLabel)}</button>`;
-    }).join('')}
+  // Draft → Optimized: take single upgrades from the search into the draft and leave the rest.
+  const canApply = mode === 'draft-vs-optimized';
+  const charAction = canRevert
+    ? (cid, cname) => `<button type="button" class="small-btn" data-diff-revert-char="${cid}">Revert ${h(cname)} to ${h(baselineLabel)}</button>`
+    : canApply ? (cid, cname) => `<button type="button" class="small-btn" data-diff-apply-char="${cid}">Apply ${h(cname)} to Draft</button>` : null;
+  const rowAction = r => canRevert ? `<button type="button" class="small-btn" data-diff-revert-slot="${r.cid}:${h(r.slotKey)}">Revert</button>`
+    : `<button type="button" class="small-btn" data-diff-apply-slot="${r.cid}:${h(r.slotKey)}">Apply</button>`;
+  const table = rows.length ? `${charAction ? `<div class="diff-actions-bar">
+    ${changedCharIds.map(cid => charAction(cid, nameOf('characters', cid, indexes) || `#${cid}`)).join('')}
   </div>` : ''}
   <div class="ledger-table-wrap">
     <table class="ledger-table diff-table">
-      <thead><tr><th>Character · Slot</th><th>${h(baselineLabel)}</th><th>${h(candidateLabel)}</th><th>Stat Shift</th>${canRevert ? '<th>Action</th>' : ''}</tr></thead>
+      <thead><tr><th>Character · Slot</th><th>${h(baselineLabel)}</th><th>${h(candidateLabel)}</th><th>Stat Shift</th>${charAction ? '<th>Action</th>' : ''}</tr></thead>
       <tbody>
         ${rows.map(r => `<tr>
           <td><b>${h(r.cname)}</b> · ${h(r.label)}</td>
           <td class="dim">${h(r.before)}</td>
           <td><b>${h(r.after)}</b></td>
           <td class="dim small">${h(r.note || '—')}</td>
-          ${canRevert ? `<td><button type="button" class="small-btn" data-diff-revert-slot="${r.cid}:${h(r.slotKey)}">Revert</button></td>` : ''}
+          ${charAction ? `<td>${rowAction(r)}</td>` : ''}
         </tr>`).join('')}
       </tbody>
     </table>

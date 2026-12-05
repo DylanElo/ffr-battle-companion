@@ -146,10 +146,17 @@
       }
     }
     const requirements=options.requirements || {},survival=requirements.survive || (options.goals || []).includes('durability');
-    if(survival)for(const key of ['HitPoint','MaxHitPoint','PhysicalDefense','MagicalDefense','Defence','Mind'])keys.add(key);
-    if(Number(requirements.minHp)>0){keys.add('HitPoint');keys.add('MaxHitPoint');}
+    const offense=[...keys],defensive=new Set();
+    if(survival)for(const key of ['HitPoint','MaxHitPoint','PhysicalDefense','MagicalDefense','Defence','Mind'])defensive.add(key);
+    if(Number(requirements.minHp)>0){defensive.add('HitPoint');defensive.add('MaxHitPoint');}
+    // Each stat any equipment carries is one 0-100 bucket. Durability spans three of them (HP and both
+    // defences) against one attack stat, so share one offense's weight across the survival buckets.
+    const carried=key=>(catalog.equipment || []).some(item=>Number(item.stats?.[key])>0);
+    const offenseBuckets=offense.filter(carried).length,defenseBuckets=[...defensive].filter(key=>!keys.has(key) && carried(key)).length;
+    const share=offenseBuckets && defenseBuckets?offenseBuckets/defenseBuckets:1;
+    const ordered=[...offense,...[...defensive].filter(key=>!keys.has(key))];
     // Ordering is a search hint only: inverse scales, conditions and all distinct passive sources remain searchable.
-    const goal=C.priorityGoal(catalog,[...keys]);
+    const goal=C.priorityGoal(catalog,ordered,ordered.map(key=>keys.has(key)?1:share));
     if(action && Number(action.cost)>0){
       const mp=C.priorityGoal(catalog,['MagicPoint','MaxMagicPoint']);
       for(const [key,weight] of Object.entries(mp.weights))goal.weights[key]=weight*.1;
@@ -402,7 +409,8 @@
       const probeLimit=Math.min(perLoadoutBudget,attempts+Math.floor(perLoadoutBudget/4));
       const weapons=order(weaponIds,base.weaponId).filter(positive);
       let armor=order(armorIds,base.armorId).filter(positive);
-      if(options.incomingMode==='boss' && options.rounds>1 && armor.length>1){
+      // The UI sends no rounds: the battle model then fights five, so read the same default here.
+      if(options.incomingMode==='boss' && Math.round(Number(options.rounds ?? 5))>1 && armor.length>1){
         // Acting earlier or living through another attack can beat raw offense over several rounds.
         const defense=C.priorityGoal(catalog,['PhysicalDefense','MagicalDefense','HitPoint','Agility']);
         const survival=armor.slice().sort((a,b)=>C.score(equipment.get(b),defense)-C.score(equipment.get(a),defense));
@@ -490,7 +498,14 @@
           }
           return pick;
         };
-        for(const g of [best.equipment,efficient?.equipment,resourceGear(['EquipCost','SkillEquipCost']),resourceGear(['MagicPoint','MaxMagicPoint']),{...base,visionId},seed]){
+        // The shipped catalog gives AP only through EquipCost passives, which no item stat shows: take the
+        // layout whose evaluated ability budget is largest (an EquipCost item stat remains the fallback).
+        const apGear=()=>{
+          let high=Number(abilitySeed.skillBudget)||0,pick=null;
+          for(const c of alternatives)if(Number(c.evaluation?.skillBudget)>high){high=Number(c.evaluation.skillBudget);pick=c.equipment;}
+          return pick || resourceGear(['EquipCost','SkillEquipCost']);
+        };
+        for(const g of [best.equipment,efficient?.equipment,apGear(),resourceGear(['MagicPoint','MaxMagicPoint']),{...base,visionId},seed]){
           if(!g || seen.has(keyOf(g)))continue;
           if(seen.size>=jointTrials || stopped(state) || callbacks.visionExpired?.())break;
           seen.add(keyOf(g));
