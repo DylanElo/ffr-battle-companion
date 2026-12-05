@@ -716,7 +716,7 @@
         if(!effect)continue;
         const term=decode(effect);
         if(term.unsupported || !['statFlat','statPercent','damagePercent','allReductionPercent','physicalReductionPercent','magicReductionPercent'].includes(term.kind))continue;
-        const record={skillId:skill.id,name:skill.name,mpCost:Number(skill.cost),effectId:effect.id,kind:term.kind,value:term.value,parameter:term.parameter,tests:term.tests,duration:effect.duration,status:effect.status,rootRelation:skill.relation,rootTarget:skill.target,bundleTarget:bundle.TargetType,addTiming:bundle.activeSkillAddTiming,probability:effect.prob,activationProbability:effect.activationProbability};
+        const record={skillId:skill.id,name:skill.name,mpCost:Number(skill.cost),effectId:effect.id,kind:term.kind,value:term.value,parameter:term.parameter,tests:term.tests,duration:effect.duration,status:clean(effect.status),side:clean(skill.relation)==='Enemies'?'enemy':'ally',rootRelation:skill.relation,rootTarget:skill.target,bundleTarget:bundle.TargetType,addTiming:bundle.activeSkillAddTiming,probability:effect.prob,activationProbability:effect.activationProbability};
         if(clean(bundle.conditionData?.Condition || 'None')!=='None' || clean(effect.condition?.Condition || 'None')!=='None'){
           result.unsupported.push({...record,reason:'Conditional support action requires event context.'});continue;
         }

@@ -763,10 +763,11 @@
           equippedIds,freeActiveIds:activeEquipped?[...prepared.free].filter(id=>id!==skill.id):[...prepared.free],
           cost:equipCostOf(equippedIds)+(activeEquipped?number(skill.equipCost):0),activeCost:activeEquipped?number(skill.equipCost):0,activeSlots:activeEquipped?1:0};
       }
-      const stats0=S.characterStats(catalog,snapshot,prepared.saved.id,equipment,[]);
+      const freeOccurrences=S.passiveIdOccurrences(catalog,prepared.borrowed,equipment);
+      const freeEquipTerms=analysis(freeIds,skill,{normalAttackSkillId:NORMAL_ATTACK_IDS[prepared.saved.id],passiveIdOccurrences:freeOccurrences}).terms;
+      const stats0=S.characterStats(catalog,snapshot,prepared.saved.id,equipment,freeEquipTerms);
       const reservedCost=equipCostOf(turn.reservedIds);
       const totalBudget=number(stats0.skillBudget,prepared.learn.skillBudget)-reservedCost,totalSlots=number(stats0.maxSkillSlots,8)-turn.reservedIds.length;
-      const freeOccurrences=S.passiveIdOccurrences(catalog,prepared.borrowed,equipment);
       const possiblePassives=[...freeIds,...prepared.optionalPassives];
       const scoreRepeats=possiblePassives.some(id=>repeatPassives.has(id)) && !turn.scoringLeaves && turn.leaves?.length && turn.leaves.every(leaf=>allowsRepeatProjection(turn,leaf));
       if(turn.leaves?.length && possiblePassives.some(id=>commandPassives.has(id) || scoreRepeats && mpCostPassiveIds.has(id))){
@@ -790,10 +791,10 @@
       const contextKey=JSON.stringify([...contextCounts].sort(([a],[b])=>a.localeCompare(b)).map(([key,entry])=>[key,entry.count/divisor]))+
         (scoreRepeats || projectUptime?`:mp=${turn.mp}:${leafContexts.length}`:'');
       const baselineKey=freeOccurrences.slice().sort((a,b)=>a-b).join(',');
-      const gearKey=options.jointOptimization?JSON.stringify([equipment.weaponId,equipment.armorId,equipment.accessoryIds]):'';
+      const gearKey=JSON.stringify([equipment.weaponId,equipment.armorId,equipment.accessoryIds]);
       const key=`${quick}:${prepared.saved.id}:${visionId}:${prepared.current}:${skill.id}:${effectiveElement}:${totalBudget}:${totalSlots}:${goalKey}:${turn.reservedIds.join(',')}:${contextKey}:free=${baselineKey}:gear=${gearKey}${locked.length?`:pins=${locked.join(',')}`:''}`;
       if(packageCache.has(key))return packageCache.get(key);
-      const reference=options.jointOptimization?equipment:prepared.saved.equipment;
+      const reference=equipment;
       const requiredIds=unique([skill.id,...turn.reservedIds]);
       const freeSkills=ids=>new Set([...prepared.free,...ids.flatMap(id=>indexes.masterSkills.get(id)?.grants?.activeIds || [])]);
       const physical=requiredIds.filter(id=>indexes.skills.has(id) && !prepared.free.has(id) && !locked.includes(id));
@@ -861,7 +862,7 @@
           }
           return {damage:roll.damage*casts,breakDamage:roll.breakDamage*casts};
         });
-        return {damage:rolls.reduce((sum,roll)=>sum+roll.damage,0)/leafContexts.length,breakDamage:rolls.reduce((sum,roll)=>sum+roll.breakDamage,0)/leafContexts.length};
+        return {damage:rolls.reduce((sum,roll)=>sum+roll.damage,0),breakDamage:rolls.reduce((sum,roll)=>sum+roll.breakDamage,0)};
       }
       const baseline=referenceDamage(baseIds,freeOccurrences,initialCount);
       const roleGoals=goals.has('healing') || goals.has('protection');
@@ -878,7 +879,8 @@
         if(goals.has('limit') && prepared.limitMax>0){
           // Use the same stagger threshold and charge rules as the final forecast on the reference action.
           const limit=limitInfo(prepared,reference,sourceIds,{passiveIdOccurrences:occurrences});
-          const preview=simulateFight([{id:prepared.saved.id,agility:stats.Agility,availableMp:stats.MaxMagicPoint*scenario.mpPercent/100,
+          const preview=simulateFight([{id:prepared.saved.id,agility:stats.Agility,passiveIds:sourceIds,passiveIdOccurrences:occurrences,
+            availableMp:Math.floor(number(stats.MaxMagicPoint)*scenario.mpPercent/100),
             damage:roll.damage,brokenDamage:roll.damage,breakDamage:roll.breakDamage,turnMp:turn.mp,limit}]);
           score+=number(preview.gauge[prepared.saved.id])/100;
         }
@@ -899,16 +901,16 @@
         const calculated=referenceDamage(unique([...baseIds,...ids]),allOccurrences,commandCount);
         const threat=incoming(final,candidateAnalysis),uptime=ordinaryRounds(final,allOccurrences,threat);
         const avoided=Math.max(0,baseThreat-threat)*scenario.rounds;
+        const directDefense=bossThreat?.skills.length?0:['PhysicalDefense','MagicalDefense'].reduce((sum,key)=>sum+Math.max(0,
+          (candidateAnalysis.modifiers.dominantDefence?defenseSum(final.stats,candidateAnalysis.modifiers)/2:number(final.stats[key]))-
+          (baseAnalysis.modifiers.dominantDefence?defenseSum(baseFinal.stats,baseAnalysis.modifiers)/2:number(baseFinal.stats[key])))*2,0);
         const value=goalScore({damage:Math.max(0,calculated.damage*uptime-baseline.damage*baseUptime),
           breakDamage:Math.max(0,calculated.breakDamage*uptime-baseline.breakDamage*baseUptime),
-          durability:(bossThreat?.skills.length ? .5 : .05)*(avoided+Math.max(0,number(final.stats.MaxHitPoint)-number(baseFinal.stats.MaxHitPoint)))+
-          ['PhysicalDefense','MagicalDefense'].reduce((sum,key)=>sum+Math.max(0,
-            (candidateAnalysis.modifiers.dominantDefence?defenseSum(final.stats,candidateAnalysis.modifiers)/2:number(final.stats[key]))-
-            (baseAnalysis.modifiers.dominantDefence?defenseSum(baseFinal.stats,baseAnalysis.modifiers)/2:number(baseFinal.stats[key])))*2,0)});
+          durability:(bossThreat?.skills.length ? .5 : .05)*(avoided+Math.max(0,number(final.stats.MaxHitPoint)-number(baseFinal.stats.MaxHitPoint)))+directDefense});
         if(!Number.isFinite(value))return 0;
         const hp=number(final.stats.MaxHitPoint),baseHp=number(baseFinal.stats.MaxHitPoint);
         const hpProgress=requirements.minHp?Math.max(0,Math.min(requirements.minHp,hp)-Math.min(requirements.minHp,baseHp))/requirements.minHp:0;
-        const survivalProgress=requirements.survive?(avoided+Math.max(0,hp-baseHp))/Math.max(1,baseHp):0;
+        const survivalProgress=requirements.survive?Math.min(1,(avoided+Math.max(0,hp-baseHp))/Math.max(1,baseHp)):0;
         const matchedElement=requirements.element && candidateAnalysis.modifiers.element===requirements.element && effectiveElement!==requirements.element;
         const improvedSupport=roleGoals || goals.has('limit')?Math.max(0,supportScoreFor(unique([...baseIds,...ids]),allOccurrences,final.stats,calculated)-baselineSupport):0;
         return value+improvedSupport+hpProgress+survivalProgress+Number(!!matchedElement);
@@ -1127,14 +1129,14 @@
       const inherent=new Set([...(context.activeEffectIds || []),...setups.flatMap(c=>c.activeEffectIds || [])]);
       const applicable=buffs.filter(action=>!inherent.has(action.effectId) && ![...inherent].some(id=>{
         const status=clean(indexes.effects.get(id)?.status);
-        return status && status!=='None' && status===action.status;
+        return status && status!=='None' && status===clean(action.status);
       }) && !(action.tests || []).some(t=>t.key==='skill.dmgType' && clean(selected?.dmgType)!==clean(t.value)));
       const targetStatPercents=Object.assign({},...setups.filter(c=>c.targetStatPercent).map(c=>({[c.targetStatPercent.parameter]:c.targetStatPercent.value})),
         ...applicable.filter(a=>a.rootRelation==='Enemies' && a.parameter).map(a=>({[a.parameter]:a.value})));
       const partyEffectIds=applicable.filter(action=>action.rootRelation==='Friendlies').map(action=>action.effectId);
       const clock=s.overclocks.flatMap(clock=>clock.effectId===19004?[12914,15114]:[12913,15113]);
       return {commandId:s.commandId,...context,...(setups.length || applicable.length?{targetStatPercents}:{}),
-        battleEffects:[...(context.battleEffects || []),...setups.flatMap(c=>c.battleEffects || []),...buffs.filter(a=>a.side || effectOptions.has(a.status))],
+        battleEffects:[...(context.battleEffects || []),...setups.flatMap(c=>c.battleEffects || []),...buffs.filter(a=>a.side || a.rootRelation==='Enemies' || effectOptions.has(clean(a.status)))],
         currentSkillIds:[...(context.currentSkillIds ?? s.currentSkillIds)],skillHistory:s.skillHistory.map(ids=>ids.slice()),passiveIdOccurrences:plan.passiveIdOccurrences ?? context.passiveIdOccurrences,broken:s.targetBroken?.() ?? context.broken,round:s.round,completedNormalAttackCount:s.completedNormalAttackCount,receivedAttackCountThisRound:s.receivedAttackCountThisRound,targetPreviouslyAttackedSource:s.targetPreviouslyAttackedSource,recoveryDamageBonus:s.recoveryDamageBonus,recoveryBreakBonus:s.recoveryBreakBonus,sameSideProtectCount:s.sameSideProtectCount?.() ?? 0,equippedCommandActiveCount:plan.equippedCommandActiveCount,currentHp:s.hp,maxHp:plan.maxHp,normalAttackSkillId:NORMAL_ATTACK_IDS[plan.characterId],hpPercent:s.hp/Math.max(1,plan.maxHp)*100,
         mpPercent:s.mp/Math.max(1,number(plan.maxMp,s.m.availableMp))*100,goodLuck:s.goodLuck,
         activeEffectIds:unique([...(context.activeEffectIds || []),...setups.flatMap(c=>c.activeEffectIds || []),...partyEffectIds,...(s.goodLuck>0?[1195]:[]),...clock,...(s.demonForm?[16603]:[]),...(s.focusLife>0?[12907]:[]),...(s.round<s.focusSpeedUntil?[1382]:[])]),
@@ -1385,9 +1387,10 @@
       return {factor,amount:Math.trunc(Math.max(1,Math.fround(Math.fround(amount)*factor)))};
     };
     function activeRequestedEffect(target,status,round){
-      const applied=target.partyBuffs?.get(status);
+      const key=typeof status==='string'?clean(status):status;
+      const applied=target.partyBuffs?.get(status) ?? target.partyBuffs?.get(key);
       return applied && applied.until>round?applied:target.m.openingEffects?.find(entry=>
-        entry.status===status && (entry.duration<0 || round<=entry.duration));
+        clean(entry.status)===clean(key) && (entry.duration<0 || round<=entry.duration));
     }
     function supportNeed(caster,target,status,round,requested){
       if(!activeRequestedEffect(target,status,round))return 1;
@@ -1396,7 +1399,8 @@
     }
     function applyPartyStatus(target,action,casterId,round,until=action.duration<0?Infinity:round+action.duration){
       target.partyBuffs ??=new Map();
-      target.partyBuffs.set(action.statusKey,{action:action.side==='enemy'?{...action,landed:true}:action,
+      const enemySide=action.side==='enemy' || action.rootRelation==='Enemies';
+      target.partyBuffs.set(action.statusKey,{action:enemySide?{...action,landed:true}:action,
         characterId:casterId,skillId:action.skillId,passiveId:action.passiveId,until});
       const window=target.effectWindows?.get(action.statusKey);
       if(window && window.lastMiss===round && window.lastLate!==round){window.late++;window.lastLate=round;}
@@ -1413,7 +1417,7 @@
         const offensive=action.role==='buff';
         const hostile=clean(skill.relation)==='Enemies';
         if(hostile && (spellReflected(skill,actorPassives(caster),enemy.passiveIds,round) ||
-          offensive && action.status && !statusAllowed(action.status,round,false)))continue;
+          offensive && action.status && !statusAllowed(clean(action.status),round,false)))continue;
         const candidates=offensive?living.filter(target=>action.targetIds.includes(target.m.id)):
           action.allyOnly && !action.group?living.filter(target=>target!==caster):living;
         const targets=hostile?candidates:candidates.filter(target=>!spellReflected(skill,actorPassives(caster),actorPassives(target),round));
@@ -1456,7 +1460,7 @@
             (value>best.value || value===best.value && action.mpCost<best.action.mpCost);
           if(!better && !selectors.length)continue;
           const step={skillId:skill.id,kind:isAttack(skill)?'attack':'support',actionIndex:0,...(priority?{requested:true}:{}),context:{
-            ...(action.side==='enemy'?{}:{friendlyTargetId:recipients[0].m.id})}};
+            ...(action.side==='enemy' || action.rootRelation==='Enemies'?{}:{friendlyTargetId:recipients[0].m.id})}};
           const rolePlan={...plan,turn:{leaves:[step],steps:[step],mp:action.mpCost}};
           if(freshTurnAvailable(caster,rolePlan,round))continue;
           const earlyRefresh=priority && recipients.some(target=>action.requestedFor.includes(target.m.id) &&
@@ -1508,8 +1512,34 @@
         targets:changes,guards:action.guards || [],mpAfter:caster.mp});
       return true;
     }
+    function accumulatorConfig(actor,countKey){
+      const passiveIds=actor.m.actionPlan?.passiveIds || actor.m.fallbackActionPlan?.passiveIds || actor.m.passiveIds || [];
+      let cap=null,scale=null;
+      for(const id of passiveIds)for(const bundle of indexes.passives.get(id)?.effectBundles || []){
+        const effect=indexes.effects.get(Number(bundle.effectId));
+        const term=effect && P.decode(effect);
+        if(term?.kind==='recoveryAccumulator' && term.countKey===countKey){
+          cap=cap===null?term.cap:Math.min(cap,term.cap);
+          scale=scale===null?term.recoveryScale:scale;
+        }
+      }
+      return {cap:cap ?? 50,scale:scale ?? 10};
+    }
+    function recordRecoveryAccumulators(actor,skill,recipients){
+      if(clean(skill.parameterType)!=='HitPoint' || clean(skill.parameterVariationType)!=='Increase')return;
+      const f=Math.fround,epsilon=f(2**-23);
+      const dmgCfg=accumulatorConfig(actor,'recoveryDamageBonus'),brkCfg=accumulatorConfig(actor,'recoveryBreakBonus');
+      const dmgCap=f(f(dmgCfg.cap)*f(.01)+epsilon),brkCap=f(f(brkCfg.cap)*f(.01)+epsilon);
+      for(const recipient of recipients){
+        if(recipient.healed<0 || !(recipient.maxHp>0))continue;
+        const ratio=f(f(recipient.healed)/f(recipient.maxHp));
+        const dmgInc=f(f(ratio*f(dmgCfg.scale))*f(.01)),brkInc=f(f(ratio*f(brkCfg.scale))*f(.01));
+        actor.recoveryDamageBonus=Math.max(0,Math.min(dmgCap,f(f(dmgInc+epsilon)+actor.recoveryDamageBonus)));
+        actor.recoveryBreakBonus=Math.max(0,Math.min(brkCap,f(f(brkInc+epsilon)+actor.recoveryBreakBonus)));
+      }
+    }
     function applySupportToTargets(caster,skill,action,recipients,round){
-      return recipients.map(target=>{
+      const changes=recipients.map(target=>{
         const hpBefore=target.hp,hp=number((target.m.actionPlan || target.m.fallbackActionPlan)?.maxHp);
         if(action.role==='buff' && !action.grant && !commandEffects(skill.id).some(source=>source.statusKey===action.statusKey)){
           applyPartyStatus(target,action,caster.m.id,round);
@@ -1520,10 +1550,12 @@
           target.roleGuards=(target.roleGuards || []).filter(previous=>round<previous.until && previous.effectId!==guard.effectId);
           target.roleGuards.push({...guard,until:guard.oneHit?Infinity:round+guard.duration});
           const effect=indexes.effects.get(guard.effectId);
-          if(effect?.status==='DeffenceUp')addProtectStatus(target,effect,round);
+          if(clean(effect?.status)==='DeffenceUp')addProtectStatus(target,effect,round);
         }
-        return {characterId:target.m.id,hpBefore,hpAfter:target.hp,healed:target.hp-hpBefore};
+        return {characterId:target.m.id,hpBefore,hpAfter:target.hp,healed:target.hp-hpBefore,maxHp:hp};
       });
+      if(action.role==='healer')recordRecoveryAccumulators(caster,skill,changes);
+      return changes.map(({maxHp,...row})=>row);
     }
     const supportRecipeCache=new Map();
     function wrappedSupportTurn(caster,plan,round,choices,best){
@@ -1730,7 +1762,7 @@
           for(const id of passiveIds)for(const bundle of indexes.passives.get(id)?.effectBundles || []){
             const effect=indexes.effects.get(Number(bundle.effectId));
             if(clean(bundle.TargetType)==='Self' && clean(bundle.passiveSkillAddTiming)==='SpawnUnit' && clean(bundle.conditionData?.Condition || 'None')==='None' &&
-              effect?.status==='DeffenceUp' && number(effect.prob,100)===100 && number(effect.activationProbability,100)===100 && clean(effect.condition?.Condition || 'None')==='None')addProtectStatus(s,effect,0,true);
+              clean(effect?.status)==='DeffenceUp' && number(effect.prob,100)===100 && number(effect.activationProbability,100)===100 && clean(effect.condition?.Condition || 'None')==='None')addProtectStatus(s,effect,0,true);
           }
           s.sameSideProtectCount=()=>state.filter(target=>target.protectEffects.some(effect=>target.round<effect.until && effect.actions>0)).length;
         }
@@ -1758,7 +1790,7 @@
             s.onSkillEnd=(skill,context)=>{
               for(const bundle of skill.effectBundles || []){
                 const effect=indexes.effects.get(Number(bundle.effectId));
-                if(context.anyHit===false || effect?.status!=='DeffenceUp' || clean(bundle.activeSkillAddTiming)!=='AfterDamageCalculation' || number(effect.prob,100)!==100 || number(effect.activationProbability,100)!==100 ||
+                if(context.anyHit===false || clean(effect?.status)!=='DeffenceUp' || clean(bundle.activeSkillAddTiming)!=='AfterDamageCalculation' || number(effect.prob,100)!==100 || number(effect.activationProbability,100)!==100 ||
                   clean(bundle.conditionData?.Condition || 'None')!=='None' || clean(effect.condition?.Condition || 'None')!=='None')continue;
                 const targets=clean(bundle.TargetType)==='Self'?[s]:clean(bundle.TargetType)==='SkillTarget' && clean(skill.relation)==='Friendlies'?
                   ['Group','All'].includes(clean(skill.target))?state.filter(target=>target.hp>0):clean(skill.target)==='Self'?[s]:state.filter(target=>target.m.id===context.friendlyTargetId):[];
@@ -1953,10 +1985,21 @@
             }
             const bursts=partyRoleCast?[]:(lb?.options || []).filter(o=>o.cost<=s.gauge).map(o=>plan?liveBurst(s,plan,o,round):o).filter(Boolean);
             let ordinaryValue=value(turn,staggered);
-            if(bursts.length && !goals.has('limit') && basePlan?.turn.explicitPolicy){
-              ordinaryValue=selectionIssue?0:selectedCommandValue(s,plan,round,staggered);
+            const normalUnaffordable=Boolean(selectionIssue || !plan && number(s.m.turnMp)>s.mp);
+            if(normalUnaffordable){
+              ordinaryValue=0;
+            }else if(bursts.length && !goals.has('limit') && basePlan?.turn.explicitPolicy){
+              ordinaryValue=selectedCommandValue(s,plan,round,staggered);
             }
-            const burst=bursts.filter(option=>{
+            const setupEnabler=!normalUnaffordable && !goals.has('limit') && round<rounds && plan && !selectedTurn.roleStandby && (
+              opening || (policy && s.goodLuck<requiredLuck) ||
+              (ordinaryValue===0 && (s.m.setupDuration || selectedTurn.steps?.some(step=>(indexes.skills.get(step.skillId)?.effectBundles || []).some(b=>{
+                const eff=indexes.effects.get(Number(b.effectId)),t=eff && clean(eff.type);
+                return eff && (['DemonForm','OverClock','Focus'].some(k=>t.includes(k) || clean(eff.status).includes(k)) ||
+                  ['ParameterContinuousVariation','DamageMultiplier','AddActionNum'].includes(t) && Number(eff.duration)>0);
+              })) || rotationTurn && (basePlan.rotationTurns || []).some(other=>value(other,staggered)>0)))
+            );
+            const burst=(setupEnabler?[]:bursts).filter(option=>{
               if(requirements.element){
                 let projectedBreak=gauge;
                 for(const hit of option.hits || [option]){
@@ -2103,14 +2146,8 @@
                 if(payment){
                   s.currentSkillIds.push(skill.id);
                   skillStateEffects(s,skill,'BeforeDamageCalculation',round);
-                  for(const recipient of selected.recipients){
-                    recipient.target.hp=recipient.hpAfter;
-                    if(clean(skill.parameterType)!=='HitPoint' || clean(skill.parameterVariationType)!=='Increase' || recipient.healed<0)continue;
-                    const f=Math.fround,epsilon=f(2**-23),cap=f(f(50)*f(.01)+epsilon);
-                    const increment=f(f(f(f(recipient.healed)/f(recipient.maxHp))*f(10))*f(.01));
-                    s.recoveryDamageBonus=Math.max(0,Math.min(cap,f(f(increment+epsilon)+s.recoveryDamageBonus)));
-                    s.recoveryBreakBonus=Math.max(0,Math.min(cap,f(f(increment+epsilon)+s.recoveryBreakBonus)));
-                  }
+                  for(const recipient of selected.recipients)recipient.target.hp=recipient.hpAfter;
+                  recordRecoveryAccumulators(s,skill,selected.recipients);
                   skillStateEffects(s,skill,'AfterDamageCalculation',round,{anyHit:true});s.deliverEffects?.(skill.id,round);s.onSkillEnd?.(skill,{anyHit:true});
                   s.resourceEvents.push({round,phase:'finish',kind:'finish-heal',skillId:skill.id,visionId:finish.visionId,...payment,hpAfter:s.hp,mpAfter:s.mp,healing:selected.healing,effectiveHealing:selected.effectiveHealing,recipients:selected.recipients.map(({target,...recipient})=>recipient),context:selected.context,common:selected.common});
                   executed=true;
@@ -2422,14 +2459,26 @@
       if(!state.refine)return;
       const sourcePriority=new Map(pool.map(id=>[id,conditional(id)]));
       pool.sort((a,b)=>Number(seedIds.includes(b))-Number(seedIds.includes(a)) || sourcePriority.get(b)-sourcePriority.get(a) || a-b);
-      yield* emit([]);
+      if(!state.preferMinimalDrop)yield* emit([]);
       const removals=new Map(),initial=state.incumbentIds || seedIds;
       for(const id of initial){
         if(required.includes(id))continue;
         const chosen=initial.filter(sourceId=>sourceId!==id);
         yield* emit(chosen);
-        removals.set(id,state.scores.get(unique([...required,...chosen]).sort((a,b)=>a-b).join(',')) ?? -Infinity);
+        removals.set(id,state.scores?.get(unique([...required,...chosen]).sort((a,b)=>a-b).join(',')) ?? -Infinity);
         if(state.truncated)return;
+      }
+      if(state.preferMinimalDrop){
+        let trimmed=initial.slice();
+        while(trimmed.length && state.evaluated<limit && !state.truncated){
+          const droppable=trimmed.filter(id=>!required.includes(id));
+          if(!droppable.length)break;
+          droppable.sort((a,b)=>(removals.get(b) ?? -Infinity)-(removals.get(a) ?? -Infinity));
+          trimmed=trimmed.filter(id=>id!==droppable[0]);
+          if(!trimmed.length)break;
+          yield* emit(trimmed);
+        }
+        if(state.evaluated<limit && !state.truncated)yield* emit([]);
       }
       // Give each source a complete trial before depth-first combinations spend the node budget.
       const direct=pool.filter(id=>!indexes.masterSkills.has(id)).sort((a,b)=>a-b),spirits=pool.filter(id=>indexes.masterSkills.has(id)).sort((a,b)=>a-b),coverage=[];
@@ -2747,7 +2796,8 @@
           for(const id of packageInfo.equippedIds)if(eligibleSources.includes(id))passiveCoverage.get(key).add(id);
         }
         const finalHp=number(fight.remainingHp[characterId],stats.MaxHitPoint);
-        const durability=bossThreat?.skills.length?fight.bossDurability[characterId]:finalHp>0?(survivability+.02*(finalHp-number(stats.MaxHitPoint)))*.5:0;
+        const survivedRounds=Math.floor(number(fight.survivalProgress[characterId])*scenario.rounds+1e-9)/scenario.rounds;
+        const durability=bossThreat?.skills.length?fight.bossDurability[characterId]:finalHp>0?(survivability+.02*(finalHp-number(stats.MaxHitPoint)))*.5:-(1-survivedRounds)*enemyHp;
         const minimumRemainingHp=fight.minimumRemainingHp[characterId];
         const damageElements=[...new Set([...leafRolls.filter(leaf=>leaf.kind!=='support').flatMap(leaf=>[leaf.normal.element,leaf.broken.element]),
           ...(fight.damageElements[characterId] || [])])].sort();
@@ -3199,7 +3249,7 @@
           if(seen.has(key))continue;
           seen.add(key);
           const exact=evaluate({characterId,visionId,equipment,lockedSkillIds,supportRoles,fixedActionId, fixedRoute:candidate});
-          if(exact.valid)full.push(exact);
+          if(exact.valid){if(resultPackages.has(candidate))resultPackages.set(exact,resultPackages.get(candidate));full.push(exact);}
           if(seen.size>=4 || shouldStop())break;
         }
         if(!full.length)return {valid:false,score:-Infinity,reason:'The shortlisted routes did not satisfy the requirements across all modeled fight samples.'};
@@ -3252,12 +3302,14 @@
             const routes=simple?[best,simple]:[best];
             for(const ids of sets.slice(0,3))for(const base of routes){
               const key=JSON.stringify([base.skillId,base.recipeLabel,ids]);if(tries.has(key) || shouldStop())continue;tries.add(key);
-              const skill=indexes.skills.get(base.skillId),state={visited:0,evaluated:0,limit:1,visitLimit:32,shouldStop};
-              const packages=jointAbilityPackages(prepared,skill,base.turn,equipment,freeIds,unique([...locked,...ids]),resultPackages.get(base),state);
+              const skill=indexes.skills.get(base.skillId),seedPkg=resultPackages.get(base) || {equippedIds:(base.equippedSkillIds || []).filter(id=>id!==base.skillId && !base.turn?.reservedIds?.includes(id))};
+              const state={visited:0,evaluated:0,limit:Math.max(4,(seedPkg.equippedIds?.length || 0)+2),visitLimit:64,refine:true,preferMinimalDrop:true,scores:new Map(),shouldStop};
+              const packages=jointAbilityPackages(prepared,skill,base.turn,equipment,freeIds,unique([...locked,...ids]),seedPkg,state);
               for(const pkg of packages){
                 const before=results.length;scorePackage(skill,base.turn,pkg);
                 if(results.length===before)continue;
                 let candidate=results.pop();
+                state.scores.set(pkg.equippedIds.join(','),candidate.score);
                 if(quickSearch && (mask(candidate)&need)===need)
                   candidate=evaluate({characterId,visionId,equipment,lockedSkillIds,fixedActionId,fixedRoute:candidate});
                 if(candidate.valid && (!quickSearch || (mask(candidate)&need)===need))record(candidate);
@@ -3411,13 +3463,32 @@
         return (row?.covered || 0)/(f.initiativeSamples*scenario.rounds);
       };
       const coverageFraction=f=>requests.length?requests.reduce((sum,request)=>sum+coverageOf(f,request),0)/requests.length:null;
+      const allyTotalHp=Math.max(1,members.reduce((sum,m)=>sum+number(m.evaluation.stats?.MaxHitPoint),0));
+      const fightHealedShare=f=>{
+        let healed=0;
+        for(const events of Object.values(f.resourceEvents || {}))for(const event of events){
+          if(event.kind==='ally-heal')for(const target of event.targets || [])healed+=Math.max(0,number(target.healed));
+          else if(event.kind==='finish-heal')healed+=Math.max(0,number(event.effectiveHealing));
+        }
+        return healed/(allyTotalHp*scenario.rounds);
+      };
+      const fightProtectedShare=f=>{
+        let prevented=0;
+        for(const events of Object.values(f.resourceEvents || {}))for(const event of events){
+          if(event.kind==='incoming' && event.guardEffects?.length && event.guardFactor>0 && event.guardFactor<1){
+            prevented+=Math.max(0,number(event.damage)/event.guardFactor-number(event.damage));
+          }
+        }
+        return prevented/(allyTotalHp*scenario.rounds);
+      };
       const defenseScoreFor=f=>members.reduce((sum,m)=>{
         const e=m.evaluation,hp=e.actionPlan || e.fallbackActionPlan?number(f.remainingHp[m.characterId],e.stats.MaxHitPoint):number(e.stats.MaxHitPoint);
         if(bossThreat?.skills.length)return sum+f.bossDurability[m.characterId];
-        return hp>0?sum+hp*.01+defenseSum(e.stats,e.passiveAnalysis?.modifiers)*.5:sum;
+        return sum+(hp>0?hp*.01+defenseSum(e.stats,e.passiveAnalysis?.modifiers)*.5:-(1-number(f.survivalProgress[m.characterId]))*enemyHp);
       },0);
       const fightScore=(f,offensive=true)=>goalScore({damage:f.damage,breakDamage:f.breakDamage,durability:defenseScoreFor(f),gauge:members.reduce((sum,m)=>sum+number(f.gauge[m.characterId]),0)/Math.max(1,members.length)})+
-        (offensive && goals.has('support')?Math.max(0,f.damage-baselineFightDamage)/enemyHp:0);
+        (offensive && goals.has('support') && !goals.has('damage')?Math.max(0,f.damage-baselineFightDamage)/enemyHp:0)+
+        (goals.has('healing')?fightHealedShare(f):0)+(goals.has('protection')?fightProtectedShare(f):0);
       const canFundSupport=(evaluation,cost)=>{
         const maxMp=number(evaluation.stats?.MaxMagicPoint,evaluation.availableMp),gains=mpRecoveryEntries(evaluation.passiveIdOccurrences || evaluation.passiveIds);
         let mp=number(evaluation.availableMp);
@@ -3473,7 +3544,8 @@
               if(!original)continue;
               // Enemy-targeted statuses apply to every attacker. Friendly groups include their caster.
               const affected=action.rootRelation==='Enemies' || /All|Multi|Group/.test(action.rootTarget)?members.map(m=>m.characterId):targetIds;
-              const statusKey=action.status && clean(action.status)!=='None'?action.status:action.effectId;
+              const cleanedStatus=clean(action.status);
+              const statusKey=cleanedStatus && cleanedStatus!=='None'?cleanedStatus:action.effectId;
               const policy={...action,role:'buff',targetIds:affected,statusKey,mpCost:supportMp};
               const description=`${indexes.characters.get(caster.characterId)?.name || caster.characterId} casts ${action.name} when its ${action.duration}-turn effect needs refreshing and otherwise uses the selected attack.`;
               offer(caster,'offense',{overrides:{[caster.characterId]:{actionPlan:original,rolePolicy:[policy],actionDescription:description}},
@@ -3684,8 +3756,9 @@
       }
       const healing=number(roleOptions.healer?.value),protection=number(roleOptions.protector?.value);
       const supportGain=supportPolicies.some(used=>!['healer','protector','combined'].includes(used.kind))?Math.max(0,damage-baselineFightDamage):0;
-      const roleScore=(goals.has('healing')?number(roleOptions.healer?.share):0)+(goals.has('protection')?number(roleOptions.protector?.share):0)+
-        (goals.has('support')?supportGain/enemyHp:0);
+      const roleScore=(goals.has('healing')?number(roleOptions.healer?.share)+fightHealedShare(fight):0)+
+        (goals.has('protection')?number(roleOptions.protector?.share)+fightProtectedShare(fight):0)+
+        (goals.has('support') && !goals.has('damage')?supportGain/enemyHp:0);
       const score=goalScore({damage,breakDamage,gauge:gaugePerRound,durability:defenseScore})+roleScore;
       const effectCoverage=requests.map(({characterId,status,providers})=>{
         const window=fight.effectWindows.get(characterId+'/'+status),samples=fight.initiativeSamples;
