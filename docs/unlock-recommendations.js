@@ -65,13 +65,20 @@
       return evaluation ? {...evaluation, warnings: [...new Set([...(model.globalWarnings || []), ...(evaluation.warnings || [])])]} : evaluation;
     };
     const atPoints = (candidate, points) => {
-      const future = structuredClone(snapshot), owned = future.resonances.find(row => row.id === candidate.visionId);
-      owned.sync ||= [];
-      let sync = owned.sync.find(row => Number(row.characterId) === Number(characterId));
-      if (!sync) { sync = {characterId, points: 0}; owned.sync.push(sync); }
-      sync.points = points;
+      const future = {
+        ...snapshot,
+        resonances: (snapshot.resonances || []).map(row => {
+          if (row.id !== candidate.visionId) return row;
+          const prevSync = Array.isArray(row.sync) ? row.sync : [];
+          const has = prevSync.some(entry => Number(entry.characterId) === Number(characterId));
+          const sync = has
+            ? prevSync.map(entry => Number(entry.characterId) === Number(characterId) ? { ...entry, points } : entry)
+            : [...prevSync, { characterId, points }];
+          return { ...row, sync };
+        }),
+      };
       result.evaluations++;
-      return evaluate(battle.createModel(catalog, future, enemy, {...modelOptions}));
+      return evaluate(battle.createModel(catalog, future, enemy, { ...modelOptions }));
     };
     try {
       progress('Checking your current build before comparing Sync unlocks…');

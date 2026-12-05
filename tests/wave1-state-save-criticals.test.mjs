@@ -310,7 +310,9 @@ test('C3.4: ui.reserve resets per save, is preserved by stageParty, and drives r
     reserveFlag = false;
     assert.doesNotMatch(ctrl.render(), /data-apply-party-index/, 'toggling reserveNonParty must invalidate cached party result');
     triggerSolve();
-    assert.equal(workers[1].message.options.reserveNonParty, false);
+    assert.equal(workers.length, 1, 'idle completed worker should be reused instead of cloning catalog again');
+    assert.equal(workers[0].message.options.reserveNonParty, false);
+    assert.equal(workers[0].message.catalog, undefined, 'warm reused worker omits redundant 5.6 MB catalog');
   } finally {
     ctrl?.cancel();
     if (prevWorker === undefined) delete globalThis.Worker; else globalThis.Worker = prevWorker;

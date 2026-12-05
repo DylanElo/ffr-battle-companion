@@ -470,6 +470,13 @@ function takenVisions() {
 // Full search: the party engine for one character against one enemy (Resonance, gear, attack,
 // abilities and passives), scored on predicted damage or stagger. Runs in the search worker.
 let deepWorker = null, deepRun = 0, deepStop = null;
+let warmSingleWorker = null, warmSingleToken = null, warmUnlockWorker = null, warmUnlockToken = null, nextCatalogToken = 1;
+const catalogTokens = new WeakMap();
+function workerCatalogToken(cat) {
+  if (!cat || typeof cat !== 'object') return null;
+  if (!catalogTokens.has(cat)) catalogTokens.set(cat, nextCatalogToken++);
+  return catalogTokens.get(cat);
+}
 let warmCandidate = null;
 let deepDeadline = null, deepClock = null;
 const characterGearBudget = 5000, gearTrialsPerVision = 250;
@@ -568,10 +575,10 @@ function switchBuildCharacter(id,from) {
   go(() => { cancelDeep(); ui.deep=null; ui.charId=ui.perspective=id; setDraft(); },from);
 }
 let unlockWorker = null, unlockRun = 0;
-function cancelUnlockSearch() { unlockRun++; unlockWorker?.terminate(); unlockWorker = null; ui.unlocks = null; }
+function cancelUnlockSearch() { unlockRun++; if (unlockWorker) { unlockWorker.terminate(); if (unlockWorker === warmUnlockWorker) { warmUnlockWorker = null; warmUnlockToken = null; } } unlockWorker = null; ui.unlocks = null; }
 function cancelDeep() {
   deepRun++; deepStop = null; clearTimeout(deepDeadline); clearTimeout(deepClock);
-  deepDeadline = null; deepClock = null; deepWorker?.terminate(); deepWorker = null; cancelUnlockSearch();
+  deepDeadline = null; deepClock = null; if (deepWorker) { deepWorker.terminate(); if (deepWorker === warmSingleWorker) { warmSingleWorker = null; warmSingleToken = null; } } deepWorker = null; cancelUnlockSearch();
 }
 // A running search holds the best result found so far. Edits that would restart it wait until the player stops it.
 function blockedByBuild() {
@@ -598,7 +605,11 @@ function findUnlocks() {
     cancelUnlockSearch();ui.unlocks={error:message};if(view==='characters')render();
   };
   let worker;
-  try{worker=unlockWorker=new Worker(new URL('./optimizer-worker.js?v=82', import.meta.url));}
+  try{
+    if (warmUnlockWorker && warmUnlockWorker instanceof Worker) { worker = warmUnlockWorker; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=82', import.meta.url)); warmUnlockWorker = worker; warmUnlockToken = null; }
+    unlockWorker = worker;
+  }
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
   worker.onmessage = e => {
     if (id !== unlockRun || e.data.id !== id || ui.charId !== charId) return;
@@ -608,15 +619,21 @@ function findUnlocks() {
       if(line)line.textContent=ui.unlocks.progress;
       return;
     }
-    cancelUnlockSearch();
-    ui.unlocks = e.data.type === 'error' ? {error: e.data.message} : {...e.data.result, goals: [...g.goals]};
+    unlockWorker = null;
+    if (e.data.type === 'error') { cancelUnlockSearch(); ui.unlocks = {error: e.data.message}; }
+    else { cancelUnlockSearch(); ui.unlocks = {...e.data.result, goals: [...g.goals]}; }
     if(view==='characters')render();
   };
-  worker.onerror = e => failed(e.message || 'The unlock search couldn’t start.');
-  try{worker.postMessage({id, mode: 'unlocks', catalog, snapshot, characterId: charId, build: structuredClone(draft), enemyId: g.enemyId,
+  worker.onerror = e => { if (worker === warmUnlockWorker) { warmUnlockWorker = null; warmUnlockToken = null; } failed(e.message || 'The unlock search couldn’t start.'); };
+  try{
+    const token = workerCatalogToken(catalog);
+    const sendCatalog = warmUnlockToken !== token;
+    worker.postMessage({id, mode: 'unlocks', catalogToken: token, ...(sendCatalog ? {catalog} : {}), snapshot, characterId: charId, build: structuredClone(draft), enemyId: g.enemyId,
     options: {goals: [...g.goals], assumedEffects:g.assumedEffects, actionId:g.actionId, requirements:g.requirements, debuffOutcome:g.debuffOutcome, difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType,
-      critical: false, broken: false, minHealers: 0, minProtectors: 0, maxEvaluations: 53}});}
-  catch(e){failed(e.message || 'The unlock search could not be sent to the worker.');return;}
+      critical: false, broken: false, minHealers: 0, minProtectors: 0, maxEvaluations: 53}});
+    warmUnlockToken = token;
+  }
+  catch(e){if (worker === warmUnlockWorker) { warmUnlockWorker = null; warmUnlockToken = null; } failed(e.message || 'The unlock search could not be sent to the worker.');return;}
   render();
 }
 function deepSearch() {
@@ -671,7 +688,11 @@ function deepSearch() {
     else if(exhaustive){ finish({results:[]},'stopped','Stopped before a build completed. Your draft is unchanged.'); }
     else { ui.deep = {note: timed ? `${message} No legal build finished. Your draft is unchanged.` : 'Stopped before a build completed. Your draft is unchanged.'}; cancelDeep(); refresh(); }
   };
-  try{worker=deepWorker=new Worker(new URL('./optimizer-worker.js?v=82', import.meta.url));}
+  try{
+    if (warmSingleWorker && warmSingleWorker instanceof Worker) { worker = warmSingleWorker; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=82', import.meta.url)); warmSingleWorker = worker; warmSingleToken = null; }
+    deepWorker = worker;
+  }
   catch(e){fail(e.message || 'The search worker could not start.');return;}
   deepStop = () => stop(false);
   if (limitMs) deepDeadline = setTimeout(() => stop(true),limitMs);
@@ -702,6 +723,7 @@ function deepSearch() {
     }
     else if (e.data.type === 'error') { fail(e.data.message); return; }
     else {
+      deepWorker = null;
       let result=e.data.result;
       if (checkpoint && (!result.results?.length || checkpoint.results[0].score>result.results[0].score)) {
         result={...result,results:checkpoint.results,approximate:true,exhaustive:exhaustive?{...result.exhaustive,completed:false}:undefined};
@@ -716,14 +738,19 @@ function deepSearch() {
       finish(result,limited?'limited':'ready',note); return;
     }
   };
-  worker.onerror = e => { if (id === deepRun && ui.charId === charId) fail(e.message || 'The search couldn’t start.'); };
-  try{worker.postMessage({ id, mode: 'single', catalog, snapshot, characterId: charId, enemyId, baseline: beforeReason ? null : before, ...(baselineRoute?{baselineRoute}:{}), taken: [...takenVisions()],
+  worker.onerror = e => { if (worker === warmSingleWorker) { warmSingleWorker = null; warmSingleToken = null; } if (id === deepRun && ui.charId === charId) fail(e.message || 'The search couldn’t start.'); };
+  try{
+    const token = workerCatalogToken(catalog);
+    const sendCatalog = warmSingleToken !== token;
+    worker.postMessage({ id, mode: 'single', catalogToken: token, ...(sendCatalog ? {catalog} : {}), snapshot, characterId: charId, enemyId, baseline: beforeReason ? null : before, ...(baselineRoute?{baselineRoute}:{}), taken: [...takenVisions()],
     available: [...C.stock(snapshot, charId, plans, ui.reserve)],
     options: { goals, assumedEffects:g.assumedEffects, actionId:g.actionId,requirements:g.requirements,debuffOutcome:g.debuffOutcome,difficulty: 'save', mpPercent: 100, incomingMode: g.incomingMode, incomingDamage: g.incomingDamage, incomingType: g.incomingType, broken: false, critical: false, minHealers: 0, minProtectors: 0,
       ...(exhaustive?{exhaustive:true}:{perLoadoutBudget:gearTrialsPerVision,candidatesPerVision:4,maxEvaluations:characterGearBudget}),
       characterSearchMs:limitMs, visionIds:pins.visionIds, locks:{...pins.locks,
-        accessorySlots:before.accessoryIds.map((value,i)=>before.locks.accessories[i] && value>0?value:null)} } });}
-  catch(e){fail(e.message || 'The build could not be sent to the worker.');return;}
+        accessorySlots:before.accessoryIds.map((value,i)=>before.locks.accessories[i] && value>0?value:null)} } });
+    warmSingleToken = token;
+  }
+  catch(e){if (worker === warmSingleWorker) { warmSingleWorker = null; warmSingleToken = null; } fail(e.message || 'The build could not be sent to the worker.');return;}
   render();
 }
 function applyDeep(i) {

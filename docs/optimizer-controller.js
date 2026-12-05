@@ -2,13 +2,20 @@ import {renderOptimizer, partyTimeText, partyStepText, partyStepPercent} from '.
 
 export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),getHeldPlans=()=>({}),getReserveOthers=()=>true,rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty}){
   const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',manualPartyIds:[0,0,0,0],benchIds:[],progress:'',partyIndex:0};
-  let result=null,busy=false,error='',worker=null,run=0,sourceHash='',checkpoint=null,clock=null;
+  let result=null,busy=false,error='',worker=null,warmWorker=null,warmToken=null,nextCatalogToken=1,run=0,sourceHash='',checkpoint=null,clock=null,equipBusy=false;
+  const catalogTokens=new WeakMap();
+  const tokenFor=cat=>{
+    if(!cat || typeof cat!=='object')return null;
+    if(!catalogTokens.has(cat))catalogTokens.set(cat,nextCatalogToken++);
+    return catalogTokens.get(cat);
+  };
   let sourceCatalog,sourceSnapshot,heldSignature='',expandedMemberId=null,teamOwnsScenario=false,availableIds=new Set();
   const scenarioDefaults={difficulty:'save',mpPercent:100,critical:false,broken:false,debuffOutcome:'guaranteed',incomingMode:'boss',incomingDamage:0,incomingType:'Physic'};
   state.fixedBuilds={};
   state.debuffOutcome='guaranteed';
   const refresh=()=>{if(isVisible())rerender();};
-  function cancel(){run++;worker?.terminate();worker=null;busy=false;checkpoint=null;clearTimeout(clock);clock=null;}
+  function finishWorker(){busy=false;checkpoint=null;clearTimeout(clock);clock=null;worker=null;}
+  function cancel(){run++;const active=worker || warmWorker;if(busy && worker){worker.terminate();if(worker===warmWorker){warmWorker=null;warmToken=null;}}else if(!busy && !worker && active===warmWorker){/* keep idle warm worker */}worker=null;busy=false;checkpoint=null;clearTimeout(clock);clock=null;}
   // The search's step, bar and clock change in place; rebuilding the page every second would disturb the player.
   function showProgress(){
     if(!isVisible())return;
@@ -48,7 +55,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       state.fixedBuilds={};
       invalidate();sourceHash=hash;sourceCatalog=catalog;sourceSnapshot=snapshot;
     }
-    const signature=JSON.stringify([Boolean(getReserveOthers?.()),outsidePlans()]);
+    const signature=JSON.stringify([Boolean(getReserveOthers?.()),outsidePlans(),getEffectPlans?.() || {}]);
     if(signature!==heldSignature){invalidate();heldSignature=signature;}
   }
   function invalidate(){cancel();result=null;error='';state.partyIndex=0;expandedMemberId=null;}
@@ -128,7 +135,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     teamOwnsScenario=true;
     const catalog=getCatalog(),snapshot=getSnapshot();
     const selected=document.getElementById('optimizer-enemy');
-    if(selected)state.enemyId=Number(selected.value);
+    if(selected && Number(selected.value)>0)state.enemyId=Number(selected.value);
     cancel();const id=run,hash=snapshot.source?.sha256;
     busy=true;error='';result=null;state.partyIndex=0;expandedMemberId=null;state.progress='Preparing progression, passive packages and legal equipment…';
     state.startedAt=Date.now();state.stage=null;
@@ -139,16 +146,27 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const heldPlans=outsidePlans();
     const options={...state,reserveNonParty:Boolean(getReserveOthers?.()),manualPartyIds,benchIds,effectRequests,fixedBuilds,heldPlans,partySize:manualPartyIds.length,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
     const failed=message=>{
+      const wasBusy=busy;
       syncSource();
-      if(id!==run || getSnapshot()!==snapshot || getSnapshot().source?.sha256!==hash || getCatalog()!==catalog)return;
+      if(id!==run || getSnapshot()!==snapshot || getSnapshot().source?.sha256!==hash || getCatalog()!==catalog){
+        if(wasBusy && !busy)refresh();
+        return;
+      }
       if(checkpoint){keepCompleted(message);return;}
-      error=message;cancel();refresh();
+      error=message;if(worker===warmWorker){warmWorker=null;warmToken=null;}cancel();refresh();
     };
-    try{worker=new Worker(new URL('./optimizer-worker.js?v=82',import.meta.url));}
+    try{
+      if(warmWorker && warmWorker instanceof Worker){worker=warmWorker;}
+      else {worker=new Worker(new URL('./optimizer-worker.js?v=82',import.meta.url));warmWorker=worker;warmToken=null;}
+    }
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
+      const wasBusy=busy;
       syncSource();
-      if(event.data.id!==run || getSnapshot()!==snapshot || getSnapshot().source?.sha256!==hash || getCatalog()!==catalog)return;
+      if(event.data.id!==run || getSnapshot()!==snapshot || getSnapshot().source?.sha256!==hash || getCatalog()!==catalog){
+        if(wasBusy && !busy)refresh();
+        return;
+      }
       if(event.data.type==='progress'){
         state.progress=event.data.message;
         const stage=event.data.stage;
@@ -165,18 +183,28 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
           if(!results.length)return;
           checkpoint={...report,results};state.progress='A build is ready for your lineup. Comparing gear and abilities…';
         }else{
+          if(!results.length && report.results?.length){
+            finishWorker();
+            error='The worker returned a different lineup. Run the analysis again.';
+            refresh();
+            return;
+          }
           if(!results.length && checkpoint){keepCompleted('Search ended without a stronger party.');return;}
           result={...report,results};
-          if(!results.length && report.results?.length)error='The worker returned a different lineup. Run the analysis again.';
-          cancel();
+          finishWorker();
         }
       }
-      else if(event.data.type==='error'){if(checkpoint){keepCompleted(event.data.message);return;}error=event.data.message;cancel();}
+      else if(event.data.type==='error'){if(checkpoint){keepCompleted(event.data.message);return;}error=event.data.message;if(worker===warmWorker){warmWorker=null;warmToken=null;}cancel();}
       refresh();
     };
-    worker.onerror=event=>failed(event.message || 'The search worker could not start.');
-    try{worker.postMessage({id,catalog,snapshot,enemyId:state.against==='general'?'general':state.enemyId,options});}
-    catch(e){failed(e.message || 'The search could not be sent to the worker.');return;}
+    worker.onerror=event=>{if(worker===warmWorker){warmWorker=null;warmToken=null;}failed(event.message || 'The search worker could not start.');};
+    try{
+      const token=tokenFor(catalog);
+      const sendCatalog=warmToken!==token;
+      worker.postMessage({id,catalogToken:token,...(sendCatalog?{catalog}:{}),snapshot,enemyId:state.against==='general'?'general':state.enemyId,options});
+      warmToken=token;
+    }
+    catch(e){if(worker===warmWorker){warmWorker=null;warmToken=null;}failed(e.message || 'The search could not be sent to the worker.');return;}
     refresh();
     clock=setTimeout(tick,1000);
   }
@@ -221,10 +249,12 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       const party=selectedParty(button.dataset.applyPartyIndex);
       if(party){try{stageParty([...party.members,...(party.benchMembers || [])],roster().manualPartyIds);error='';}catch(e){error=e.message;}rerender();}
     }else if(button.hasAttribute('data-equip-party-index')){
+      if(equipBusy)return;
       const party=selectedParty(button.dataset.equipPartyIndex);
       if(party){
-        const id=run;
+        const id=run;equipBusy=true;
         try{error='';await equipParty([...party.members,...(party.benchMembers || [])],roster().manualPartyIds);}catch(e){if(id===run)error=e.message;}
+        finally{equipBusy=false;}
         if(id===run)refresh();
       }
     }else if(button.hasAttribute('data-share-party-index')){
@@ -233,7 +263,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     }
   });
   document.addEventListener('input',event=>{
-    if(event.target.id==='optimizer-enemy-q'){cancel();state.enemyQ=event.target.value;result=null;rerender();}
+    if(event.target.id==='optimizer-enemy-q'){cancel();state.enemyQ=event.target.value;result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();}
   });
   document.addEventListener('change',event=>{
     const input=event.target;
@@ -255,13 +285,13 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       }else if(key==='debuffOutcome')state.debuffOutcome=input.checked?'landed':'guaranteed';
       else state[key]=input.type==='checkbox'?(key.startsWith('min')?Number(input.checked):input.checked):
         key==='incomingDamage'?Math.max(0,Math.min(99999999,Math.trunc(Number(input.value)||0))):key==='enemyId'?Number(input.value):key==='incomingType'?(input.value==='Magic'?'Magic':'Physic'):input.value;
-      result=null;error='';rerender();
+      result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();
     }else if(input.dataset?.partyGoal){
       syncSource();cancel();
       const goal=input.dataset.partyGoal;
       state.goals=input.checked?[...new Set([...state.goals,goal])]:state.goals.filter(g=>g!==goal);
       if(!state.goals.length)state.goals=[goal];
-      result=null;error='';rerender();
+      result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();
     }
   });
   return {render,cancel,invalidate,includeCharacter,getFixedBuild,heldGear,roster,setRosterSeat,moveRosterSeat,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy};

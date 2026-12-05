@@ -323,7 +323,16 @@
         if(!positive(locks.weaponId) && legal(id,'weapon'))gear.weaponId=id;
         else if(!positive(locks.armorId) && legal(id,'armor'))gear.armorId=id;
         else if(legal(id,'accessory')){
-          const index=gear.accessoryIds.findIndex((old,i)=>!positive(positions[i]) && !lockedAcc.includes(old));
+          const freeLocked = new Map(lockedCounts);
+          for (let i = 0; i < gear.accessoryIds.length; i++) {
+            const p = positive(positions[i]) ? positions[i] : 0;
+            if (p) freeLocked.set(p, Math.max(0, (freeLocked.get(p) || 0) - 1));
+          }
+          const index = gear.accessoryIds.findIndex((old, i) => {
+            if (positive(positions[i])) return false;
+            if (old > 0 && (freeLocked.get(old) || 0) > 0) { freeLocked.set(old, freeLocked.get(old) - 1); return false; }
+            return true;
+          });
           if(index<0)continue;gear.accessoryIds[index]=id;
         }else continue;
         if(!fits(gear,available))continue;
@@ -411,7 +420,9 @@
       // accessory's entire branch first can exhaust the budget while still wearing it.
       if(options.jointOptimization && slots>1 && best){
         const locked=new Map(lockedCounts),initial=best.equipment.accessoryIds;
+        for(let i=0;i<initial.length;i++)if(positive(positions[i]))locked.set(positions[i],Math.max(0,(locked.get(positions[i])||0)-1));
         const free=initial.map((id,i)=>{
+          if(positive(positions[i]))return -1;
           if(!(locked.get(id)>0))return i;
           locked.set(id,locked.get(id)-1);return -1;
         }).filter(i=>i>=0);
@@ -429,8 +440,9 @@
           for(const id of rankedIds){
             if(attempts>=slotLimit)break;
             const ids=anchor.accessoryIds.slice();ids[index]=id;
+            const placedIds=placePins(ids);
             if(!consider(anchor.weaponId,anchor.armorId,ids))break;
-            const candidate=local.get(keyOf({...anchor,accessoryIds:ids}));
+            const candidate=placedIds && local.get(keyOf({...anchor,accessoryIds:placedIds}));
             if(candidate)probes.push([id,candidate]);
           }
           if(probes.length){
@@ -1028,9 +1040,10 @@
           // the strongest observed Visions, including equipment whose benefits come from passives.
           const ranked=portfolio.slice().sort((a,b)=>b.evaluation.score-a.evaluation.score);
           const saved=snapshot.characters.find(c=>c.id===id);
+          const ownedVisions=new Set((snapshot.resonances || []).map(v=>v.id));
           const observed=manual?ranked.map(row=>row.visionId):[ranked[0]?.visionId];
           const visionIds=[...new Set([...observed,Number(saved.equipment.visionId),-1])]
-            .filter(vision=>Number.isFinite(vision) && !heldVisions.has(vision)).slice(0,manual?3:2);
+            .filter(vision=>Number.isFinite(vision) && (vision===-1 || ownedVisions.has(vision)) && !heldVisions.has(vision)).slice(0,manual?3:2);
           const perVision=manual?Math.min(120,options.perLoadoutBudget):4;
           const ordinaryOptions={...options,visionIds,perLoadoutBudget:perVision,
             maxEvaluations:Math.min(limit,state.evaluations+(manual?visionIds.length*(perVision+4):12))};
@@ -1050,7 +1063,14 @@
             heldVisions.has(row.visionId) || !fits(row.equipment,available))continue;
           const member={...row,score:row.evaluation.score,roles:rolesOf(row.evaluation)};
           member.key=assignmentKey(member);
-          unique.set(member.key,member);
+          const previous=unique.get(member.key);
+          if(!previous || compareCandidates(member,previous)<0){
+            if(Number.isFinite(previous?.preparedScore) && !(Number(member.preparedScore)>=previous.preparedScore))
+              member.preparedScore=previous.preparedScore;
+            unique.set(member.key,member);
+          }else if(Number.isFinite(member.preparedScore) && !(Number(previous.preparedScore)>=member.preparedScore)){
+            previous.preparedScore=member.preparedScore;
+          }
         }
         candidateCache.set(key,[...unique.values()]);
       }else{
@@ -1357,12 +1377,13 @@
     }
     results.sort(comparePartyScores);
     progress('Finishing the top parties…',true,stageOf('finish'));
-    if(focused && options.manualPartyIds?.length && callbacks.evaluateGear && callbacks.evaluateParty){
-      const winner=results.find(row=>!row.estimated);
-      if(winner){
-        refinePartyGear(catalog,snapshot,winner,callbacks,state,candidatesFor,partyScore);
-        checkpoint(winner);results.sort(comparePartyScores);
+    if(focused && callbacks.evaluateGear && callbacks.evaluateParty){
+      for(const finalist of distinctFinalists(results.filter(row=>!row.estimated),options.maxResults)){
+        if(stopped(state))break;
+        refinePartyGear(catalog,snapshot,finalist,callbacks,state,candidatesFor,partyScore);
+        checkpoint(finalist);
       }
+      results.sort(comparePartyScores);
     }
     if(options.jointOptimization && !focused){
       const refined=new WeakMap();
@@ -1410,23 +1431,32 @@
     for(const result of results) {
       if(unique.length>=options.maxResults)break;
       const previousMembers=result.members;
-      if(!focused)result.members=finalizeBuilds(catalog,snapshot,result.members,result.stock,callbacks,state);
+      if(!focused && !stopped(state))result.members=finalizeBuilds(catalog,snapshot,result.members,result.stock,callbacks,state);
       const key=partyKey(result.members);
-      if(seen.has(key))continue;
+      if(seen.has(key)){result.members=previousMembers;continue;}
       let scored=partyScore(result.members,undefined,true,focused);
       if(!result.estimated && (!scored || comparePartyScores(scored,result)>0)){
         result.members=previousMembers;scored={score:result.score,coverage:result.coverage,evaluation:result.evaluation};
       }
       if(!scored)continue;
-      seen.add(partyKey(result.members));unique.push(Object.assign(result,scored));checkpoint(result);
+      const finalKey=partyKey(result.members);
+      if(seen.has(finalKey))continue;
+      seen.add(finalKey);unique.push(Object.assign(result,scored));checkpoint(result);
     }
     // A sampled finalist may fall below an earlier fully simulated, legal party. Keep the
     // exact incumbent even when the shortlist is nonempty or reuses the same gear.
     if(checkpointBest){
-      const key=partyKey(checkpointBest.members),index=unique.findIndex(result=>partyKey(result.members)===key);
-      if(index<0)unique.push(checkpointBest);
-      else if(comparePartyScores(checkpointBest,unique[index])<0 ||
-        comparePartyScores(checkpointBest,unique[index])===0 && partyCost(checkpointBest)<partyCost(unique[index]))unique[index]=checkpointBest;
+      let cb=checkpointBest;
+      if(!focused && !stopped(state) && !cb.members.some(m=>m.gearReasons)){
+        const prevMembers=cb.members;
+        const finMembers=finalizeBuilds(catalog,snapshot,cb.members,cb.stock,callbacks,state);
+        const finScore=partyScore(finMembers,undefined,true,focused);
+        cb=finScore && comparePartyScores(finScore,cb)<=0?{...cb,members:finMembers,...finScore}:{...cb,members:prevMembers};
+      }
+      const key=partyKey(cb.members),index=unique.findIndex(result=>partyKey(result.members)===key);
+      if(index<0)unique.push(cb);
+      else if(comparePartyScores(cb,unique[index])<0 ||
+        comparePartyScores(cb,unique[index])===0 && partyCost(cb)<partyCost(unique[index]))unique[index]=cb;
     }
     unique.sort((a,b)=>comparePartyScores(a,b) || partyCost(a)-partyCost(b));
     results.length=0;results.push(...unique);

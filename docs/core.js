@@ -267,10 +267,18 @@
   const factsCache = new WeakMap();
   // Every fact a Resonance offers, with where it unlocks: {kind:'Awakening'|'Sync', required} or null (finisher/base kit).
   function resonanceFacts(catalog, vision) {
-    if (!factsCache.has(catalog)) factsCache.set(catalog, new Map());
-    const cache = factsCache.get(catalog);
-    if (cache.has(vision.id)) return cache.get(vision.id);
-    const effects = new Map((catalog.effects || []).map(e => [e.id, e])), skills = new Map((catalog.skills || []).map(s => [s.id, s])), passives = new Map((catalog.passives || []).map(p => [p.id, p]));
+    let entry = factsCache.get(catalog);
+    if (!entry) {
+      entry = {
+        facts: new Map(),
+        effects: new Map((catalog.effects || []).map(e => [e.id, e])),
+        skills: new Map((catalog.skills || []).map(s => [s.id, s])),
+        passives: new Map((catalog.passives || []).map(p => [p.id, p])),
+      };
+      factsCache.set(catalog, entry);
+    }
+    if (entry.facts.has(vision.id)) return entry.facts.get(vision.id);
+    const { effects, skills, passives } = entry;
     const unlock = new Map();
     for (const [kind, stages] of [['Awakening', vision.awakening || []], ['Sync', vision.synchro || []]])
       for (const stage of stages) for (const g of stage.grants || []) if (!unlock.has(g.id)) unlock.set(g.id, {kind, required: Number(stage.requiredPoints ?? stage.masteryPoint)});
@@ -281,7 +289,7 @@
       if (!item) continue;
       for (const f of skillFacts(item, effects, !skills.has(id))) facts.push({...f, finisher: id === vision.finishBlow, unlock: unlock.get(id) || null});
     }
-    cache.set(vision.id, facts);
+    entry.facts.set(vision.id, facts);
     return facts;
   }
   // A Resonance matches when every chosen effect is offered by some fact that also fits the chosen targets,

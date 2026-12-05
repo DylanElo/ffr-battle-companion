@@ -20,7 +20,11 @@ function describeParties(result,model,explain=false,onExplainProgress,quickSearc
     return {...member,abilityReasons:explain?model.explainAbilities(member,{quickSearch,onSearchProgress:part=>onExplainProgress?.(member,part)}):[],
       explanationEvaluation:{...member.evaluation,...state},
       evaluation:{...member.evaluation,...party.evaluation?.actionOverrides?.[member.characterId],...state}};
-  })}))};
+  }),
+  ...(Array.isArray(party.benchMembers)?{benchMembers:party.benchMembers.map(member=>({
+    ...member,
+    abilityReasons:explain?model.explainAbilities(member,{quickSearch,onSearchProgress:part=>onExplainProgress?.(member,part)}):[],
+  }))}:{})}))};
 }
 // Find the paid sources needed to cast a support sequence. An assigned Resonance can make
 // a whole set free; a Spirit can cover several children and the selector with a single slot.
@@ -306,7 +310,7 @@ function providerCandidates(catalog,snapshot,model,options,evaluate,providerAssi
           const cost=paid.get(id)?.equipCost;
           if(Number.isFinite(cost) && cost<=room && skills.length<base.maxSkillSlots){skills.push(id);room-=cost;}
         }
-        if(plan.commandPlan && !plan.commandPlan.ids.every(id=>skills.includes(id)))continue;
+        if(plan.commandPlan && !plan.commandPlan.ids.every(id=>skills.includes(id) || gearPassives.has(id)))continue;
         const key=visionId+':'+JSON.stringify(gear)+':'+skills.join(',');
         if(tried.has(key))continue;tried.add(key);
         const args={characterId,visionId,equipment};
@@ -347,7 +351,7 @@ function exhaustiveSingle(request,makeModel,start){
   const excludedPolicies=new Set();
   const coverage={...scopes,completed:false,excludedPolicies:[],gearEvaluations:'0',loadoutEvaluations:'0',validEvaluations:'0',
     actionEvaluations:'0',legalActionEvaluations:'0',totalGearLayouts:null,visionsCompleted:0,totalVisions:0};
-  let before=null,current=null,best=null,lastProgress=-Infinity,replayed=false;
+  let before=null,current=null,best=null,bestExhaustive=null,lastProgress=-Infinity,replayed=false;
   let beforeStatus=baseline?'pending':'unavailable';
   // Stats caches are keyed by snapshot identity. Renew that identity along with the model's per-search caches.
   let model=makeModel({...snapshot}),assignmentsOnModel=0;
@@ -391,9 +395,10 @@ function exhaustiveSingle(request,makeModel,start){
     return candidate?.evaluation?.valid && Number.isFinite(candidate.score) && candidate.characterId===characterId &&
       !taken.has(candidate.visionId) && (candidate.visionId===-1 || owned.has(candidate.visionId));
   }
-  function checkpoint(candidate,state){
+  function checkpoint(candidate,state,fromReplay=false){
     if(state)counts(state);
     if(!eligibleResult(candidate))return;
+    if(!fromReplay && (!bestExhaustive || CompanionSearch.compareCandidates(candidate,bestExhaustive)<0))bestExhaustive=member(candidate);
     if(best && CompanionSearch.compareCandidates(candidate,best)>=0)return;
     if(!best && state)progress(state,true);
     best=member(candidate);
@@ -416,19 +421,20 @@ function exhaustiveSingle(request,makeModel,start){
     const {assignmentProgress,matchesSavedSkills,...modelArgs}=args;
     const isDraft=matches(baseline,baseline?.equippedSkillIds,args);
     const isSaved=matches(saved?.equipment,saved?.equippedSkillIds,args,matchesSavedSkills);
-    const recordPolicy=policy=>{
+    const recordPolicy=(policy,fromReplay=false)=>{
       // One complete, scored policy can be kept even while this assignment's other policies are pending.
       if(!policy?.valid || !Number.isFinite(policy.score))return;
       const betterThan=previous=>!previous || policy.score>previous.score ||
         policy.score===previous.score && (policy.tieBreakDamage || 0)>(previous.tieBreakDamage || 0);
       if(isDraft && betterThan(before)){before=policy;beforeStatus='policy-scored';}
       if(isSaved && betterThan(current))current={...policy,equippedSkillIds:paid(saved.equippedSkillIds)};
-      if(best && policy.score<best.score)return;
+      if(!fromReplay && bestExhaustive && policy.score<bestExhaustive.score)return;
+      if(fromReplay && best && policy.score<best.score)return;
       const {visionId,equipment,equippedSkillIds}=args;
       const key=[characterId,visionId,equipment.weaponId,equipment.armorId,...equipment.accessoryIds,'skills',...equippedSkillIds].join(':');
       const candidate={characterId,visionId,equipment,score:policy.score,key,evaluation:{...policy,equippedSkillIds}};
       const detail=policy.actionSearch?{stage:'action policies',checked:policy.actionSearch.checked,total:null,legal:policy.actionSearch.legal}:null;
-      checkpoint(candidate,assignmentProgress?.(detail));
+      checkpoint(candidate,assignmentProgress?.(detail),fromReplay);
     };
     const route=request.baselineRoute;
     if(route?.actionSearch?.scope && Number(route.actionSearch.legal)>0 && !replayed && isDraft &&
@@ -440,9 +446,9 @@ function exhaustiveSingle(request,makeModel,start){
         seed=model.evaluate({characterId,visionId:args.visionId,equipment:args.equipment,equippedSkillIds:args.equippedSkillIds,
           lockedSkillIds:args.lockedSkillIds,quickSearch:false,fixedRoute:{skillId:route.skillId,equippedSkillIds:route.equippedSkillIds,turn:route.turn}});
       }catch{ /* A stale preview can carry a route the current model cannot replay. */ }
-      if(seed && !seed.searchTruncated && !seed.jointSearchTruncated)recordPolicy(seed);
+      if(seed && !seed.searchTruncated && !seed.jointSearchTruncated)recordPolicy(seed,true);
     }
-    const evaluation=model.evaluate({...modelArgs,exhaustiveActions:true,onActionBest:recordPolicy});
+    const evaluation=model.evaluate({...modelArgs,exhaustiveActions:true,onActionBest:policy=>recordPolicy(policy,false)});
     if(evaluation?.actionSearch?.complete!==true || evaluation.searchTruncated || evaluation.jointSearchTruncated){
       throw new Error('The action search for a fixed assignment ended without complete coverage.');
     }
@@ -468,7 +474,8 @@ function exhaustiveSingle(request,makeModel,start){
   if(winner && (!eligibleResult(winner) || !winner.evaluation.actionSearch?.complete)){
     throw new Error('The final candidate did not finish scoring an eligible assignment.');
   }
-  if(best && (!winner || winner.score<best.score))throw new Error('An earlier legal checkpoint exceeds the reported final score.');
+  const ceiling=excludedPolicies.size?bestExhaustive:best;
+  if(ceiling && (!winner || winner.score<ceiling.score))throw new Error('An earlier legal checkpoint exceeds the reported final score.');
   counts(finished);
   if(beforeStatus==='pending')beforeStatus='outside-search';
   const unknowns=Object.fromEntries(catalogGapFields.map(key=>[key,finished[key]]));
@@ -477,7 +484,7 @@ function exhaustiveSingle(request,makeModel,start){
   const exhaustive={...coverage,...unknowns,stage:'Finished',detail:null,completed:true,catalogCoverageComplete,coverageComplete};
   self.postMessage({id,type:'result',result:payload(winner?[member(winner)]:[],exhaustive,!coverageComplete)});
 }
-let rulesPromise;
+let rulesPromise,workerCatalog=null,workerCatalogToken=null;
 // Restrict gear search to these characters without changing the battle model's full progression data.
 function manualRoster(catalog,snapshot,options) {
   const active=options.manualPartyIds, bench=options.benchIds ?? [];
@@ -515,12 +522,16 @@ function manualRoster(catalog,snapshot,options) {
 }
 
 self.onmessage = async event => {
-  const {id,catalog,snapshot,enemyId} = event.data;
+  const {id,snapshot,enemyId} = event.data;
+  const incomingToken=event.data.catalogToken ?? null;
+  if(event.data.catalog){workerCatalog=event.data.catalog;workerCatalogToken=incomingToken;}
+  const catalog=event.data.catalog || (incomingToken && incomingToken===workerCatalogToken?workerCatalog:null);
   const options={...event.data.options};
   for(const key of ['deadline','timeMs','partyTimeMs','evaluationTimeMs','seedEvaluationTimeMs','visionSlices'])delete options[key];
   try {
+    if(!catalog)throw new Error('Worker catalog is unavailable.');
     if(!catalog.skillRules){
-      rulesPromise ||= fetch('skill-rules.json?v=1').then(response=>{if(!response.ok)throw new Error('Native skill eligibility rules are unavailable.');return response.json();});
+      rulesPromise ||= fetch('skill-rules.json?v=1').then(response=>{if(!response.ok)throw new Error('Native skill eligibility rules are unavailable.');return response.json();}).catch(err=>{rulesPromise=null;throw err;});
       catalog.skillRules=await rulesPromise;
     }
     const manual=event.data.mode!=='single' && event.data.mode!=='unlocks' && options.manualPartyIds!==undefined?manualRoster(catalog,snapshot,options):null;
@@ -542,7 +553,7 @@ self.onmessage = async event => {
       return model;
     };
     if(event.data.mode==='single' && options.exhaustive===true){
-      exhaustiveSingle(event.data,makeModel,performance.now());
+      exhaustiveSingle({...event.data,catalog},makeModel,performance.now());
       return;
     }
     const model=makeModel(battleSnapshot);
@@ -558,24 +569,28 @@ self.onmessage = async event => {
       if(Number(options.locks?.visionId)>0)options.visionIds=options.visionIds.filter(vision=>vision===options.locks.visionId);
       const reasons=new Set();
       let gearEvaluations=0;
-      const limit=Number(options.characterSearchMs)>0?Number(options.characterSearchMs):Infinity;
+      const rawLimit=Number(options.characterSearchMs);
+      const hasTimeLimit=Number.isFinite(rawLimit) && rawLimit>0;
+      const limit=hasTimeLimit?rawLimit:Infinity;
       const searchEnd=start+.72*limit,finishEnd=start+.90*limit,comparisonEnd=start+.96*limit;
       const fullBudget=options.characterSearchMs===0;
       const seeded=new Set(),compared=new Set();
-      let timeLimited=false,lastProgress=-Infinity,stage='',visionLabel='',checked=0,visionEnd=Infinity,probeMs=0,shortened=false;
+      let searchTimeLimited=false,comparisonTimeLimited=false,lastProgress=-Infinity,stage='',visionLabel='',checked=0,visionEnd=Infinity,probeMs=0,shortened=false;
       const report=(detail='',force=false)=>{
         const now=performance.now();
         if(!force && now-lastProgress<300)return;
         lastProgress=now;
         self.postMessage({id,type:'progress',message:[stage,visionLabel,detail,checked.toLocaleString()+' gear evaluations completed'].filter(Boolean).join(' · ')});
       };
-      const expired=end=>{
-        if(performance.now()<end)return false;
-        timeLimited=true;reasons.add('time budget');return true;
+      const expired=(end,forComparison=false)=>{
+        if(!hasTimeLimit || performance.now()<end)return false;
+        if(forComparison)comparisonTimeLimited=true;
+        else {searchTimeLimited=true;reasons.add('time budget');}
+        return true;
       };
       const innerProgress=part=>report(part.stage+' '+part.checked+'/'+part.total);
       const quick={quickSearch:true,onSearchProgress:innerProgress};
-      const mainExpired=()=>expired(searchEnd),finishExpired=()=>expired(finishEnd);
+      const mainExpired=()=>expired(searchEnd,false),finishExpired=()=>expired(finishEnd,false);
       const saved=savedSetup(snapshot,event.data.characterId),locks=options.locks || {};
       const pinned=options.actionId && locks.visionId>0 && locks.weaponId>0 && locks.armorId>0 &&
         (locks.accessoryIds || []).length===(saved?.equipment?.accessoryIds || []).length;
@@ -623,6 +638,7 @@ self.onmessage = async event => {
       self.postMessage({id,type:'progress',message:'Trying your Resonances, gear and ability combinations…'});
       const evaluate=args=>model.evaluate({...args,...quick,quickSearch:!simplePinned,jointAbilityBudget:fullBudget?Math.max(12,args.jointAbilityBudget || 0):args.jointAbilityBudget ?? 8,shouldStop:mainExpired});
       const evaluateGear=(args,seed,stop=mainExpired)=>{
+        if(!hasTimeLimit)return model.evaluate({...args,...quick,fixedRoute:seed,equippedSkillIds:seed.equippedSkillIds,shouldStop:stop});
         const before=performance.now();
         const result=model.evaluate({...args,...quick,fixedRoute:seed,equippedSkillIds:seed.equippedSkillIds,shouldStop:stop});
         const elapsed=performance.now()-before;
@@ -656,6 +672,7 @@ self.onmessage = async event => {
         visionLabel=vision+' ('+position+'/'+total+')';report('',true);
       };
       const gearBudget=(allowance,remaining,index,total)=>{
+        if(!hasTimeLimit){shortened=false;visionEnd=Infinity;return allowance;}
         const now=performance.now();
         const priorityCount=Math.max(1,Math.ceil(total/5));
         const priorityLeft=Math.max(0,priorityCount-index);
@@ -673,10 +690,10 @@ self.onmessage = async event => {
       const candidates=CompanionSearch.buildCandidates(catalog,snapshot,event.data.characterId,{
         evaluate,evaluateGear,castsFromGear:model.castsFromGear,enemy,options,candidate:checkpoint,searchStats,visionProgress,gearBudget,evaluationDone,
         searchExpired:mainExpired,visionDone:interrupted=>{
-          if(interrupted && shortened){timeLimited=true;reasons.add('gear time per Resonance');}
+          if(interrupted && shortened){searchTimeLimited=true;reasons.add('gear time per Resonance');}
         },visionExpired:()=>{
-          if(performance.now()<visionEnd)return false;
-          timeLimited=true;reasons.add('gear time per Resonance');return true;
+          if(!hasTimeLimit || performance.now()<visionEnd)return false;
+          searchTimeLimited=true;reasons.add('gear time per Resonance');return true;
         }},
         options,available);
       const ordered=candidates.filter(c=>!taken.has(c.visionId)).sort(CompanionSearch.compareCandidates);
@@ -783,7 +800,7 @@ self.onmessage = async event => {
       const assignment=(gear,skills)=>gear && JSON.stringify([gear.visionId,gear.weaponId,gear.armorId,gear.accessoryIds || [],selected(skills)]);
       const same=baseline && saved?.equipment && assignment(baseline,baseline.equippedSkillIds)===assignment(saved.equipment,saved.equippedSkillIds);
       const fixed=(equipment,skills,end)=>{
-        const shouldStop=()=>expired(end);
+        const shouldStop=()=>expired(end,true);
         if(!equipment || shouldStop())return null;
         const evaluated=model.evaluate({...quick,quickSearch:!fullBudget,characterId:event.data.characterId,visionId:equipment.visionId,equipment,
           current:true,equippedSkillIds:selected(skills),shouldStop});
@@ -792,18 +809,19 @@ self.onmessage = async event => {
       stage='Comparing the draft and saved setup';report('',true);
       // The recommendation and its explanations stop before this reserved comparison window.
       // Different saved and draft assignments each get time; identical assignments share the result.
-      const now=performance.now();
+      const now=hasTimeLimit?performance.now():0;
       const draftEnd=!same && saved?.equipment?now+(comparisonEnd-now)/2:comparisonEnd;
       if(!before)before=fixed(baseline,baseline?.equippedSkillIds,draftEnd);
       // A timed search may first finish scoring the draft in its reserved comparison window.
       const scoredDraft=draftEligible && startingMember(baseline,before);
       if(scoredDraft && (!results.length || CompanionSearch.compareCandidates(scoredDraft,results[0])<0)){
-        scoredDraft.abilityReasons=expired(comparisonEnd)?[]:model.explainAbilities(scoredDraft,{...quick,shouldStop:()=>expired(comparisonEnd)});
+        scoredDraft.abilityReasons=expired(comparisonEnd,true)?[]:model.explainAbilities(scoredDraft,{...quick,shouldStop:()=>expired(comparisonEnd,true)});
         results=leadingAttacks([scoredDraft,...results]);
       }
       const current=same?before:fixed(saved?.equipment,saved?.equippedSkillIds,comparisonEnd);
-      if(timeLimited)for(const c of results)c.evaluation.searchTruncated=true;
-      const beforeStatus=before?.valid?'scored':timeLimited && baseline?'pending':'unavailable';
+      const timeLimited=searchTimeLimited;
+      if(searchTimeLimited)for(const c of results)c.evaluation.searchTruncated=true;
+      const beforeStatus=before?.valid?'scored':(searchTimeLimited || comparisonTimeLimited) && baseline?'pending':'unavailable';
       self.postMessage({id,type:'result',result:{results,before,beforeStatus,current:current?.valid?current:null,scenario:model.scenario,modelEvidence:model.evidence,
         timeLimited,visionsSeeded:seeded.size,visionsCompared:compared.size,totalVisions:options.visionIds.length,
         approximate:reasons.size>0 || results.some(c=>c.evaluation.searchTruncated || c.evaluation.jointSearchTruncated),
@@ -949,7 +967,7 @@ self.onmessage = async event => {
           if(!quick)announce(`Building reserve ${hostNames.get(characterId)} (${i+1} of ${manual.bench.length})…`,{key:'bench',done:i,total:manual.bench.length});
           const fixed=manual.benchBuilds[characterId];
           const reserveOptions={...benchOptions,fixedCharacterIds:[characterId],fixedBuilds:fixed?{[characterId]:fixed}:{},
-            maxEvaluations:quick?8:Math.min(options.maxEvaluations ?? 12000,96),perLoadoutBudget:quick?0:16,
+            maxEvaluations:quick?8:Math.min(options.maxEvaluations ?? 12000,128),perLoadoutBudget:quick?0:24,
             ...(quick && !fixed?{visionIds:[...new Set([saved.visionId,-1])]}:{})};
           const evaluate=args=>reserveModel.evaluate({...args,quickSearch:!args.fixedRoute,jointAbilityBudget:quick?4:12});
           const builds=CompanionSearch.rankParties(catalog,available,{options:reserveOptions,evaluate,enemy});
@@ -1025,10 +1043,11 @@ self.onmessage = async event => {
     const members=known?party.map(n=>({characterId:n,evaluation:currentOf(savedModel,snapshot,n,part=>activity({characterId:n},part))})):[];
     const completeCurrent=members.length===(options?.partySize ?? 4) && members.every(m=>m.evaluation) && new Set(members.map(m=>m.characterId)).size===members.length;
     result.current=completeCurrent?{...savedModel.evaluateParty(members,{onSearchProgress:part=>activity(null,part)}),characterIds:members.map(m=>m.characterId)}:null;
+    let reserveFallbackUsed=false;
     if(manual){
       const finalists=result.results.map(p=>withRoster(p,false)).filter(Boolean);
       if(result.results.length && !finalists.length){
-        if(completeCheckpoint)finalists.push(completeCheckpoint);
+        if(completeCheckpoint){finalists.push(completeCheckpoint);reserveFallbackUsed=true;}
         else throw new Error(`No legal reserve build was found for ${missingReserve} with the remaining equipment and Resonances.`);
       }
       result.results=finalists;
@@ -1038,6 +1057,7 @@ self.onmessage = async event => {
     const searchReason=manual && focused?'Gear and effect sources were shortlisted for the selected active roster, then checked in turn order.':
       focused?'The selected builds were kept. Teammate gear and effect sources were shortlisted, then checked in party turn order.':'Joint gear and ability assignments use bounded complete-build scoring and whole-party refinement.';
     result.reasons=[...new Set([...(result.reasons || []),searchReason,
+      ...(reserveFallbackUsed?['Returned the earlier completed checkpoint party because final reserve assignment exhausted compatible remaining stock for the newer finalist.']:[]),
       ...(manual?.bench.length?['Reserves were built in the selected order from the remaining stock. Only active members contribute to the party forecast.']:[])])];
     result.scenario=model.scenario;
     result.modelEvidence=model.evidence;

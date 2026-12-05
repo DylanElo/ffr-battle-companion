@@ -245,8 +245,13 @@ function partySetup({people,indexes,choices,effectPlans,state,busy,hasResults,fi
   </section>`;
 }
 
+const catalogIndexesCache = new WeakMap();
 export function renderOptimizer({ catalog, snapshot, state = {}, effectPlans = {}, result = null, busy = false, error = '', canEquip = false, fixedAgainst = false, picture = 'wide', expandedMemberId = null }) {
-  const indexes = Object.fromEntries(['characters', 'visions', 'equipment', 'skills', 'passives', 'masterSkills', 'effects'].map(kind => [kind, new Map(list(catalog[kind]).map(item => [Number(item.id), item]))]));
+  let indexes = catalogIndexesCache.get(catalog);
+  if (!indexes) {
+    indexes = Object.fromEntries(['characters', 'visions', 'equipment', 'skills', 'passives', 'masterSkills', 'effects'].map(kind => [kind, new Map(list(catalog[kind]).map(item => [Number(item.id), item]))]));
+    if (catalog && typeof catalog === 'object') catalogIndexesCache.set(catalog, indexes);
+  }
   const people = list(snapshot?.characters).filter(joined).filter(c => indexes.characters.has(Number(c.id)));
   const choices = globalThis.CompanionPassives?.battleEffectOptions(catalog) || [];
   const results = list(result?.results), pick = Math.min(state.partyIndex || 0, Math.max(0, results.length - 1));
