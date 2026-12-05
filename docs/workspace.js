@@ -45,10 +45,14 @@ export function rememberWorkspace(storage, source) {
   } catch { return false; }
 }
 
+const PLAN_KEYS = new Set(['weaponId', 'armorId', 'visionId', 'accessoryIds', 'equippedSkillIds', 'locks', 'actionId', 'actionRoute']);
 function planShape(plan, saved) {
-  if (!record(plan) || !['weaponId', 'armorId', 'visionId'].every(key => itemId(plan[key])) ||
+  if (!record(plan) || Object.keys(plan).some(k => !PLAN_KEYS.has(k)) ||
+      !['weaponId', 'armorId', 'visionId'].every(key => itemId(plan[key])) ||
       !Array.isArray(plan.accessoryIds) || !plan.accessoryIds.every(itemId) ||
-      (plan.equippedSkillIds !== undefined && (!Array.isArray(plan.equippedSkillIds) || !plan.equippedSkillIds.every(id => itemId(id) && id !== 0)))) return 'Plan has invalid equipment or abilities.';
+      (plan.equippedSkillIds !== undefined && (!Array.isArray(plan.equippedSkillIds) || !plan.equippedSkillIds.every(id => itemId(id) && id !== 0))) ||
+      (plan.actionId !== undefined && !itemId(plan.actionId)) ||
+      (plan.actionRoute !== undefined && !record(plan.actionRoute))) return 'Plan has invalid equipment or abilities.';
   const locks = plan.locks;
   if (locks !== undefined && (!record(locks) || !['weapon', 'armor', 'vision'].every(key => typeof locks[key] === 'boolean') ||
       !Array.isArray(locks.accessories) || locks.accessories.length !== plan.accessoryIds.length ||
@@ -113,7 +117,7 @@ export function revalidateWorkspace(workspace, { catalog, snapshot, indexes, sta
   }
   const encounterIds = (catalog.enemies || []).map(e => e.id);
   for (const [id, goal] of Object.entries(workspace.goals || {})) {
-    if (String(Number(id)) === id && available.has(Number(id))) goals[id] = core.normalizeGoal(goal, encounterIds);
+    if (String(Number(id)) === id && available.has(Number(id)) && record(goal)) goals[id] = core.normalizeGoal(goal, encounterIds);
   }
   return { plans, goals, issues };
 }

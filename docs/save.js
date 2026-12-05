@@ -5,13 +5,13 @@ const KEY = new TextEncoder().encode('wwrqPkdwzPvgfchQ8kTYHVbn4umTf3d7');
 const utf8 = new TextDecoder('utf-8', { fatal: true }), utf16 = new TextDecoder('utf-16le', { fatal: true });
 const subtle = globalThis.crypto.subtle;
 let aesKeys;
-const keys = () => aesKeys ??= Promise.all([
+const keys = () => (aesKeys ??= Promise.all([
   subtle.importKey('raw', KEY, 'AES-CBC', false, ['encrypt', 'decrypt']),
-  subtle.importKey('raw', KEY, 'AES-CTR', false, ['encrypt'])]);
+  subtle.importKey('raw', KEY, 'AES-CTR', false, ['encrypt'])]).catch(err => { aesKeys = null; throw err; }));
 
 const fail = m => { throw new Error(m); };
-const i32 = (b, o) => new DataView(b.buffer, b.byteOffset).getInt32(o, true);
-const setI32 = (b, o, v) => new DataView(b.buffer, b.byteOffset).setInt32(o, v, true);
+const i32 = (b, o) => new DataView(b.buffer, b.byteOffset, b.byteLength).getInt32(o, true);
+const setI32 = (b, o, v) => new DataView(b.buffer, b.byteOffset, b.byteLength).setInt32(o, v, true);
 const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const cat = (...parts) => {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -24,7 +24,7 @@ const sha1 = async b => new Uint8Array(await subtle.digest('SHA-1', b));
 // ---------- encryption wrapper (SVHD header + AES-256-ECB, SHA1 of ciphertext) ----------
 
 export async function openSave(original) {
-  const dv = new DataView(original.buffer, original.byteOffset);
+  const dv = new DataView(original.buffer, original.byteOffset, original.byteLength);
   if (original.length < 48 || original.length % 16 || String.fromCharCode(...original.subarray(0, 4)) !== 'SVHD'
     || dv.getUint32(4, true) !== 0x10001 || dv.getUint32(28, true) !== 0)
     fail('This is not a FINAL FANTASY RESONANCE game save.');
@@ -42,8 +42,8 @@ export async function openSave(original) {
 
 export async function encodeSave(save, data) {
   const logical = inspect(data).logicalLength;
-  // Native saves end with four GVAS zero bytes, then 1..16 AES zero-padding bytes; unchanged sizes round-trip exactly.
-  const length = data.length === save.data.length ? data.length : (Math.floor((logical + 4) / 16) + 1) * 16;
+  // Native saves end with four GVAS zero bytes, then 1..16 AES zero-padding bytes; unchanged sizes round-trip exactly when valid.
+  const length = data.length === save.data.length && logical + 4 < data.length ? data.length : (Math.floor((logical + 4) / 16) + 1) * 16;
   const padded = new Uint8Array(length); padded.set(data.subarray(0, logical));
   // ECB encrypt one block at a time: AES-CTR of zeros with counter = block gives E(block).
   const [, ctr] = await keys(), zero = new Uint8Array(16);
@@ -250,7 +250,7 @@ export function writeField(data, f, text) {
 // ---------- unlocks: items, Resonances, characters ----------
 
 const LOCATIONS = { Character: ['unitParameterList', 'UnitId'], Resonance: ['visionList', 'ID'], Item: ['inventory', 'ItemId'] };
-const inList = (f, array, key) => f.path.startsWith(array + '[') && f.path.endsWith('.' + key);
+const inList = (f, array, key) => f.path.startsWith(array + '[') && f.path.endsWith('.' + key) && /^\d+$/.test(f.path.slice(array.length + 1, -(key.length + 1)));
 
 export function ownedIds(data, kind) {
   const fields = parse(data), map = byPath(fields), [array, key] = LOCATIONS[kind];
@@ -265,18 +265,27 @@ export function ownedIds(data, kind) {
 /** Adds or unlocks a catalog entry. `catalog` is unlock-catalog.json. Port of Unlocks.Add. */
 export function unlock(data, catalog, kind, id, quantity = 1) {
   if (!catalog[kind]?.some(o => o.Id === id)) fail('That entry is not in the verified catalog.');
-  if (!(quantity >= 1 && quantity <= 999)) fail('Quantity must be from 1 to 999.');
+  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 999) fail('Quantity must be a whole number from 1 to 999.');
   const [array, key] = LOCATIONS[kind], fields = parse(data);
-  const existing = fields.find(f => inList(f, array, key) && f.value === id);
+  const matching = fields.filter(f => inList(f, array, key) && f.value === id), existing = matching[0];
   let out = data.slice();
   if (kind === 'Character') {
     // Native playable characters already have an initialized record, even before joining.
-    if (!existing) fail('This save has no record for that character yet.');
-    const p = prefixOf(existing, key), status = fields.find(f => f.path === p + 'JoinStatus');
-    out = replaceRange(out, status.offset, status.offset + status.size, fstr('eUnitJoinStatus::Join'));
-    out[parse(out).find(f => f.path === p + 'IsUsable').offset] |= 16;
+    if (!matching.length) fail('This save has no record for that character yet.');
+    for (let idx = 0; idx < matching.length; idx++) {
+      const fresh = parse(out), rec = fresh.filter(f => inList(f, array, key) && f.value === id)[idx];
+      if (!rec) continue;
+      const p = prefixOf(rec, key), status = fresh.find(f => f.path === p + 'JoinStatus');
+      if (!status) fail('This save record is missing JoinStatus.');
+      out = replaceRange(out, status.offset, status.offset + status.size, fstr('eUnitJoinStatus::Join'));
+      const after = parse(out), usable = after.find(f => f.path === p + 'IsUsable');
+      if (!usable) fail('This save record is missing IsUsable.');
+      out = writeField(out, usable, 'true');
+    }
   } else if (kind === 'Item' && existing) {
-    setI32(out, fields.find(f => f.path === prefixOf(existing, key) + 'Num').offset, quantity);
+    const numField = fields.find(f => f.path === prefixOf(existing, key) + 'Num');
+    if (!numField) fail('This save inventory slot is missing Num.');
+    out = writeField(out, numField, String(quantity));
   } else if (kind === 'Item') {
     out = appendInventoryItem(out, id, quantity);
   } else if (!existing) {
@@ -298,18 +307,18 @@ function resonanceRecord(id) {
 
 // ---------- artifacts: ownership lives in inventory, activation in artifactList ----------
 
-const artifactKey = (fields, id) => fields.find(f => f.path.startsWith('artifactList[') && f.path.endsWith('.Key') && f.value === id);
+const artifactKey = (fields, id) => fields.find(f => f.path.startsWith('artifactList[') && f.path.endsWith('.Key') && /^\d+$/.test(f.path.slice(13, -4)) && f.value === id);
 
 export function ownedArtifacts(data, artifacts) {
   const fields = parse(data), map = byPath(fields), ids = new Set(artifacts.map(a => a.Id));
-  return new Set(fields.filter(f => inList(f, 'inventory', 'ItemId') && ids.has(f.value) && map.get(prefixOf(f, 'ItemId') + 'Num').value > 0).map(f => f.value));
+  return new Set(fields.filter(f => inList(f, 'inventory', 'ItemId') && ids.has(f.value) && (map.get(prefixOf(f, 'ItemId') + 'Num')?.value ?? 0) > 0).map(f => f.value));
 }
 
 export function artifactActive(data, artifacts, id) {
   const a = artifacts.find(o => o.Id === id) ?? fail('Unknown artifact.');
   if (!ownedArtifacts(data, artifacts).has(id)) return false;
   const fields = parse(data), k = artifactKey(fields, id);
-  return k ? fields.find(f => f.path === k.path.slice(0, -3) + 'Value.IsActive').value : a.InitialActive;
+  return k ? (fields.find(f => f.path === k.path.slice(0, -3) + 'Value.IsActive')?.value ?? a.InitialActive) : a.InitialActive;
 }
 
 /** Owns the artifact (quantity 1 if missing) and sets its effect on or off. Port of Artifacts.Set. */
@@ -318,13 +327,18 @@ export function setArtifact(data, artifacts, id, active) {
   let out = data.slice();
   if (!ownedArtifacts(out, artifacts).has(id)) {
     const fields = parse(out), slot = fields.find(f => inList(f, 'inventory', 'ItemId') && f.value === id);
-    if (slot) setI32(out, fields.find(f => f.path === prefixOf(slot, 'ItemId') + 'Num').offset, 1);
+    if (slot) {
+      const numField = fields.find(f => f.path === prefixOf(slot, 'ItemId') + 'Num');
+      if (!numField) fail('This save artifact slot is missing Num.');
+      out = writeField(out, numField, '1');
+    }
     else out = appendInventoryItem(out, id, 1);
   }
   const layout = inspect(out), k = artifactKey(layout.fields, id);
   if (k) {
     const flag = layout.fields.find(f => f.path === k.path.slice(0, -3) + 'Value.IsActive');
-    out[flag.offset] = active ? out[flag.offset] | 16 : out[flag.offset] & 0xEF;
+    if (!flag) fail('Artifact entry is missing IsActive.');
+    out = writeField(out, flag, active ? 'true' : 'false');
   } else {
     // artifactList is Map<int, SaveData_Artifact>; the struct's only field is a tagged IsActive.
     const entry = cat(int(id), tag('IsActive', typeTree('BoolProperty'), new Uint8Array(0), active ? 16 : 0), fstr('None'));

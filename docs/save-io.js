@@ -27,9 +27,10 @@ export async function readSave(file) {
     return fields.map(f => [f.path.match(re)?.[1], f.value]).filter(([i]) => i).sort((a, b) => a[0] - b[0]).map(([, v]) => Number(v));
   };
   const num = p => by.has(p) ? Number(by.get(p)) : null;
+  const stamp = new Date(Number(file?.lastModified));
   return {
     schemaVersion: 1,
-    source: { fileName: file.name, lastWriteUtc: new Date(file.lastModified).toISOString(), sha256: await sha256Hex(bytes) },
+    source: { fileName: file.name, lastWriteUtc: Number.isNaN(stamp.getTime()) ? '' : stamp.toISOString(), sha256: await sha256Hex(bytes) },
     party: list('Party.partyList'),
     inventory: records('inventory', 'ItemId').map(i => ({ id: num(`inventory[${i}].ItemId`), quantity: num(`inventory[${i}].Num`) })),
     characters: records('unitParameterList', 'UnitId').map(i => {
@@ -114,52 +115,63 @@ export async function savedWithPlans(bytes, snap, plans, { catalog, core: C, sta
     if(next.weaponId!==e.weaponId || next.armorId!==e.armorId || next.visionId!==e.visionId ||
       next.accessoryIds.some((a,i)=>a!==e.accessoryIds[i]))changes[c.id]=next;
   }
-  const row = new Map(fields.filter(f => /^unitParameterList\[\d+\]\.UnitId$/.test(f.path)).map(f => [Number(f.value), f.path.slice(0, -'UnitId'.length)]));
+  const unitPrefixes = new Map();
+  for (const f of fields) {
+    if (!/^unitParameterList\[\d+\]\.UnitId$/.test(f.path)) continue;
+    const uid = Number(f.value), prefix = f.path.slice(0, -'UnitId'.length);
+    if (!unitPrefixes.has(uid)) unitPrefixes.set(uid, []);
+    unitPrefixes.get(uid).push(prefix);
+  }
   const recorded = new Set(snap.inventory.map(item => item.id)), wornDelta = new Map();
   function countEquippedOnly(gear, delta) {
     for (const id of C.equipmentIds(gear)) if (!recorded.has(id)) wornDelta.set(id, (wornDelta.get(id) || 0) + delta);
   }
   for (const [id, plan] of Object.entries(changes)) {
-    const p = row.get(Number(id)), saved = people.find(c => c.id === Number(id));
-    if (!p || !saved) throw new Error(`Character ${id} is missing from the save.`);
+    const uid = Number(id), saved = people.find(c => c.id === uid);
+    const matching = unitPrefixes.get(uid) || [];
+    const active = matching.filter(p => at.get(p + 'JoinStatus')?.value === 'eUnitJoinStatus::Join' && at.get(p + 'IsUsable')?.value === true);
+    const prefixes = active.length ? active : matching;
+    if (!prefixes.length || !saved) throw new Error(`Character ${id} is missing from the save.`);
     countEquippedOnly(saved.equipment, -1);
     countEquippedOnly(plan, 1);
-    set(p + 'EquipWeaponId', plan.weaponId); set(p + 'EquipArmorId', plan.armorId); set(p + 'equipVisionId', plan.visionId);
-    if (plan.accessoryIds.length !== saved.equipment.accessoryIds.length) throw new Error(`${name('characters', id)}'s plan has the wrong number of accessories.`);
-    plan.accessoryIds.forEach((a, i) => set(`${p}EquipAccessoryIdList[${i}]`, a));
-    const savedSkills=saved.equippedSkillIds,slots=savedSkills.length;
-    if(Array.isArray(plan.equippedSkillIds)){
-      const wanted=plan.equippedSkillIds;
-      if(wanted.slice(slots).some(skill=>skill>0))throw new Error(`${name('characters', id)}'s planned abilities exceed its slots.`);
-      for(let i=0;i<slots;i++)set(`${p}equipSkillList[${i}]`,wanted[i] ?? -1);
-      continue;
-    }
-    if(!savedSkills.some(skill=>skill>0) || (saved.equipment.weaponId===plan.weaponId && saved.equipment.armorId===plan.armorId &&
-      saved.equipment.visionId===plan.visionId && saved.equipment.accessoryIds.every((item,i)=>item===plan.accessoryIds[i])))continue;
-    // A gear-only plan has no instruction to change abilities. Keep their exact saved slots,
-    // including unknown mod IDs, unless this change demonstrably takes away AP or a learned skill.
-    if(savedSkills.some(skill=>skill>0 && !index.skills.has(skill) && !index.passives.has(skill) && !index.masterSkills.has(skill))){
-      const why=validatePlannedAbilities(stats,catalog,snap,saved.id,plan,index);
-      if(why)throw new Error(`${name('characters',id)}: ${why}`);
-      continue;
-    }
-    // Ignore circular self-grants from saved.equippedSkillIds so lost Resonance/Sync unlocks are detected.
-    const cleanSnap={...snap,characters:snap.characters.map(c=>c.id===saved.id?{...c,equippedSkillIds:[]}:c)};
-    const old=learnedForBuild(stats,catalog,cleanSnap,saved.id,saved.equipment);
-    const next=learnedForBuild(stats,catalog,cleanSnap,saved.id,plan);
-    const learned=l=>new Set([...(l.learnedActiveIds || []),...(l.learnedPassiveIds || []),...(l.masterSkillIds || [])]);
-    const before=learned(old),after=learned(next),lessAp=next.skillBudget<old.skillBudget;
-    if(!lessAp && !savedSkills.some(skill=>before.has(skill) && !after.has(skill)))continue;
-    let spent=0;
-    for(let i=0;i<slots;i++){
-      const skill=savedSkills[i];
-      if(!(skill>0))continue;
-      const ability=index.skills.get(skill) || index.passives.get(skill) || index.masterSkills.get(skill);
-      const cost=Number(ability?.equipCost)||0;
-      if(before.has(skill) && !after.has(skill) || lessAp && spent+cost>next.skillBudget){
-        set(`${p}equipSkillList[${i}]`,-1);
-        removed.push(`${name('characters',id)}: ${ability?.name || 'Ability #'+skill}`);
-      }else spent+=cost;
+    for (const p of prefixes) {
+      set(p + 'EquipWeaponId', plan.weaponId); set(p + 'EquipArmorId', plan.armorId); set(p + 'equipVisionId', plan.visionId);
+      if (plan.accessoryIds.length !== saved.equipment.accessoryIds.length) throw new Error(`${name('characters', id)}'s plan has the wrong number of accessories.`);
+      plan.accessoryIds.forEach((a, i) => set(`${p}EquipAccessoryIdList[${i}]`, a));
+      const savedSkills=saved.equippedSkillIds,slots=savedSkills.length;
+      if(Array.isArray(plan.equippedSkillIds)){
+        const wanted=plan.equippedSkillIds;
+        if(wanted.slice(slots).some(skill=>skill>0))throw new Error(`${name('characters', id)}'s planned abilities exceed its slots.`);
+        for(let i=0;i<slots;i++)set(`${p}equipSkillList[${i}]`,wanted[i] ?? -1);
+        continue;
+      }
+      if(!savedSkills.some(skill=>skill>0) || (saved.equipment.weaponId===plan.weaponId && saved.equipment.armorId===plan.armorId &&
+        saved.equipment.visionId===plan.visionId && saved.equipment.accessoryIds.every((item,i)=>item===plan.accessoryIds[i])))continue;
+      // A gear-only plan has no instruction to change abilities. Keep their exact saved slots,
+      // including unknown mod IDs, unless this change demonstrably takes away AP or a learned skill.
+      if(savedSkills.some(skill=>skill>0 && !index.skills.has(skill) && !index.passives.has(skill) && !index.masterSkills.has(skill))){
+        const why=validatePlannedAbilities(stats,catalog,snap,saved.id,plan,index);
+        if(why)throw new Error(`${name('characters',id)}: ${why}`);
+        continue;
+      }
+      // Ignore circular self-grants from saved.equippedSkillIds so lost Resonance/Sync unlocks are detected.
+      const cleanSnap={...snap,characters:snap.characters.map(c=>c.id===saved.id?{...c,equippedSkillIds:[]}:c)};
+      const old=learnedForBuild(stats,catalog,cleanSnap,saved.id,saved.equipment);
+      const next=learnedForBuild(stats,catalog,cleanSnap,saved.id,plan);
+      const learned=l=>new Set([...(l.learnedActiveIds || []),...(l.learnedPassiveIds || []),...(l.masterSkillIds || [])]);
+      const before=learned(old),after=learned(next),lessAp=next.skillBudget<old.skillBudget;
+      if(!lessAp && !savedSkills.some(skill=>before.has(skill) && !after.has(skill)))continue;
+      let spent=0;
+      for(let i=0;i<slots;i++){
+        const skill=savedSkills[i];
+        if(!(skill>0))continue;
+        const ability=index.skills.get(skill) || index.passives.get(skill) || index.masterSkills.get(skill);
+        const cost=Number(ability?.equipCost)||0;
+        if(before.has(skill) && !after.has(skill) || lessAp && spent+cost>next.skillBudget){
+          set(`${p}equipSkillList[${i}]`,-1);
+          removed.push(`${name('characters',id)}: ${ability?.name || 'Ability #'+skill}`);
+        }else spent+=cost;
+      }
     }
   }
   // Inventory quantities are total copies, including those still worn. Transfer-only changes cancel out.

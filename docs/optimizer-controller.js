@@ -294,5 +294,10 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();
     }
   });
-  return {render,cancel,invalidate,includeCharacter,getFixedBuild,heldGear,roster,setRosterSeat,moveRosterSeat,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy};
+  function clearFixedBuild(characterId){
+    if(busy || !state.fixedBuilds[characterId])return false;
+    invalidate();delete state.fixedBuilds[characterId];rerender();
+    return true;
+  }
+  return {render,cancel,invalidate,includeCharacter,getFixedBuild,clearFixedBuild,heldGear,roster,setRosterSeat,moveRosterSeat,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy};
 }

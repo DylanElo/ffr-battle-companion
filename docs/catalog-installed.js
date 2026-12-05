@@ -21,16 +21,19 @@ function records(value, label) {
   }
   return index;
 }
-function safeData(value) {
-  if (Array.isArray(value)) return value.forEach(safeData);
+function safeData(value, depth = 0) {
+  check(depth <= 32, 'Catalog data is nested too deeply.');
+  if (Array.isArray(value)) return value.map(item => safeData(item, depth + 1));
   if (!isObject(value)) {
     check(value === null || typeof value === 'boolean' || text(value) || finite(value), 'Invalid value.');
-    return;
+    return value;
   }
+  const clean = {};
   for (const [key, item] of Object.entries(value)) {
     check(!['__proto__', 'prototype', 'constructor'].includes(key), 'Invalid field name.');
-    safeData(item);
+    clean[key] = safeData(item, depth + 1);
   }
+  return clean;
 }
 function numericMap(value, label) {
   check(isObject(value), label + ' must be an ID index.');
@@ -46,7 +49,8 @@ function validateGrants(bundle, indexes) {
 function validateVision(row, catalog, indexes) {
   check(text(row.name) && text(row.description) && Array.isArray(row.roles) && row.roles.every(text) &&
     finite(row.nativeLevel) && positive(row.levelParamId) && catalog.statGrowth[row.levelParamId] &&
-    isObject(row.stats) && Object.values(row.stats).every(finite) && isObject(row.resistances) &&
+    isObject(row.stats) && Object.values(row.stats).every(finite) && isObject(row.resistances) && Object.values(row.resistances).every(text) &&
+    (row.finishBlow === undefined || row.finishBlow === -1 || (positive(row.finishBlow) && indexes.skills.has(row.finishBlow))) &&
     text(row.attackType) && ['skillIds','baseSkillIds','passiveIds','innatePassiveIds'].every(k => ids(row[k])),
     'Incomplete Vision ' + row.id + '.');
   for (const key of ['skillIds', 'baseSkillIds']) check(row[key].every(id => indexes.skills.has(id)), 'Missing Vision skill on ' + row.id + '.');
@@ -70,25 +74,26 @@ function validateRows(tables, catalog, indexes) {
   for (const [id, group] of Object.entries(tables.statGrowth)) {
     check(isObject(group) && group.id === +id && text(group.table) && group.experienceMode === 'per-level-cost' &&
       Array.isArray(group.rows) && group.rows.length && group.rows.every((r, i) => isObject(r) && r.level === i + 1 &&
-        finite(r.requiredExperience) && isObject(r.adds) && Object.values(r.adds).every(finite) && ids(r.skillIds) &&
+        finite(r.requiredExperience) && r.requiredExperience >= 0 && isObject(r.adds) && Object.values(r.adds).every(finite) && ids(r.skillIds) &&
         r.skillIds.every(skillId => indexes.skills.has(skillId) || indexes.passives.has(skillId) || indexes.masterSkills.has(skillId))), 'Invalid level table ' + id + '.');
   }
   for (const row of tables.visions) validateVision(row, catalog, indexes);
   for (const row of [...tables.skills, ...tables.passives]) {
-    check(text(row.name) && text(row.desc) && finite(row.equipCost) && ids(row.effects) &&
+    check(text(row.name) && text(row.desc) && finite(row.equipCost) && row.equipCost >= 0 && ids(row.effects) &&
       Array.isArray(row.effectBundles) && row.effectBundles.every(b => isObject(b) &&
         (b.effectId === -1 || positive(b.effectId) && indexes.effects.has(b.effectId))) &&
       row.effects.every(id => indexes.effects.has(id)), 'Invalid skill/effect references on ' + row.id + '.');
   }
   for (const row of tables.skills) {
-    check(['cost','hits','mag','breakDmg','accuracy'].every(k => finite(row[k])) && Array.isArray(row.ratios) &&
-      row.ratios.every(finite) && ids(row.commandIds) && ['attr','effectType','dmgType','calcType','element','target','relation'].every(k => text(row[k])),
+    check(['cost','hits','mag','breakDmg','accuracy'].every(k => finite(row[k])) && row.cost >= 0 && row.hits >= 0 &&
+      Array.isArray(row.ratios) && row.ratios.every(finite) && ids(row.commandIds) &&
+      ['attr','effectType','dmgType','calcType','element','target','relation','parameterType','parameterVariationType'].every(k => text(row[k])),
       'Incomplete skill ' + row.id + '.');
   }
   for (const row of tables.effects) check(text(row.type) && Array.isArray(row.params) && row.params.every(finite) &&
     isObject(row.condition) && finite(row.prob) && finite(row.activationProbability), 'Invalid effect ' + row.id + '.');
   for (const row of tables.masterSkills) {
-    check(text(row.name) && finite(row.equipCost) && positive(row.visionId), 'Invalid Spirit.');
+    check(text(row.name) && finite(row.equipCost) && row.equipCost >= 0 && positive(row.visionId), 'Invalid Spirit.');
     validateGrants(row.grants, indexes);
     check(Object.hasOwn(tables.masterSkillGrants, row.id), 'Missing Spirit index entry.');
   }
@@ -103,9 +108,9 @@ function validateRows(tables, catalog, indexes) {
     row.passiveIds.every(id => indexes.passives.has(id)), 'Invalid equipment ' + row.id + '.');
 }
 
-export function mergeInstalledCatalog(base, overlay) {
-  check(overlay?.format === format, 'Expected a Companion installed catalog export.');
-  safeData(overlay);
+export function mergeInstalledCatalog(base, rawOverlay) {
+  check(rawOverlay?.format === format, 'Expected a Companion installed catalog export.');
+  const overlay = safeData(rawOverlay);
   check(text(overlay.packRevision) && overlay.packRevision.length && /^[a-f0-9]{64}$/.test(overlay.installedTablesSha256),
     'Missing Studio installation fingerprint.');
   const baseline = new Map((base.provenance || []).map(record => [record.table,record.sha256]));
