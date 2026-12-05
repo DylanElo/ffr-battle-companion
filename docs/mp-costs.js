@@ -35,6 +35,7 @@
         if(clean(bundle.passiveSkillAddTiming)!=='SpawnUnit' || clean(bundle.TargetType)!=='Self' || clean(bundle.targetRelation)!=='Friendlies'){
           defer(effect.id,'MP cost effect requires an unmodeled activation event or recipient.');continue;
         }
+        if(Number(effect.duration)>0 && clean(effect.proceedTiming)==='BeginTurn' && Number.isFinite(context.round) && context.round>Number(effect.duration))continue;
         add(bundle.effectId,bundle);
       }
     }

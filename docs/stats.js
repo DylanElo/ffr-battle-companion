@@ -108,7 +108,10 @@
     let byGear=byTerms.get(termKey);
     if(!byGear)byTerms.set(termKey,byGear=new Map());
     const key=[gear.weaponId,gear.armorId,...(gear.accessoryIds||[])].join(',');
-    if(!byGear.has(key))byGear.set(key,computeStats(catalog,snapshot,charId,gear,terms));
+    if(!byGear.has(key)){
+      if(byGear.size>=4096)byGear.delete(byGear.keys().next().value);
+      byGear.set(key,computeStats(catalog,snapshot,charId,gear,terms));
+    }
     return byGear.get(key);
   }
   function computeStats(catalog,snapshot,charId,equipment,terms){
@@ -212,6 +215,7 @@
       return ['statFlat','statPercent','statScale','primaryStatScale'].includes(kind);
     });
     const result={...characterStats(catalog,snapshot,charId,gear,passiveAnalysis.terms),passiveAnalysis,deferredStatEffects};
+    if(cache.size>=4096)cache.delete(cache.keys().next().value);
     cache.set(key,result);return result;
   }
   const api={parameterNames,normalize,effectDelta,growth,permanentSync,characterStats,buildStats,learned,passiveIdOccurrences};

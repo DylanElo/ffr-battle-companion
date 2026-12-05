@@ -80,8 +80,9 @@
     for(const id of enemy.passiveIds || [])for(const bundle of indexes.passives?.get(id)?.effectBundles || []){
       const effect=indexes.effects?.get(bundle.effectId);
       if(clean(bundle.passiveSkillAddTiming)!=='SpawnUnit' || clean(bundle.TargetType)!=='Self' ||
-        clean(bundle.conditionData?.Condition)!=='None' || !effect ||
-        clean(effect.condition?.Condition)!=='None' || effect.duration!==-1 || effect.prob!==100 || effect.activationProbability!==100)continue;
+        clean(bundle.conditionData?.Condition || 'None')!=='None' || !effect ||
+        clean(effect.condition?.Condition || 'None')!=='None' || Number(effect.duration ?? -1)!==-1 ||
+        Number(effect.prob ?? 100)!==100 || Number(effect.activationProbability ?? 100)!==100)continue;
       if(clean(effect.type)==='Reflect' && clean(bundle.targetRelation)==='Friendlies')permanentReflect=true;
       // Each stock unit carries at most one permanent extra-selection grant.
       if(clean(effect.type)==='AddActionNum' && Number.isInteger(effect.params[0]) && effect.params[0]>0)selections=Math.max(selections,1+effect.params[0]);
@@ -120,9 +121,13 @@
     const n=profile.pools.length;
     const pool=profile.pools[profile.alternating?(round-1)%n:Math.floor(fraction*n)];
     const roll=profile.alternating?fraction:fraction*n%1;
-    let cumulative=0;
-    for(const move of pool){cumulative+=move.share;if(roll<cumulative)return profile.skills.find(s=>s.id===move.id) || null;}
-    return null;
+    let cumulative=0,lastPositive=null;
+    for(const move of pool){
+      if(move.share>0)lastPositive=move;
+      cumulative+=move.share;
+      if(roll<cumulative)return profile.skills.find(s=>s.id===move.id) || null;
+    }
+    return lastPositive && cumulative>=1-1e-9?(profile.skills.find(s=>s.id===lastPositive.id) || null):null;
   }
   function parameter(enemy,key,terms=[],percents={},parent=0){
     const base=Number(enemy.stats?.[key] || 0)+parent,basis=Math.max(0,Math.min(9999,base));
