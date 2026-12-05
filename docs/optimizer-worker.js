@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=32', 'passives.js?v=36', 'damage.js?v=8', 'mp-costs.js?v=2', 'stats.js?v=26', 'boss-threat.js?v=6', 'battle.js?v=64', 'search.js?v=52', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=32', 'passives.js?v=36', 'damage.js?v=8', 'mp-costs.js?v=2', 'stats.js?v=26', 'boss-threat.js?v=6', 'battle.js?v=64', 'search.js?v=53', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress){
@@ -16,6 +16,7 @@ function describeParties(result,model,explain=false,onExplainProgress,quickSearc
       })),{compareSupportPolicies:!party.evaluation.supportSearchTruncated,recordTimeline:true});
       if(replay?.timeline)party={...party,evaluation:{...party.evaluation,timeline:replay.timeline}};
     }
+    let sampledParty=null;
     const members=party.members.map(member=>{
       const state={};
       for(const key of ['remainingHp','hpSpent','resourceSkips','stateLeafResults','resourceEvents','remainingGoodLuck','overclockCharges','overclockStates','overheat','demonForm','remainingMp','mpExhaustedRounds','extraActions','expectedExtraActions','phaseEvents','finishUses','expectedFinishUses','remainingGuards']){
@@ -26,7 +27,9 @@ function describeParties(result,model,explain=false,onExplainProgress,quickSearc
       if(state.stateLeafResults?.length)state.leafResults=state.stateLeafResults;
       state.limitUses=party.evaluation?.limitUses?.[member.characterId] || [];
       const abilityReasons=explain?model.explainAbilities(member,{quickSearch,onSearchProgress:part=>onExplainProgress?.(member,part)}):[];
-      if(explain && partyIndex===0 && party.members.length>1 && Number.isFinite(party.evaluation?.damage)){
+      // Every option gets the party-wide check, against a baseline run with the same samples as
+      // each "without" run, so sampling noise is not reported as a support gain.
+      if(explain && party.members.length>1 && Number.isFinite(party.evaluation?.damage)){
         const usedSupportIds=new Set([
           ...(party.evaluation.supportPolicies || []).filter(p=>Number(p.characterId)===Number(member.characterId)).map(p=>Number(p.skillId)),
           ...(member.evaluation?.supportProviders || []).filter(p=>!p.blockedReason).map(p=>Number(p.skillId)),
@@ -47,8 +50,10 @@ function describeParties(result,model,explain=false,onExplainProgress,quickSearc
             {characterId:other.characterId,visionId:other.visionId,equipment:other.equipment,evaluation:withoutEval}:other),
             {compareSupportPolicies:true,samples:4});
           if(!withoutParty || !Number.isFinite(withoutParty.damage))continue;
-          const pDmg=party.evaluation.damage-withoutParty.damage;
-          const pBrk=Number(party.evaluation.breakDamage)-Number(withoutParty.breakDamage);
+          sampledParty ??=model.evaluateParty(party.members,{compareSupportPolicies:true,samples:4});
+          if(!sampledParty || !Number.isFinite(sampledParty.damage))continue;
+          const pDmg=sampledParty.damage-withoutParty.damage;
+          const pBrk=Number(sampledParty.breakDamage)-Number(withoutParty.breakDamage);
           if(Math.abs(pDmg)>=0.5 || Math.abs(pBrk)>=0.5){
             reason.partySupportDelta=true;
             if(Math.abs(pDmg)>=0.5)reason.damageDelta=pDmg;

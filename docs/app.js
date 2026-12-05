@@ -1,7 +1,7 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=13';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=4';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=92';
+import {createOptimizerController} from './optimizer-controller.js?v=93';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=20';
 import {shareCard, partyImage} from './share-image.js?v=12';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker, renderAbilityChoices} from './slot-ui.js?v=17';
@@ -15,7 +15,7 @@ import {incomingControls, attackMatch, statusName} from './encounter-ui.js?v=9';
 import {characterBattleSetup,characterEffectResult,scenarioDifference} from './battle-setup-ui.js?v=9';
 import {encounterVariantLabels} from './encounter-labels.js?v=1';
 import {commandCosts, defaultFinderState, FINDER_PRESETS, renderFinder} from './catalog-finder.js?v=10';
-import * as wbUi from './workbench-ui.js?v=4';
+import * as wbUi from './workbench-ui.js?v=5';
 
 const C = globalThis.Companion;
 const $ = s => document.querySelector(s);
@@ -382,6 +382,16 @@ function constraintsStrip(mode = 'party') {
     if (s.incomingMode === 'fixed' && Number(s.incomingDamage) > 0) diffs.push(`Fixed ${Number(s.incomingDamage).toLocaleString()} hit`);
     if (s.debuffOutcome === 'landed') diffs.push('Debuffs land');
     if (diffs.length) chips.push(pill('party-scenario', diffs.join(' · '), true, 'Reset party battle assumptions'));
+    // "Optimize [selected]" enforces that character's own goals: show them here, clearable.
+    const wbId = optimizerController.selectedWorkbenchChar?.();
+    if (wbId) {
+      const g = goalFor(wbId), who = name('characters', wbId);
+      if (g.assumedEffects?.length) chips.push(pill('wb-char-assumed', `${who}: ${g.assumedEffects.length} assumed effect${g.assumedEffects.length === 1 ? '' : 's'}`, true, `Clear ${who}'s assumed effects`));
+      if (g.actionId > 0) chips.push(pill('wb-char-action', `${who}: pinned ${name('skills', g.actionId)}`, true, `Clear ${who}'s pinned action`));
+      if (Number(g.requirements?.minHp) > 0) chips.push(pill('wb-char-minHp', `${who}: min HP ${Number(g.requirements.minHp).toLocaleString()}`, true, `Clear ${who}'s Min HP`));
+      if (g.requirements?.element) chips.push(pill('wb-char-element', `${who}: ${g.requirements.element}`, true, `Clear ${who}'s element filter`));
+      if (g.requirements?.survive) chips.push(pill('wb-char-survive', `${who}: must survive`, true, `Clear ${who}'s survival requirement`));
+    }
   } else if (ui.charId) {
     const g = goalFor(ui.charId);
     const lockCount = draft ? [draft.locks?.vision, draft.locks?.weapon, draft.locks?.armor, ...(draft.locks?.accessories || []), ...(draft.locks?.skillIds || []).map(() => true)].filter(Boolean).length : 0;
@@ -670,7 +680,7 @@ function findUnlocks(wbOptions = null) {
   let worker;
   try{
     if (warmUnlockWorker && warmUnlockWorker instanceof Worker) { worker = warmUnlockWorker; }
-    else { worker = new Worker(new URL('./optimizer-worker.js?v=85', import.meta.url)); warmUnlockWorker = worker; warmUnlockToken = null; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=86', import.meta.url)); warmUnlockWorker = worker; warmUnlockToken = null; }
     unlockWorker = worker;
   }
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
@@ -769,7 +779,7 @@ function deepSearch(wbOptions = null) {
   };
   try{
     if (warmSingleWorker && warmSingleWorker instanceof Worker) { worker = warmSingleWorker; }
-    else { worker = new Worker(new URL('./optimizer-worker.js?v=85', import.meta.url)); warmSingleWorker = worker; warmSingleToken = null; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=86', import.meta.url)); warmSingleWorker = worker; warmSingleToken = null; }
     deepWorker = worker;
   }
   catch(e){fail(e.message || 'The search worker could not start.');return;}
@@ -1843,7 +1853,7 @@ document.addEventListener('click', e => {
     });
     return;
   }
-  if (t.dataset.view) { if (t.dataset.view !== view) go(() => { view = t.dataset.view; }); return; }
+  if (t.dataset.view) { if (t.dataset.view !== view) { ui.finderFrom = null; go(() => { view = t.dataset.view; }); } return; }
   // A tap (not a key press) on a stacked phone layout shows the chosen entry's details below the list.
   if (t.dataset.enemy) { if (+t.dataset.enemy !== ui.bossId) go(() => { ui.bossId = +t.dataset.enemy; ui.revealDetail = e.detail > 0; }, t); return; }
   if (t.id === 'how') { $('#about-body').innerHTML = about(); if(!$('#about').open)$('#about').showModal(); return; }
@@ -1884,6 +1894,18 @@ document.addEventListener('click', e => {
         queueMicrotask(() => { const opts = document.querySelector('details.roster-options'); if (opts) opts.open = true; });
       });
       return;
+    }
+    if (key.startsWith('wb-char-')) {
+      // The Workbench's selected character, not the Characters page's.
+      const id = optimizerController.selectedWorkbenchChar?.(), part = key.slice(8);
+      if (!id || blockedByBuild() || blockedByPartySearch()) return;
+      const req = goalFor(id).requirements;
+      if (part === 'assumed') { setGoal(id, { assumedEffects: [] }); optimizerController.invalidate(); }
+      else if (part === 'action') setGoal(id, { actionId: 0 });
+      else if (part === 'minHp') setGoal(id, { requirements: { ...req, minHp: '' } });
+      else if (part === 'element') setGoal(id, { requirements: { ...req, element: '' } });
+      else if (part === 'survive') setGoal(id, { requirements: { ...req, survive: false } });
+      cancelDeep(); ui.deep = null; render(); return;
     }
     if (!ui.charId || blockedByBuild()) return;
     if (key === 'char-locks' && draft) {
@@ -2003,6 +2025,8 @@ document.addEventListener('click', e => {
     return;
   }
   if (t.dataset.findFor) {
+    // Remember where the Finder was opened, so Equip can go back to the Workbench.
+    ui.finderFrom = view;
     go(() => {
       ui.finder = { ...defaultFinderState(), characterId: +t.dataset.findFor, ownedOnly: ui.finder.ownedOnly };
       view = 'finder'; scrollTo({ top: 0 });
@@ -2045,6 +2069,40 @@ document.addEventListener('click', e => {
     const item = index.equipment.get(itemId), targetNative = index.characters.get(targetChar);
     if (!item || !targetNative) return;
     if (!C.eligible(item, targetNative, slot)) { toast(`${name('characters', targetChar)} cannot equip ${name('equipment', itemId)}.`); return; }
+    const wbDraft = ui.finderFrom === 'party' && optimizerController?.draftFor?.(targetChar);
+    if (wbDraft) {
+      // Opened from the Workbench: equip on its draft, counting teammates' Workbench drafts, and go back there.
+      const { manualPartyIds, benchIds } = optimizerController.roster();
+      for (const id of [...manualPartyIds, ...benchIds]) optimizerController.draftFor(id);
+      const have = C.stock(snapshot, targetChar, optimizerController.stockPlans(), ui.reserve).get(itemId) || 0;
+      const back = () => { optimizerController.state.workbenchCharId = targetChar; view = 'party'; scrollTo({ top: 0 }); render(); };
+      let slotKey = slot;
+      if (slot === 'accessory') {
+        const worn = wbDraft.accessoryIds.filter(id => Number(id) === itemId).length;
+        if (have <= worn) {
+          back();
+          toast(have <= 0 ? `No unreserved copy of ${name('equipment', itemId)} is available for ${name('characters', targetChar)}.`
+            : `${name('equipment', itemId)} is already equipped on ${name('characters', targetChar)}.`);
+          return;
+        }
+        const locks = wbDraft.locks?.accessories || [];
+        const idx = wbDraft.accessoryIds.findIndex((id, i) => !(id > 0) && !locks[i]);
+        const pickIdx = idx >= 0 ? idx : wbDraft.accessoryIds.findIndex((_, i) => !locks[i]);
+        if (pickIdx < 0) { toast('All accessory slots are pinned. Unpin one in the Workbench first.'); return; }
+        slotKey = `accessory:${pickIdx}`;
+      } else {
+        if (wbDraft.locks?.[slot]) { toast(`${slot[0].toUpperCase() + slot.slice(1)} is pinned on ${name('characters', targetChar)}.`); return; }
+        if (Number(wbDraft[slot + 'Id']) !== itemId && have <= 0) {
+          back(); toast(`No unreserved copy of ${name('equipment', itemId)} is available for ${name('characters', targetChar)}.`);
+          return;
+        }
+      }
+      optimizerController.state.workbenchCharId = targetChar;
+      view = 'party';
+      optimizerController.setDraftSlot(targetChar, slotKey, itemId);
+      scrollTo({ top: 0 });
+      toast(`Equipped ${name('equipment', itemId)} on ${name('characters', targetChar)} in the Workbench draft`); return;
+    }
     cancelDeep(); ui.deep = null;
     if (ui.charId !== targetChar) { ui.charId = ui.perspective = targetChar; setDraft(); }
     else ui.perspective = targetChar;

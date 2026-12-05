@@ -43,6 +43,10 @@ test('the winning support Vision outside the three solo leaders replaces an occu
   assert.deepEqual(mage.equipment.accessoryIds,[earrings,hairpin]);
   assert.equal(mage.equipment.weaponId,weapon.id);assert.equal(mage.equipment.armorId,armor.id);
   assert.deepEqual(result.members.find(m=>m.characterId===ally).equipment,held);
+  // A focused (Workbench) search still explains each fitted piece, re-scored on the member's own route.
+  assert.deepEqual(mage.gearReasons.map(r=>[r.slot,r.index,r.reason]),[['weapon',0,'improves-model'],['armor',0,'improves-model'],
+    ['accessory',0,'improves-model'],['accessory',1,'improves-model']]);
+  assert.ok(mage.gearReasons.every(r=>r.evaluationMode==='same-abilities-without-item' && r.damageDelta>0));
   assert.ok(paidChecks.length && paidChecks.every(ids=>ids.join()===String([skill,...paid])));
   assert.ok(run.evaluations<=500);
 });
