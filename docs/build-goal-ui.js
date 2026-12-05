@@ -1,4 +1,4 @@
-import {h} from './build-details.js?v=19';
+import {h} from './build-details.js?v=20';
 
 const number=value=>Number.isFinite(Number(value))?Number(value):0;
 const amount=value=>Math.round(number(value)).toLocaleString();

@@ -1,4 +1,4 @@
-import {renderOptimizer, partyTimeText, partyStepText, partyStepPercent} from './optimizer-ui.js?v=58';
+import {renderOptimizer, partyTimeText, partyStepText, partyStepPercent} from './optimizer-ui.js?v=59';
 
 export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),getHeldPlans=()=>({}),getReserveOthers=()=>true,rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty,workbenchUi=null,getPlans=()=>getHeldPlans()||{},saveWorkbenchPlans=null,equipWorkbenchSave=null,optimizeMember=null,cancelSolo=null,getSoloBusy=()=>false,getSoloProgress=()=>'',previewUnlocks=null,getUnlocksState=()=>null,toggleRequestedEffect=null,getSuggestedBossId=()=>0,getPartyLevel=()=>1,getConstraintsHtml=()=>'',onToast=()=>{},isDesktopPicker=()=>typeof matchMedia!=='function'||matchMedia('(min-width: 900px)').matches}){
   const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',manualPartyIds:[0,0,0,0],benchIds:[],progress:'',partyIndex:0,workbenchCharId:0,workbenchTab:'summary',diffMode:'saved-vs-draft',workbenchOpenSlot:null,slotQuery:'',slotSort:'default',abilityFilters:{q:'',kind:'all',affordable:false},preferDraftInspector:false,draftBuilds:{}};
@@ -56,7 +56,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   function getWarmWorker(){
     if(typeof Worker==='undefined')return null;
     if(warmWorker && warmWorker instanceof Worker)return warmWorker;
-    warmWorker=new Worker(new URL('./optimizer-worker.js?v=82',import.meta.url));
+    warmWorker=new Worker(new URL('./optimizer-worker.js?v=83',import.meta.url));
     warmToken=null;
     attachWarmHandlers(warmWorker);
     return warmWorker;
@@ -372,7 +372,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     };
     try{
       if(warmWorker && warmWorker instanceof Worker){worker=warmWorker;}
-      else {worker=new Worker(new URL('./optimizer-worker.js?v=82',import.meta.url));warmWorker=worker;warmToken=null;}
+      else {worker=new Worker(new URL('./optimizer-worker.js?v=83',import.meta.url));warmWorker=worker;warmToken=null;}
     }
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{

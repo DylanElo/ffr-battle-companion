@@ -1,6 +1,6 @@
 // Combat timeline ledger and side-by-side build diff inspector for the 3-pane workbench.
 // Strictly CSP-clean: zero inline style attributes; progress bars use native <progress>.
-import { h } from './build-details.js?v=19';
+import { h } from './build-details.js?v=20';
 
 const list = value => (Array.isArray(value) ? value : []);
 const num = (value, fallback = 0) => (Number.isFinite(Number(value)) ? Number(value) : fallback);

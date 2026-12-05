@@ -1,14 +1,14 @@
 // 3-pane Workbench UI: Left Rail (Roster & Scenario), Center Stage (Loadout + Inline Docked Picker), Right Inspector (Summary / Ledger / Diff).
-import { h, abilityList, alwaysOnList, gearExplanation, moveDetails, partySupportPolicies, supportMoves } from './build-details.js?v=19';
-import { renderSlot, renderAbilityList, filterAvailableAbilities } from './slot-ui.js?v=16';
+import { h, abilityList, alwaysOnList, gearExplanation, moveDetails, partySupportPolicies, supportMoves } from './build-details.js?v=20';
+import { renderSlot, renderAbilityList, filterAvailableAbilities } from './slot-ui.js?v=17';
 import { renderCombatLedger, renderDiffInspector } from './ledger-ui.js?v=1';
-import { renderCompactExplanation } from './result-explanations.js?v=13';
-import { renderUnlockRecommendations } from './unlock-ui.js?v=14';
-import { incomingControls } from './encounter-ui.js?v=8';
+import { renderCompactExplanation } from './result-explanations.js?v=14';
+import { renderUnlockRecommendations } from './unlock-ui.js?v=15';
+import { incomingControls } from './encounter-ui.js?v=9';
 import { partyBattleSetup } from './battle-setup-ui.js?v=9';
 import { describeItem } from './piece-details.js?v=8';
 import { abilityLoad, equippableAbilities, canEquip, sameDraft } from './abilities.js?v=12';
-import { partyTimeText, partyStepText, partyStepPercent } from './optimizer-ui.js?v=58';
+import { partyTimeText, partyStepText, partyStepPercent } from './optimizer-ui.js?v=59';
 
 const list = v => (Array.isArray(v) ? v : []);
 const num = (v, fb = 0) => (Number.isFinite(Number(v)) ? Number(v) : fb);
