@@ -9,13 +9,13 @@ export const statusName = status => statusNames[status] || status;
 export function incomingControls(prefix, state, namedEnemy, busy) {
   const fixed = state.incomingMode === 'fixed' || (!state.incomingMode && state.incomingDamage > 0);
   const disabled = busy ? ' disabled' : '';
-  return `<label>Incoming attacks <select id="${prefix}-incoming-mode"${disabled}>
+  return `<label>Incoming attacks <select id="${prefix}-incoming-mode"${disabled} data-key="${prefix}-incoming-mode">
     <option value="boss"${fixed ? '' : ' selected'}>${namedEnemy ? 'Use this enemy’s moves' : 'No specific enemy moves'}</option>
     <option value="fixed"${fixed ? ' selected' : ''}>Set a fixed hit</option>
   </select></label>
-  <label class="check"><input type="checkbox" id="${prefix}-debuff-landed"${state.debuffOutcome==='landed'?' checked':''}${disabled}> Assume resistible debuffs from modeled actions land</label>
-  ${fixed ? `<label>Hit damage <input type="number" id="${prefix}-incoming-damage" value="${h(state.incomingDamage ?? 0)}" min="0" max="99999999" step="1"${disabled}></label>
-    <label>Hit type <select id="${prefix}-incoming-type"${disabled}><option value="Physic"${state.incomingType === 'Magic' ? '' : ' selected'}>Physical</option><option value="Magic"${state.incomingType === 'Magic' ? ' selected' : ''}>Magic</option></select></label>
+  <label class="check"><input type="checkbox" id="${prefix}-debuff-landed"${state.debuffOutcome==='landed'?' checked':''}${disabled} data-key="${prefix}-debuff-landed"> Assume resistible debuffs from modeled actions land</label>
+  ${fixed ? `<label>Hit damage <input type="number" id="${prefix}-incoming-damage" value="${h(state.incomingDamage ?? 0)}" min="0" max="99999999" step="1"${disabled} data-key="${prefix}-incoming-damage"></label>
+    <label>Hit type <select id="${prefix}-incoming-type"${disabled} data-key="${prefix}-incoming-type"><option value="Physic"${state.incomingType === 'Magic' ? '' : ' selected'}>Physical</option><option value="Magic"${state.incomingType === 'Magic' ? ' selected' : ''}>Magic</option></select></label>
     <p class="dim small">One hit per character each round, after defense and before damage reductions. Set damage to 0 to turn hits off.</p>`
     : `<p class="dim small">${namedEnemy ? 'Estimates incoming damage from known moves and the build’s defenses.' : 'Select a specific enemy to include its moves in the estimate.'}</p>`}`;
 }

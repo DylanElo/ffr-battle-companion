@@ -526,6 +526,7 @@ export function buildFinderIndex(catalog, core = globalThis.Companion) {
     if (!item.name) continue;
     const extracted = extractItemEffects(item, 'equipment', indexes);
     const passives = (item.passiveIds || []).map(id => indexes.passives.get(Number(id))).filter(Boolean);
+    const passiveExtractions = passives.map(p => extractItemEffects(p, 'passive', indexes));
     const passiveTexts = passives.map(p => `${p.name} ${description(p, indexes)}`);
     const statKeys = new Set();
     const statValues = {};
@@ -555,6 +556,7 @@ export function buildFinderIndex(catalog, core = globalThis.Companion) {
       name: item.name,
       item,
       passives,
+      passiveExtractions,
       stats: item.stats || {},
       statKeys,
       statValues,
@@ -838,8 +840,8 @@ function renderCard(row, { catalog, indexes, snapshot, available, state, charId,
   if (entry.kind === 'equipment') {
     if (statChips) body += `<div class="finder-stats">${statChips}</div>`;
     if (entry.passives.length) {
-      body += `<div class="finder-effects">${entry.passives.map(p => {
-        const ex = extractItemEffects(p, 'passive', indexes);
+      body += `<div class="finder-effects">${entry.passives.map((p, idx) => {
+        const ex = entry.passiveExtractions?.[idx] || extractItemEffects(p, 'passive', indexes);
         const isHit = [...ex.tags].some(tagMatched);
         const meta = [...new Set(ex.notes.map(noteMeta).filter(Boolean))].join(' · ');
         return `<div class="finder-effect${isHit ? ' hit' : ''}">
@@ -862,7 +864,7 @@ function renderCard(row, { catalog, indexes, snapshot, available, state, charId,
       body += `<div class="finder-tags">${metaTags}</div>`;
     }
     if (entry.isSpirit && entry.grantItems?.length) {
-      body += `<details class="finder-grants"><summary>Includes ${entry.grantItems.length} abilities & passives</summary><ul class="skills">${entry.grantItems.map(g =>
+      body += `<details class="finder-grants" data-keep="finder-grants-${h(entry.kind)}-${h(entry.id)}"><summary>Includes ${entry.grantItems.length} abilities & passives</summary><ul class="skills">${entry.grantItems.map(g =>
         `<li><b>${h(g.name)}</b><p>${h(description(g, indexes))}</p></li>`).join('')}</ul></details>`;
     }
   }

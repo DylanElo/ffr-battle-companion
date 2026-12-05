@@ -58,7 +58,7 @@ export function renderAbilityList({ abilities, equippedIds, load, lockedIds = []
         ${id ? `<button type="button" class="ghost" data-lock="skill:${h(id)}" aria-label="${locked ? 'Unlock' : 'Lock'} ${h(name)}" aria-pressed="${locked}" title="${busy ? BUSY_TITLE : 'Keep this when building'}"${busy ? ' disabled' : ''}>${locked ? 'Locked' : 'Lock'}</button>` : '<button type="button" class="ghost" disabled title="Choose an ability before locking this slot">Lock</button>'}
         <button type="button" class="ghost" data-open-slot="${key}" data-key="slot-${key}" aria-label="Change ${label}${id ? ` (${h(name)})` : ''}" aria-haspopup="dialog" aria-expanded="${openSlot === key}"${busy ? ` disabled title="${BUSY_TITLE}"` : ''}>Change</button></div>
       <div class="slot-current"><strong>${h(name)}</strong>${a ? para('dim small', `${a.cost} AP`) : ''}
-        ${a?.text ? `<details data-keep="piece-${key}"><summary>Details</summary>${para('dim small', a.text)}</details>` : ''}</div>
+        ${a?.text ? `<details data-keep="piece-skill:${h(id || slotIndex)}"><summary>Details</summary>${para('dim small', a.text)}</details>` : ''}</div>
     </section>`;
   }).join('');
   const next = emptySlots[0], addKey = `skill:${next}`;
@@ -70,8 +70,7 @@ export function renderAbilityList({ abilities, equippedIds, load, lockedIds = []
     <div class="ability-slot-grid">${cards}${add}</div>`;
 }
 
-/** reasons are computed with this slot removed; a lock only protects it from Build. */
-export function renderAbilityPicker({ abilities, equippedIds, load, lockedIds = [], reasons = {}, filters = {}, slotIndex }) {
+export function renderAbilityChoices({ abilities, equippedIds, load, lockedIds = [], reasons = {}, filters = {}, slotIndex }) {
   const currentId = Number(equippedIds[slotIndex]) > 0 ? equippedIds[slotIndex] : null;
   const current = currentId ? abilities.find(a => a.id === currentId) || { id: currentId, name: `Ability #${currentId}`, cost: null, text: '' } : null;
   const available = filterAvailableAbilities(abilities, equippedIds, reasons, filters);
@@ -82,6 +81,20 @@ export function renderAbilityPicker({ abilities, equippedIds, load, lockedIds = 
       <span class="choice-name"><strong>${h(a.name)}</strong>${isCurrent ? '<span class="planned">Equipped</span>' : ''}</span>
       ${Number.isFinite(a.cost) ? para('dim small', `${a.cost} AP`) : ''}${para('dim small', a.text)}${why ? para('note small', why) : ''}</button>`;
   };
+  return {
+    status: `${available.length} of ${totalAvailable} available abilities`,
+    choicesHtml: `<button type="button" class="choice" data-key="ability-choice-empty" data-pick-ability="-1" aria-pressed="${!current}"><span class="choice-name"><strong>Empty</strong></span><p class="dim small">Remove the ability from this slot.</p></button>
+      ${current ? choice(current) : ''}${available.map(choice).join('')}`,
+    emptyHtml: available.length ? '' : `${totalAvailable ? 'No abilities match these filters. Try another search or change the filters.' : 'No other learned abilities.'}`,
+  };
+}
+
+/** reasons are computed with this slot removed; a lock only protects it from Build. */
+export function renderAbilityPicker(options) {
+  const { equippedIds, load, lockedIds = [], filters = {}, slotIndex } = options;
+  const currentId = Number(equippedIds[slotIndex]) > 0 ? equippedIds[slotIndex] : null;
+  const current = currentId ? options.abilities.find(a => a.id === currentId) || { id: currentId } : null;
+  const { status, choicesHtml, emptyHtml } = renderAbilityChoices(options);
   return `<dialog class="window slot-picker ability-picker" id="slot-picker" aria-labelledby="picker-title">
     <div class="picker-head"><div><p class="dim small">Choose an ability</p><h2 id="picker-title">Ability ${h(slotIndex + 1)}</h2></div><button type="button" data-close-picker data-key="picker-close">Close</button></div>
     <p class="ability-load">${h(load.used)} / ${h(load.budget)} AP · ${h(load.slots)} / ${h(load.maxSlots)} slots</p>
@@ -91,11 +104,8 @@ export function renderAbilityPicker({ abilities, equippedIds, load, lockedIds = 
       <label>Ability type<select id="ability-kind" data-key="ability-kind" data-ability-filter="kind">${[['all', 'All types'], ['active', 'Active'], ['passive', 'Passive'], ['master', 'Mastery']].map(([value, label]) => `<option value="${value}"${(filters.kind || 'all') === value ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
       <label class="check"><input type="checkbox" id="ability-affordable" data-key="ability-affordable" data-ability-filter="affordable"${filters.affordable ? ' checked' : ''}> Can equip now</label>
     </div>
-    <p class="dim small" role="status">${available.length} of ${totalAvailable} available abilities</p>
-    <div class="choices">
-      <button type="button" class="choice" data-key="ability-choice-empty" data-pick-ability="-1" aria-pressed="${!current}"><span class="choice-name"><strong>Empty</strong></span><p class="dim small">Remove the ability from this slot.</p></button>
-      ${current ? choice(current) : ''}${available.map(choice).join('')}
-    </div>
-    ${available.length ? '' : `<p class="dim small">${totalAvailable ? 'No abilities match these filters. Try another search or change the filters.' : 'No other learned abilities.'}</p>`}
+    <p class="dim small" id="ability-picker-status" role="status">${status}</p>
+    <div class="choices">${choicesHtml}</div>
+    <p class="dim small" id="ability-picker-empty"${emptyHtml ? '' : ' hidden'}>${emptyHtml}</p>
   </dialog>`;
 }

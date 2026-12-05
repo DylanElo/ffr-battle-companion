@@ -93,7 +93,7 @@ export function moveDetails(ev, indexes) {
   if (!skills.length) return `<span class="move">${label}</span>`;
   // A one-skill move is already named in the summary; a sequence names each of its skills.
   const lines = skills.length === 1 ? [h(description(skills[0], indexes))] : skills.map(s => `<b>${h(s.name)}</b> — ${h(description(s, indexes))}`);
-  return `<details class="move"><summary>${label}</summary>${lines.map(line => `<p>${line}</p>`).join('')}</details>`;
+  return `<details class="move" data-keep="move-${h(ev.skillId || 'none')}"><summary>${label}</summary>${lines.map(line => `<p>${line}</p>`).join('')}</details>`;
 }
 
 // ---------- what each piece adds ----------
@@ -145,7 +145,7 @@ export function gearExplanation(member, indexes) {
     const stats = Object.entries(item?.stats || {}).filter(([, v]) => Number(v) !== 0).map(([k, v]) => `${labels[k] || k} ${Number(v) > 0 ? '+' : ''}${n(v)}`).join(' · ');
     const effects = list(item?.passiveIds).map(pid => lookup(indexes, 'passives', pid)).filter(Boolean);
     const uncounted = new Set(list(reason?.unmodeledEffects).map(t => Number(t.passiveId)));
-    return `<details class="gear-choice"><summary><span class="dim">${label}</span><b>${h(title)}</b></summary>
+    return `<details class="gear-choice" data-keep="gear-${slot}-${index ?? 0}"><summary><span class="dim">${label}</span><b>${h(title)}</b></summary>
       ${item ? `${gainText(reason) ? `<p>${h(gainText(reason))}</p>` : ''}${stats ? `<p class="dim">${h(stats)}</p>` : ''}
       ${effects.map(p => `<p><b>${h(p.name)}</b>${uncounted.has(p.id) ? ' <span class="dim">(not counted)</span>' : ''}${description(p, indexes) ? ` — ${h(description(p, indexes))}` : ''}</p>`).join('')}`
       : `<p>${h(emptyReasons[reason?.reason] || 'This result has no item comparison for this slot.')}</p>`}
@@ -162,7 +162,7 @@ export function abilityList(member, indexes, moves = []) {
     const a = ability(indexes, id), reason = reasons.find(r => Number(r.id) === Number(id));
     const grants = a?.grants ? [...list(a.grants.activeIds), ...list(a.grants.passiveIds)].map(g => ability(indexes, g)?.name).filter(Boolean) : [];
     const value = roleOf(Number(id), ev, moves) || gainText(reason);
-    return `<details class="gear-choice ability"><summary><b>${h(a?.name || `New ability #${id}`)}</b><span class="dim">${n(reason?.cost ?? a?.equipCost)} AP</span></summary>
+    return `<details class="gear-choice is-ability" data-keep="ab-${h(id)}"><summary><b>${h(a?.name || `New ability #${id}`)}</b><span class="dim">${n(reason?.cost ?? a?.equipCost)} AP</span></summary>
       ${value ? `<p>${h(value)}</p>` : ''}${a && description(a, indexes) ? `<p class="dim">${h(description(a, indexes))}</p>` : ''}
       ${grants.length ? `<p class="dim">Includes ${h(grants.join(', '))}.</p>` : ''}
     </details>`;
@@ -175,6 +175,6 @@ export function alwaysOnList(member, indexes) {
   const fromGear = new Set([e.weaponId, e.armorId, ...list(e.accessoryIds)].flatMap(id => list(lookup(indexes, 'equipment', id)?.passiveIds)).map(Number));
   const effects = list(ev.alwaysPassiveIds).map(Number).filter(id => !fromGear.has(id)).map(id => lookup(indexes, 'passives', id)).filter(Boolean);
   if (!effects.length) return '';
-  return `<div class="build-gear" aria-label="Always on">${effects.map(p => `<details class="gear-choice ability"><summary><b>${h(p.name)}</b></summary>
+  return `<div class="build-gear" aria-label="Always on">${effects.map(p => `<details class="gear-choice is-ability" data-keep="always-${h(p.id)}"><summary><b>${h(p.name)}</b></summary>
     ${description(p, indexes) ? `<p class="dim">${h(description(p, indexes))}</p>` : ''}</details>`).join('')}</div>`;
 }

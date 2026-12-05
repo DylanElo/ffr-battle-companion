@@ -42,7 +42,7 @@ export function renderResultExplanations({evaluation = {}, scenario = {}, enemyN
     ${encounterSummary(scenario)}
     ${evaluation.remainingHp===0 && evaluation.fightDamage===0 && scenario.incomingMode==='boss' ? '<p class="note"><strong>Defeated in every simulated fight.</strong> This build dealt zero damage against the selected boss.</p>' : ''}
     <p class="note"><strong>Modeled battle estimate.</strong> ${exhaustive ? (exhaustive.completed?'The exhaustive comparison covers the loaded catalog, your build constraints and the combat policies represented in this model.':'Exhaustive comparison is incomplete. A stronger build may still be found.'):'This bounded search shows the strongest builds found under these conditions, not a proven global optimum.'} Battle sequencing has not been calibrated against a live fight.</p>
-    <details><summary>Assumptions and model limits</summary>
+    <details data-keep="result-assumptions"><summary>Assumptions and model limits</summary>
       ${assumptions.length ? bullets(assumptions) : '<p>Scenario settings were not supplied with this result; its assumptions cannot be shown.</p>'}
       ${passiveTrials?`<h5>Passive search coverage</h5><p>${h(passiveTrials)}</p>`:''}
       <h5>Effects in the initial damage calculation</h5>
@@ -52,7 +52,7 @@ export function renderResultExplanations({evaluation = {}, scenario = {}, enemyN
       ${unsupported.length ? `<p>Unsupported in this passive calculation:</p>${bullets(unsupported)}` : ''}
       ${warnings.length ? `<h5>Notes for this result</h5>${bullets(warnings)}` : ''}
       ${sources.length ? `<h5>Evidence behind the model</h5>${bullets(sources)}` : ''}
-      <p><a href="model-notes.md">Battle model and limits</a> · <a href="combat-verification.md">Arithmetic verification</a> · <a href="timing-verification.md">Timing evidence</a></p>
+      <p><a href="https://github.com/DylanElo/ffr-battle-companion/blob/main/docs/model-notes.md" target="_blank" rel="noopener">Battle model and limits</a> · <a href="https://github.com/DylanElo/ffr-battle-companion/blob/main/docs/combat-verification.md" target="_blank" rel="noopener">Arithmetic verification</a> · <a href="https://github.com/DylanElo/ffr-battle-companion/blob/main/docs/timing-verification.md" target="_blank" rel="noopener">Timing evidence</a></p>
     </details>
   </section>`;
 }

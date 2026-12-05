@@ -84,7 +84,7 @@ function memberCard(member, indexes, policies, enemy, expandedMemberId, supportT
     ${gearExplanation(member, indexes)}
     <h5>Abilities <span class="dim">${num(ev.skillCost)} / ${num(ev.skillBudget)} AP</span></h5>
     ${abilityList(member, indexes, moves)}
-    ${passiveSearch?`<details class="small"><summary>Passive search: ${list(passiveSearch.triedIds).length} / ${list(passiveSearch.eligibleIds).length} sources</summary><p>Sources appearing in completed trials for this recipe.${passiveSearch.complete?'':' Search budget limited coverage.'} This does not guarantee optimal combinations or support for every native effect. <a href="model-notes.md#damage-passive-search-coverage">Model limits</a></p></details>`:''}
+    ${passiveSearch?`<details class="small" data-keep="passive-search-${h(member.characterId)}"><summary>Passive search: ${list(passiveSearch.triedIds).length} / ${list(passiveSearch.eligibleIds).length} sources</summary><p>Sources appearing in completed trials for this recipe.${passiveSearch.complete?'':' Search budget limited coverage.'} This does not guarantee optimal combinations or support for every native effect. <a href="https://github.com/DylanElo/ffr-battle-companion/blob/main/docs/model-notes.md#damage-passive-search-coverage" target="_blank" rel="noopener">Model limits</a></p></details>`:''}
     ${alwaysOn ? `<h5>Always on</h5>${alwaysOn}` : ''}
   </div></article>`;
 }
@@ -165,7 +165,7 @@ const partyGoals = [
 ];
 
 function keptMemberBuild(id,build,indexes,busy) {
-  const character=indexes.characters.get(id).name;
+  const character=indexes.characters.get(id)?.name || '#' + id;
   const gear=[build.weaponId,build.armorId,...list(build.accessoryIds)].map(itemId=>
     itemId>0 ? indexes.equipment.get(itemId)?.name || '#'+itemId : 'Empty');
   const abilities=list(build.equippedSkillIds).filter(skillId=>skillId>0).map(skillId=>

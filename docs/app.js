@@ -4,7 +4,7 @@ import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './ca
 import {createOptimizerController} from './optimizer-controller.js?v=88';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=19';
 import {shareCard, partyImage} from './share-image.js?v=12';
-import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker} from './slot-ui.js?v=16';
+import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker, renderAbilityChoices} from './slot-ui.js?v=16';
 import {equippableAbilities, abilityLoad, canEquip, validateAbilities, validatePlannedAbilities, dropUnavailable, withAbilities, learnedForBuild, applyBuildResult, retainedLocks, sameDraft, candidateActionRoute} from './abilities.js?v=12';
 import {describeItem, describeAbility} from './piece-details.js?v=8';
 import {readWorkspace, workspaceChoices, rememberWorkspace, revalidateWorkspace} from './workspace.js?v=9';
@@ -80,7 +80,11 @@ const visionFace = (id, size) => {
 
 function toast(text) {
   const t = $('#toast'); t.textContent = text; t.hidden = false;
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.hidden = true, 3000);
+  try { if (typeof t.showPopover === 'function' && !t.matches(':popover-open')) t.showPopover(); } catch {}
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => {
+    try { if (typeof t.hidePopover === 'function' && t.matches(':popover-open')) t.hidePopover(); } catch {}
+    t.hidden = true;
+  }, 3000);
 }
 function error(text = '', report = '') {
   const box = $('#error');
@@ -350,6 +354,46 @@ function welcome() {
   </section>`;
 }
 
+function constraintsStrip(mode = 'party') {
+  if (!hasSave()) return '';
+  const chips = [];
+  const pill = (key, label, active = true, clearLabel = '') =>
+    `<span class="constraint-pill${active ? ' is-active' : ''}"><span>${h(label)}</span>${clearLabel ? `<button type="button" data-clear-constraint="${h(key)}" aria-label="${h(clearLabel)}">✕</button>` : ''}</span>`;
+  if (ui.reserve) chips.push(pill('reserve', 'Gear reserved by others', true, 'Disable gear reservation'));
+  else chips.push(pill('reserve', 'Can borrow others’ gear', false, 'Enable gear reservation'));
+  if (mode === 'party') {
+    const s = optimizerController.state || {};
+    const keptCount = Object.keys(s.fixedBuilds || {}).length;
+    if (keptCount) chips.push(pill('party-kept', `${keptCount} kept build${keptCount === 1 ? '' : 's'}`, true, 'Clear kept builds'));
+    const roster = optimizerController.roster();
+    const inParty = new Set([...(roster.manualPartyIds || []), ...(roster.benchIds || [])]);
+    const outsideCount = Object.keys(plans).filter(id => !inParty.has(Number(id))).length;
+    if (outsideCount) chips.push(pill('outside-plans', `${outsideCount} outside plan${outsideCount === 1 ? '' : 's'} locking gear`, true, 'View Characters to release outside plans'));
+    const reqFx = Object.values(effectPlans()).reduce((n, list) => n + list.length, 0);
+    if (reqFx) chips.push(pill('party-effects', `${reqFx} requested effect${reqFx === 1 ? '' : 's'}`, true, ''));
+    const roles = [s.minHealers ? 'Healer' : '', s.minProtectors ? 'Protector' : ''].filter(Boolean);
+    if (roles.length) chips.push(pill('party-roles', `Require ${roles.join(' + ')}`, true, 'Clear required roles'));
+    const diffs = [];
+    if (s.difficulty && s.difficulty !== 'save') diffs.push(s.difficulty);
+    if (Number.isFinite(Number(s.mpPercent)) && Number(s.mpPercent) < 100) diffs.push(`${s.mpPercent}% MP`);
+    if (s.broken) diffs.push('Broken');
+    if (s.critical) diffs.push('Crits');
+    if (s.incomingMode === 'fixed' && Number(s.incomingDamage) > 0) diffs.push(`Fixed ${Number(s.incomingDamage).toLocaleString()} hit`);
+    if (s.debuffOutcome === 'landed') diffs.push('Debuffs land');
+    if (diffs.length) chips.push(pill('party-scenario', diffs.join(' · '), true, 'Reset party battle assumptions'));
+  } else if (ui.charId) {
+    const g = goalFor(ui.charId);
+    const lockCount = draft ? [draft.locks?.vision, draft.locks?.weapon, draft.locks?.armor, ...(draft.locks?.accessories || []), ...(draft.locks?.skillIds || []).map(() => true)].filter(Boolean).length : 0;
+    if (lockCount) chips.push(pill('char-locks', `${lockCount} locked piece${lockCount === 1 ? '' : 's'}`, true, 'Clear locks on this draft'));
+    if (g.assumedEffects?.length) chips.push(pill('char-assumed', `${g.assumedEffects.length} assumed effect${g.assumedEffects.length === 1 ? '' : 's'}`, true, 'Clear assumed effects'));
+    if (g.actionId > 0) chips.push(pill('char-action', `Pinned: ${name('skills', g.actionId)}`, true, 'Clear pinned action'));
+    if (Number(g.requirements?.minHp) > 0) chips.push(pill('char-minHp', `Min HP ${Number(g.requirements.minHp).toLocaleString()}`, true, 'Clear Min HP'));
+    if (g.requirements?.element) chips.push(pill('char-element', `Element: ${g.requirements.element}`, true, 'Clear element filter'));
+    if (g.requirements?.survive) chips.push(pill('char-survive', 'Must survive', true, 'Clear survival requirement'));
+  }
+  return `<div class="constraints-strip" role="region" aria-label="Active search constraints"><span class="constraints-strip-label">Constraints:</span>${chips.join('')}</div>`;
+}
+
 function party() {
   if (!hasSave()) return welcome();
   const {manualPartyIds,benchIds} = optimizerController.roster();
@@ -364,6 +408,7 @@ function party() {
       <select id="next-enemy" data-key="next-enemy"${optimizerController.isBusy() ? ' disabled' : ''}>${opt('general', 'Any fight (party level ' + partyLevel(manualPartyIds) + ')', general)}${bosses.map(e => opt(e.id, `${e.name} (${encounterLevel(e)})${e.id === suggested?.id && e.id !== ui.enemyId ? ' · Suggested' : ''}`, !general && e.id === ui.enemyId)).join('')}</select>
       ${enemy ? `<button type="button" class="ghost" data-inspect-boss="${enemy.id}">Boss info</button>` : ''}
     </div></header>
+    ${constraintsStrip('party')}
     ${notice?`<p class="note">${h(name('characters',ui.handoff.characterId))}’s kept build. ${h(notice)}</p>`:''}
     ${optimizerController.render({ fixedAgainst: true, picture })}
     ${!manualPartyIds.length && !benchIds.length && recruited().length ? '<div class="toolbar"><button type="button" class="ghost small" data-view="characters">Edit a character loadout</button></div>' : ''}
@@ -427,7 +472,7 @@ function bossCard(enemy) {
       ${threats.length ? `<span>Attacks with</span><div class="els">${threats.map(e => el(e)).join('')}</div>` : ''}
     </div>
     <div class="statline">${stats}</div>
-    ${enemy.traitDescriptions?.length ? `<details><summary>Libra notes</summary><ul>${enemy.traitDescriptions.map(text => `<li>${h(text)}</li>`).join('')}</ul></details>` : ''}
+    ${enemy.traitDescriptions?.length ? `<details data-keep="boss-libra-${enemy.id}"><summary>Libra notes</summary><ul>${enemy.traitDescriptions.map(text => `<li>${h(text)}</li>`).join('')}</ul></details>` : ''}
   </div></div>`;
 }
 
@@ -504,7 +549,10 @@ function buildTimeText(search) {
   return search.limitMs ? `${elapsed}s of ${search.limitMs/1000}s` : `${elapsed}s elapsed`;
 }
 function exhaustiveCount(value) {
-  return BigInt(value ?? 0).toLocaleString();
+  const raw = String(value ?? 0).trim();
+  if (/^-?\d+$/.test(raw)) return BigInt(raw).toLocaleString();
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.trunc(n).toLocaleString() : '0';
 }
 function exhaustiveMissing(coverage) {
   return [['eligible Resonances',coverage.missingVisionIds],['other Resonances with unknown Sync bonuses',coverage.missingSyncVisionIds?.filter(id=>!coverage.missingVisionIds?.includes(id))],['equipment items',coverage.missingEquipmentIds],['abilities',coverage.missingAbilityIds]]
@@ -521,10 +569,10 @@ function exhaustiveCoverageHtml(scope) {
   const missing=exhaustiveMissing(scope);
   const coverageNote=scope.completed && scope.coverageComplete===false ? ' Coverage gaps are listed below.' : '';
   return `<p class="dim small">${scope.completed?'Exhaustive search completed for the loaded catalog.':'Exhaustive search incomplete.'}${coverageNote} ${counts.join(' · ')}.${current}</p>
-    ${scope.actionScope?`<details><summary>Which command choices were compared?</summary><p>${h(scope.actionScope)}</p></details>`:''}
+    ${scope.actionScope?`<details data-keep="ex-scope"><summary>Which command choices were compared?</summary><p>${h(scope.actionScope)}</p></details>`:''}
     ${missing?`<p class="note">Missing catalog entries · ${h(missing)}. These fall outside this result.</p>`:''}
-    ${scope.excludedPolicies?.length?`<details open><summary>Command interactions outside the model</summary><ul>${scope.excludedPolicies.map(reason=>`<li>${h(reason)}</li>`).join('')}</ul></details>`:''}
-    ${scope.unclassifiedInventoryIds?.length?`<details><summary>Unknown inventory entries (${scope.unclassifiedInventoryIds.length})</summary><p>The loaded catalog could not identify the item type for ${h(scope.unclassifiedInventoryIds.map(id=>'#'+id).join(', '))}. Any equipment among these entries falls outside the comparison.</p></details>`:''}`;
+    ${scope.excludedPolicies?.length?`<details data-keep="ex-excluded" open><summary>Command interactions outside the model</summary><ul>${scope.excludedPolicies.map(reason=>`<li>${h(reason)}</li>`).join('')}</ul></details>`:''}
+    ${scope.unclassifiedInventoryIds?.length?`<details data-keep="ex-unclassified"><summary>Unknown inventory entries (${scope.unclassifiedInventoryIds.length})</summary><p>The loaded catalog could not identify the item type for ${h(scope.unclassifiedInventoryIds.map(id=>'#'+id).join(', '))}. Any equipment among these entries falls outside the comparison.</p></details>`:''}`;
 }
 function draftCommandRoute(member,build) {
   if(!member?.evaluation?.turn)return null;
@@ -840,24 +888,13 @@ function characters() {
   const available = C.stock(snapshot, ui.charId, plans, ui.reserve);
   const savedIds = [saved.equipment.weaponId, saved.equipment.armorId, ...saved.equipment.accessoryIds];
   const gearKey = (slot, i) => slot === 'accessory' ? `accessory:${i}` : slot;
-  const draftWith = (slot, i, id) => { const d = structuredClone(draft); if (slot === 'accessory') d.accessoryIds[i] = id; else if (slot === 'vision') d.visionId = id; else d[slot + 'Id'] = id; return d; };
-  const deltaText = d => { const base = totals(draft).stats, next = totals(d).stats;
-    return CARD_STATS.map(([k, label]) => { const c = (Number(next[k]) || 0) - (Number(base[k]) || 0); return c ? `${c > 0 ? '+' : ''}${c} ${label}` : ''; }).filter(Boolean).join(', '); };
   const itemView = (id, delta = '') => { const item = index.equipment.get(Number(id)); return item ? { ...describeItem(item, index), statsText: statsText(item), delta }
     : { id: -1, name: 'Empty', statsText: '', delta, text: '', effects: [] }; };
   const lk = draft.locks, slotLocked = key => key === 'vision' ? lk.vision : key === 'weapon' || key === 'armor' ? lk[key] : !!lk.accessories[+key.slice(10)];
-  let picker = '';
-  const slotView = options => { if (options.open) picker = renderPicker(options); return renderSlot(options); };
   const slotRows = [['weapon', 'Weapon', draft.weaponId], ['armor', 'Armor', draft.armorId], ...draft.accessoryIds.map((id, i) => ['accessory', `Accessory ${i + 1}`, id, i])]
     .map(([slot, label, id, i = 0], n) => {
       const key = gearKey(slot, i), cur = Number(id), open = ui.openSlot === key;
-      let choices = [];
-      if (open) {
-        const list = C.candidates(catalog, native, C.stockForSlot(available, draft, slot, i), slot, goal);
-        const ids = [-1, ...(cur > 0 && !list.some(x => x.id === cur) ? [cur] : []), ...list.map(x => x.id)];
-        choices = ids.map(x => itemView(x, x === cur ? '' : deltaText(draftWith(slot, i, x))));
-      }
-      return slotView({ key, label, current: itemView(cur), locked: slotLocked(key), open, choices, changed: cur !== Number(savedIds[n]), busy });
+      return renderSlot({ key, label, current: itemView(cur), locked: slotLocked(key), open, choices: [], changed: cur !== Number(savedIds[n]), busy });
     }).join('');
   const v = index.visions.get(Number(draft.visionId));
   const visionView = (r, delta = '') => r ? { id: r.id, name: r.name, statsText: '', delta, text: r.description || '', effects: [] } : { id: -1, name: 'None', statsText: '', delta, text: '', effects: [] };
@@ -865,9 +902,8 @@ function characters() {
     ? {id: draft.visionId, name: name('visions', draft.visionId), text: 'Import matching game data to model this kit.'}
     : {...visionView(v), skills: v ? C.accessibleSkills(v, owned(v.id), ui.charId, catalog)
       .map(s => ({name: s.name, text: [skillMeta(s), s.desc && description(s, index)].filter(Boolean).join('. ')})) : []};
-  const visionSlot = slotView({ key: 'vision', label: 'Resonance', current: currentVision, locked: lk.vision, open: ui.openSlot === 'vision',
-    choices: ui.openSlot === 'vision' ? [visionView(null), ...snapshot.resonances.map(r => index.visions.get(r.id)).filter(Boolean).map(r => visionView(r))] : [],
-    changed: Number(draft.visionId) !== Number(saved.equipment.visionId), busy });
+  const visionSlot = renderSlot({ key: 'vision', label: 'Resonance', current: currentVision, locked: lk.vision, open: ui.openSlot === 'vision',
+    choices: [], changed: Number(draft.visionId) !== Number(saved.equipment.visionId), busy });
   const warning = C.validPlan(catalog, snapshot, ui.charId, draft, plans, ui.reserve)
     || draftAbilityIssue();
   const isPlan = plans[ui.charId] && sameDraft(draft,plans[ui.charId],saved);
@@ -907,10 +943,10 @@ function characters() {
     loadout:{vision:draft.visionId>0?name('visions',draft.visionId):'No Resonance',weapon:draft.weaponId>0?name('equipment',draft.weaponId):'No weapon',
       abilityCount:draft.equippedSkillIds.filter(id=>id>0).length,action:!problem && selectedBuild.actionId>0?
         selectedBuild.actionRoute?.turn?.recipeLabel || name('skills',selectedBuild.actionId):''}});
-  return `${back}<h1 class="visually-hidden">Character loadout</h1><div class="chars">${roster}<div class="character-workspace">${guide}<section class="window character-overview">${card}${setup}</section><section class="window build-controls">${deepPanel(native, step === 'build')}</section>
+  return `${back}<h1 class="visually-hidden">Character loadout</h1><div class="chars">${roster}<div class="character-workspace">${constraintsStrip('characters')}${guide}<section class="window character-overview">${card}${setup}</section><section class="window build-controls">${deepPanel(native, step === 'build')}</section>
     ${result ? `<details class="window build-analysis" data-keep="build-analysis" open><summary data-key="build-analysis">${h(resultSummary)}</summary>${result}</details>` : ''}
     <div class="loadout-grid">${equip}<section class="window ability-panel" aria-labelledby="ability-panel-title">${abilityPanel()}</section></div>
-    <details class="window unlock-wrap" data-keep="unlock-wrap"${unlockOpen ? ' open' : ''}><summary>Next useful Sync unlocks <span class="dim small">— preview upcoming Resonance milestones</span></summary>${renderUnlockRecommendations({state: ui.unlocks, indexes: index, parameterNames: globalThis.CompanionStats.parameterNames, buildBusy: !!ui.deep?.busy})}</details></div></div>${picker}`;
+    <details class="window unlock-wrap" data-keep="unlock-wrap"${unlockOpen ? ' open' : ''}><summary>Next useful Sync unlocks <span class="dim small">— preview upcoming Resonance milestones</span></summary>${renderUnlockRecommendations({state: ui.unlocks, indexes: index, parameterNames: globalThis.CompanionStats.parameterNames, buildBusy: !!ui.deep?.busy})}</details></div></div>`;
 }
 
 // The way through the site, ticked off as the player goes. The next step's action is the page's main button.
@@ -1020,7 +1056,7 @@ function deepResult() {
     ${!scope && !d.busy && !Number.isFinite(d.gearEvaluations) && d.lastProgress && ['limited','stopped'].includes(d.status) ? `<p class="dim small">Last update · ${h(d.lastProgress)}</p>` : ''}
     ${d.status==='stopped'?'<p class="note">Stopped early. This is the best completed build found before you stopped.</p>':''}
     ${renderResultExplanations({evaluation: ev, scenario: d.scenario, enemyName: against, goals: d.goals, pinned: d.pinned, evidence: d.evidence, exhaustive:scope})}
-    ${r.gearReasons?.length ? `<details><summary>What the gear changes against ${h(against)}</summary>${gearExplanation(r,index)}</details>` : ''}
+    ${r.gearReasons?.length ? `<details data-keep="gear-changes-${ui.charId}"><summary>What the gear changes against ${h(against)}</summary>${gearExplanation(r,index)}</details>` : ''}
     </details>
     <div class="toolbar"><button type="button" class="ghost" id="share-build" title="A picture of this build to paste into Discord"${d.busy?' disabled':''}>Copy image</button></div>
   </div>`;
@@ -1066,17 +1102,65 @@ function shareBuild() {
 
 // Equipped abilities and their picker. Gear effects show on each gear slot, the Resonance's skills in its slot's
 // details, and owned gear in each slot's picker and the Finder.
-function abilityPanel() {
+function abilityOptions() {
   const learned = learnedFor(draft.visionId), ids = draft.equippedSkillIds || [];
   const abilities = learned ? equippableAbilities(learned, index) : [];
-  const options = learned && { abilities, equippedIds: ids, load: abilityLoad(ids, learned, index), lockedIds: draft.locks.skillIds };
-  let body = options ? renderAbilityList({...options, openSlot: ui.openSlot, busy: !!ui.deep?.busy}) : '<p class="dim">Abilities unavailable.</p>';
-  if (options && ui.openSlot?.startsWith('skill:')) {
-    const slotIndex = +ui.openSlot.slice(6), remaining = ids.filter((_, n) => n !== slotIndex);
-    body += renderAbilityPicker({...options, slotIndex, filters: ui.abilityFilters,
-      reasons: Object.fromEntries(abilities.map(a => [a.id, canEquip(a.id, remaining, learned, index)]).filter(([, why]) => why))});
-  }
+  return learned && { learned, abilities, equippedIds: ids, load: abilityLoad(ids, learned, index), lockedIds: draft.locks.skillIds };
+}
+
+function abilityPanel() {
+  const options = abilityOptions();
+  const body = options ? renderAbilityList({...options, openSlot: ui.openSlot, busy: !!ui.deep?.busy}) : '<p class="dim">Abilities unavailable.</p>';
   return `<div class="loadout-head"><div><h3 id="ability-panel-title">Abilities</h3><p class="dim small">Equip within the AP and slot limits, or lock one to keep it when building.</p></div></div>${body}`;
+}
+
+function buildSlotPickerMarkup() {
+  if (view !== 'characters' || !hasSave() || !draft || !ui.openSlot) return '';
+  const native = index.characters.get(ui.charId);
+  if (!native) return '';
+  if (ui.openSlot.startsWith('skill:')) {
+    const options = abilityOptions();
+    if (!options) return '';
+    const slotIndex = +ui.openSlot.slice(6), remaining = options.equippedIds.filter((_, n) => n !== slotIndex);
+    return renderAbilityPicker({...options, slotIndex, filters: ui.abilityFilters,
+      reasons: Object.fromEntries(options.abilities.map(a => [a.id, canEquip(a.id, remaining, options.learned, index)]).filter(([, why]) => why))});
+  }
+  const available = C.stock(snapshot, ui.charId, plans, ui.reserve);
+  const visionView = (r, delta = '') => r ? { id: r.id, name: r.name, statsText: '', delta, text: r.description || '', effects: [] } : { id: -1, name: 'None', statsText: '', delta, text: '', effects: [] };
+  if (ui.openSlot === 'vision') {
+    const v = index.visions.get(Number(draft.visionId));
+    return renderPicker({ key: 'vision', label: 'Resonance', current: visionView(v),
+      choices: [visionView(null), ...snapshot.resonances.map(r => index.visions.get(r.id)).filter(Boolean).map(r => visionView(r))] });
+  }
+  const [slot, idxStr] = ui.openSlot.split(':'), i = Number(idxStr || 0);
+  const label = slot === 'weapon' ? 'Weapon' : slot === 'armor' ? 'Armor' : `Accessory ${i + 1}`;
+  const cur = Number(slot === 'accessory' ? draft.accessoryIds[i] : draft[slot + 'Id']);
+  const { keys } = gearPriorities(), goal = C.priorityGoal(catalog, keys);
+  const baseTotals = totals(draft).stats;
+  const draftWith = id => { const d = structuredClone(draft); if (slot === 'accessory') d.accessoryIds[i] = id; else d[slot + 'Id'] = id; return d; };
+  const deltaText = d => { const next = totals(d).stats;
+    return CARD_STATS.map(([k, lbl]) => { const c = (Number(next[k]) || 0) - (Number(baseTotals[k]) || 0); return c ? `${c > 0 ? '+' : ''}${c} ${lbl}` : ''; }).filter(Boolean).join(', '); };
+  const itemView = (id, delta = '') => { const item = index.equipment.get(Number(id)); return item ? { ...describeItem(item, index), statsText: statsText(item), delta }
+    : { id: -1, name: 'Empty', statsText: '', delta, text: '', effects: [] }; };
+  const list = C.candidates(catalog, native, C.stockForSlot(available, draft, slot, i), slot, goal);
+  const ids = [-1, ...(cur > 0 && !list.some(x => x.id === cur) ? [cur] : []), ...list.map(x => x.id)];
+  return renderPicker({ key: ui.openSlot, label, current: itemView(cur), choices: ids.map(x => itemView(x, x === cur ? '' : deltaText(draftWith(x)))) });
+}
+
+function patchAbilityPicker() {
+  const picker = $('#slot-picker');
+  if (!picker || !ui.openSlot?.startsWith('skill:')) return false;
+  const options = abilityOptions();
+  if (!options) return false;
+  const slotIndex = +ui.openSlot.slice(6), remaining = options.equippedIds.filter((_, n) => n !== slotIndex);
+  const { status, choicesHtml, emptyHtml } = renderAbilityChoices({...options, slotIndex, filters: ui.abilityFilters,
+    reasons: Object.fromEntries(options.abilities.map(a => [a.id, canEquip(a.id, remaining, options.learned, index)]).filter(([, why]) => why))});
+  const statusEl = $('#ability-picker-status'), choicesEl = $('#slot-picker .choices'), emptyEl = $('#ability-picker-empty');
+  if (!statusEl || !choicesEl) return false;
+  statusEl.textContent = status;
+  choicesEl.innerHTML = choicesHtml;
+  if (emptyEl) { emptyEl.textContent = emptyHtml; emptyEl.hidden = !emptyHtml; }
+  return true;
 }
 
 // ---------- resonances ----------
@@ -1135,7 +1219,7 @@ function resonances() {
 function kit(v) {
   const o = owned(v.id), m = C.mastery(v, o, ui.perspective), tier = catalog.legacyTiers.find(t => t.id === v.id);
   const next = o && m.rows.filter(r => !r.reached && r.kind === 'Sync').sort((a, b) => a.required - b.required)[0];
-  const stages = kind => `<details ${kind === 'Sync' && o ? 'open' : ''}><summary>${kind} unlocks</summary><ul class="skills">${m.rows.filter(r => r.kind === kind).map(r => `<li class="${r.reached ? 'got' : ''}">
+  const stages = kind => `<details data-keep="kit-${kind}-${v.id}" ${kind === 'Sync' && o ? 'open' : ''}><summary>${kind} unlocks</summary><ul class="skills">${m.rows.filter(r => r.kind === kind).map(r => `<li class="${r.reached ? 'got' : ''}">
     <b>${h(grantName(r))}</b> <span class="meta">at ${r.required} points${o ? (r.reached ? ', unlocked' : '') : ''}</span>${grantDesc(r) ? `<p>${h(grantDesc(r))}</p>` : ''}</li>`).join('')}</ul></details>`;
   return `<div class="hero">${visionFace(v.id, 'lg')}<div>
       <h2>${h(v.name)} ${tier ? `<span class="tier ${h(tier.impact)}" title="Impact tier ${h(tier.impact)}"><span class="visually-hidden">Impact tier </span>${h(tier.impact)}</span>` : ''}</h2>
@@ -1432,16 +1516,33 @@ addEventListener('beforeunload', e => {
   if (ui.deep?.busy || ui.unlocks?.busy || optimizerController.isBusy() || ui.plansSessionOnly) { e.preventDefault(); e.returnValue = ''; }
 });
 
+function patchRegion(container, html, { restoreFocusSelector = null } = {}) {
+  if (!container) return;
+  const scrollables = [...container.querySelectorAll('.pick, .gallery, .comparison-scroll')]
+    .map((el, i) => [i, el.scrollTop, el.scrollLeft]);
+  const panels = 'details[data-keep], [data-party-member] details';
+  const detailKey = d => d.dataset.keep || JSON.stringify([d.closest('[data-party-member]')?.dataset.partyMember, d.querySelector('summary')?.textContent]);
+  const disclosureStates = new Map([...container.querySelectorAll(panels)].map(d => [detailKey(d), { open: d.open, initial: d.dataset.initialOpen === 'true' }]));
+  container.classList?.add('no-details-anim');
+  container.innerHTML = html;
+  for (const d of container.querySelectorAll(panels)) {
+    const previous = disclosureStates.get(detailKey(d)), initial = d.open;
+    d.dataset.initialOpen = String(initial);
+    if (previous && (previous.open || previous.initial === initial)) d.open = previous.open;
+  }
+  const nextScrollables = [...container.querySelectorAll('.pick, .gallery, .comparison-scroll')];
+  for (const [i, top, left] of scrollables) {
+    if (nextScrollables[i]) { nextScrollables[i].scrollTop = top; nextScrollables[i].scrollLeft = left; }
+  }
+  requestAnimationFrame?.(() => container.classList?.remove('no-details-anim'));
+  return restoreFocusSelector ? container.querySelector(restoreFocusSelector) : null;
+}
+
 function render() {
   renderCatalogPanel();
   renderSession();
   const active = document.activeElement, key = active?.dataset?.key, activeId = active?.id, sel = active?.selectionStart;
   const signature = key || activeId ? null : focusSignature(active);
-  const pickerScroll = $('#slot-picker')?.scrollTop || 0;
-  // Keep the player's disclosure choices when only the contents change.
-  const panels='details[data-keep], [data-party-member] details';
-  const detailKey=d=>d.dataset.keep || JSON.stringify([d.closest('[data-party-member]').dataset.partyMember,d.querySelector('summary')?.textContent]);
-  const disclosureStates = new Map([...document.querySelectorAll(panels)].map(d=>[detailKey(d), {open:d.open, initial:d.dataset.initialOpen === 'true'}]));
   const nav = $('#app-nav');
   if (!nav.firstElementChild) nav.innerHTML = `<ul>${VIEWS.map(([id, label]) =>
     `<li><button type="button" data-view="${id}">${label}</button></li>`).join('')}</ul>`;
@@ -1449,20 +1550,39 @@ function render() {
     if (item.dataset.view === (view === 'characters' ? 'party' : view)) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
   }
-  $('#app').dataset.view = view;
-  $('#app').innerHTML = `${contextBar()}${RENDER[view]()}`;
-  for (const d of document.querySelectorAll(panels)) {
-    const previous = disclosureStates.get(detailKey(d)), initial = d.open;
-    d.dataset.initialOpen = String(initial);
-    if (previous && (previous.open || previous.initial === initial)) d.open = previous.open;
+  const appEl = $('#app');
+  appEl.dataset.view = view;
+  patchRegion(appEl, `${contextBar()}${RENDER[view]()}`);
+  const host = $('#picker-host'), wantKey = view === 'characters' && ui.openSlot ? `${ui.charId}:${ui.openSlot}` : '';
+  let picker = $('#slot-picker');
+  if (host) {
+    if (!wantKey) {
+      if (picker?.open) try { picker.close(); } catch {}
+      if (host.innerHTML) host.innerHTML = '';
+      host.dataset.slot = '';
+      picker = null;
+    } else if (!picker || !picker.open || host.dataset.slot !== wantKey) {
+      const pickerScroll = picker?.scrollTop || 0;
+      host.innerHTML = buildSlotPickerMarkup();
+      host.dataset.slot = wantKey;
+      picker = $('#slot-picker');
+      if (picker) {
+        if (!picker.open) picker.showModal();
+        if ($('#slot-q')) { $('#slot-q').value = ui.slotQ; filterPicker(); }
+        picker.scrollTop = pickerScroll;
+      }
+    }
   }
-  const picker = $('#slot-picker');
-  if (picker) { if(!picker.open)picker.showModal(); if ($('#slot-q')) { $('#slot-q').value = ui.slotQ; filterPicker(); } picker.scrollTop = pickerScroll; }
   let target = key ? [...document.querySelectorAll('[data-key]')].find(e => e.dataset.key === key)
     : activeId && document.getElementById(activeId);
   if (key === 'party-build-action' && target?.closest('details:not([open])')) target = $('#party-result-title');
   if (!target && signature && !active.isConnected) target = sameControl(signature);
-  if (target) { target.focus({ preventScroll: true }); if (sel != null && target.type === 'search') target.setSelectionRange(sel, sel); }
+  if (target) {
+    target.focus({ preventScroll: true });
+    if (sel != null && ['search', 'text', 'number'].includes(target.type)) {
+      try { target.setSelectionRange(sel, sel); } catch {}
+    }
+  }
   if (!picker) revealSelectedRow();
   syncAddress();
   if (ui.revealDetail) {
@@ -1652,6 +1772,32 @@ document.addEventListener('click', e => {
       view = 'finder'; scrollTo({ top: 0 });
     }); return;
   }
+  if (t.dataset.clearConstraint) {
+    const key = t.dataset.clearConstraint;
+    if (key === 'reserve') { if (blockedByBuild() || blockedByPartySearch()) return; cancelDeep(); ui.deep = null; ui.reserve = !ui.reserve; optimizerController.invalidate(); render(); return; }
+    if (key === 'party-roles' || key === 'party-scenario' || key === 'party-kept') {
+      if (blockedByPartySearch()) return;
+      optimizerController.clearConstraint?.(key.slice(6)); render(); return;
+    }
+    if (key === 'outside-plans') {
+      if (blockedByPartySearch()) return;
+      go(() => { view = 'characters'; scrollTo({ top: 0 }); });
+      const opts = document.querySelector('details.roster-options');
+      if (opts) opts.open = true;
+      return;
+    }
+    if (!ui.charId || blockedByBuild()) return;
+    if (key === 'char-locks' && draft) {
+      draft.locks = C.emptyLocks(draft.accessoryIds.length);
+      cancelDeep(); ui.deep = null; render(); return;
+    }
+    if (key === 'char-assumed') { if (blockedByPartySearch()) return; setGoal(ui.charId, { assumedEffects: [] }); cancelDeep(); ui.deep = null; optimizerController.invalidate(); render(); return; }
+    if (key === 'char-action') { setGoal(ui.charId, { actionId: 0 }); cancelDeep(); ui.deep = null; render(); return; }
+    if (key === 'char-minHp') { setGoal(ui.charId, { requirements: { ...goalFor(ui.charId).requirements, minHp: '' } }); cancelDeep(); ui.deep = null; render(); return; }
+    if (key === 'char-element') { setGoal(ui.charId, { requirements: { ...goalFor(ui.charId).requirements, element: '' } }); cancelDeep(); ui.deep = null; render(); return; }
+    if (key === 'char-survive') { setGoal(ui.charId, { requirements: { ...goalFor(ui.charId).requirements, survive: false } }); cancelDeep(); ui.deep = null; render(); return; }
+    return;
+  }
   if (t.hasAttribute('data-close-picker')) { closePicker(); return; }
   if ((t.dataset.openSlot || t.dataset.pickAbility || t.dataset.pickSlot || t.dataset.lock) && blockedByBuild()) return;
   if (t.dataset.openSlot) { ui.openSlot = t.dataset.openSlot; ui.slotQ = ''; render(); return; }
@@ -1659,9 +1805,10 @@ document.addEventListener('click', e => {
     const slotIndex = +ui.openSlot?.slice(6), ids = [...(draft.equippedSkillIds || [])], id = +t.dataset.pickAbility;
     const learned = learnedFor(draft.visionId);
     if (!ui.openSlot?.startsWith('skill:') || !learned || !Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= learned.maxSkillSlots) return;
-    const previous = ids[slotIndex], remaining = ids.filter((_, n) => n !== slotIndex);
+    const previous = Number(ids[slotIndex] ?? -1), remaining = ids.filter((_, n) => n !== slotIndex);
+    if (id === previous) { closePicker(); return; }
     if (id > 0 && (remaining.includes(id) || canEquip(id, remaining, learned, index))) return;
-    if (id!==previous) clearDraftCommand();
+    clearDraftCommand();
     cancelDeep(); ui.deep = null;
     while (ids.length <= slotIndex) ids.push(-1);
     ids[slotIndex] = id; draft.equippedSkillIds = ids;
@@ -1669,8 +1816,11 @@ document.addEventListener('click', e => {
     closePicker(); return;
   }
   if (t.dataset.pickSlot) {
-    const key = t.dataset.pickSlot, id = +t.dataset.id; cancelDeep(); ui.deep = null; ui.openSlot = null;
-    if (id!==(key.startsWith('accessory:')?draft.accessoryIds[+key.slice(10)]:draft[key+'Id'])) clearDraftCommand();
+    const key = t.dataset.pickSlot, id = +t.dataset.id;
+    const prevId = Number(key.startsWith('accessory:') ? draft.accessoryIds[+key.slice(10)] : draft[key + 'Id']);
+    if (id === prevId) { closePicker(); return; }
+    cancelDeep(); ui.deep = null; ui.openSlot = null;
+    clearDraftCommand();
     if (key === 'vision') {
       draft.visionId = id;
       const learned = learnedFor(id);
@@ -1892,7 +2042,7 @@ document.addEventListener('input', e => {
     return;
   }
   if (t.id === 'slot-q') { ui.slotQ = t.value; filterPicker(); return; }
-  if (t.id === 'ability-q') { ui.abilityFilters.q = t.value; render(); return; }
+  if (t.id === 'ability-q') { ui.abilityFilters.q = t.value; if (typeof patchAbilityPicker !== 'function' || !patchAbilityPicker()) render(); return; }
   if (t.id === 'finder-q') { ui.finder.q = t.value; ui.finder.limit = 0; render(); return; }
   if (map[t.id]) { ui[map[t.id]] = t.value; render(); }
 });
@@ -1911,7 +2061,7 @@ document.addEventListener('change', e => {
   if (t.id === 'workspace-source') { ui.transferHash = t.value; return; }
   if (t.id === 'ability-kind' || t.id === 'ability-affordable') {
     ui.abilityFilters[t.id === 'ability-kind' ? 'kind' : 'affordable'] = t.id === 'ability-kind' ? t.value : t.checked;
-    render(); return;
+    if (typeof patchAbilityPicker !== 'function' || !patchAbilityPicker()) render(); return;
   }
   if (t.id === 'finder-sort') { ui.finder.sort = t.value; render(); return; }
   if (t.id === 'finder-owned') { ui.finder.ownedOnly = t.checked; ui.finder.limit = 0; render(); return; }

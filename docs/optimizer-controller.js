@@ -263,10 +263,29 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     }
   });
   document.addEventListener('input',event=>{
-    if(event.target.id==='optimizer-enemy-q'){cancel();state.enemyQ=event.target.value;result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();}
+    const input=event.target;
+    if(input.id==='optimizer-enemy-q'){cancel();state.enemyQ=input.value;result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();return;}
+    if((input.id==='optimizer-mp' || input.id==='optimizer-incoming-damage') && input.dataset){
+      syncSource();cancel();
+      const raw=String(input.value);
+      input.dataset.committedValue=raw;
+      if(input.id==='optimizer-mp'){
+        const value=Number(raw);
+        if(raw.trim() && Number.isFinite(value))state.mpPercent=Math.max(0,Math.min(100,value));
+      }else{
+        state.incomingDamage=Math.max(0,Math.min(99999999,Math.trunc(Number(raw)||0)));
+      }
+      result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();
+      const field=document.getElementById?.(input.id);
+      if(field && field.dataset){field.value=raw;field.dataset.committedValue=raw;}
+    }
   });
   document.addEventListener('change',event=>{
     const input=event.target;
+    if((input.id==='optimizer-mp' || input.id==='optimizer-incoming-damage') && input.dataset?.committedValue===String(input.value)){
+      input.value=input.id==='optimizer-mp'?String(state.mpPercent):String(state.incomingDamage);
+      return;
+    }
     if(input.dataset?.partySeat!==undefined || input.dataset?.partyBenchSeat!==undefined){
       const active=input.dataset.partySeat!==undefined,group=active?'active':'bench';
       const index=Number(active?input.dataset.partySeat:input.dataset.partyBenchSeat);
@@ -294,10 +313,19 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
       result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();
     }
   });
+  function clearConstraint(kind){
+    if(busy)return false;
+    syncSource();cancel();
+    if(kind==='roles'){state.minHealers=0;state.minProtectors=0;}
+    else if(kind==='scenario'){Object.assign(state,{difficulty:'save',mpPercent:100,incomingMode:state.enemyId?'boss':'fixed',incomingDamage:0,incomingType:'Physic',broken:false,critical:false,debuffOutcome:'guaranteed'});}
+    else if(kind==='kept'){state.fixedBuilds={};}
+    result=null;error='';state.partyIndex=0;expandedMemberId=null;rerender();
+    return true;
+  }
   function clearFixedBuild(characterId){
     if(busy || !state.fixedBuilds[characterId])return false;
     invalidate();delete state.fixedBuilds[characterId];rerender();
     return true;
   }
-  return {render,cancel,invalidate,includeCharacter,getFixedBuild,clearFixedBuild,heldGear,roster,setRosterSeat,moveRosterSeat,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy};
+  return {render,cancel,invalidate,includeCharacter,getFixedBuild,clearFixedBuild,clearConstraint,heldGear,roster,setRosterSeat,moveRosterSeat,setEnemy,setAgainst,teamScenario,against:()=>state.against,isBusy:()=>busy};
 }

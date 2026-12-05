@@ -80,6 +80,14 @@
 .character-result-section > summary span { color: var(--dim); font-size: 13px; }
 #character-loadout { scroll-margin-top: 12px; }
 
+@media (max-width: 900px) {
+  .character-workspace .card,
+  .character-workspace .card:has(.character-stats[open]) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}
+
 @media (max-width: 880px) {
   .chars > .roster {
     display: flex;
@@ -113,8 +121,8 @@
   .character-team-heading { flex-wrap: wrap; gap: 8px; }
   .character-team-heading > button { white-space: normal; max-width: 100%; }
   .character-team-heading .selected-loadout { font-size: 14px; }
-  .character-workspace .deep > .toolbar { grid-row: auto; grid-column: 1 / -1; }
-  .character-workspace .deep .against { grid-column: 1 / -1; }
+  .character-workspace .deep > .toolbar,
+  .character-workspace .deep .against { grid-row: auto; grid-column: 1 / -1; }
   .character-team-build .battle-setup > summary,
   .character-result-section > summary { min-height: 36px; }
   .assumption-summary { margin-inline-start: 6px; }

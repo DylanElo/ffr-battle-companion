@@ -1,5 +1,6 @@
 /* Manual party seats share the native selects, portraits and menu frame used by Characters. */
 .party-setup {
+  display: grid;
   min-width: 0;
   margin: 0;
   padding: clamp(14px, 2.3vw, 24px);

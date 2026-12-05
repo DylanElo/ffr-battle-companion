@@ -29,8 +29,7 @@
 .result-lineup .lineup-kept button, .result-lineup button[aria-expanded="true"] { border-color: var(--gold); }
 .result-lineup .face { width: clamp(2.8rem,4.6vw,4rem); height: auto; }
 .result-lineup strong, .result-lineup span, .result-lineup small { display: block; line-height: 1.28; }
-.result-lineup strong { font-size: 1.02rem; }
-.result-lineup strong { color: var(--ink); }
+.result-lineup strong { font-size: 1.02rem; color: var(--ink); }
 .result-lineup .lineup-name > span { margin-top: .12rem; font-size: .84rem; color: var(--dim); }
 .result-lineup small { margin-top: .2rem; font-size: .73rem; color: var(--gold); }
 .party-result .effect-coverage { margin: 1.4rem 0 0; }
@@ -92,7 +91,8 @@
   .result-lineup { gap: .35rem; }
   .result-lineup button { gap: .35rem; padding: .4rem; }
   .result-lineup button::after { font-size: .8rem; }
-  .result-lineup .face { width: 2.3rem; height: 2.3rem; }
+  .result-lineup .face,
+  .result-bench .result-lineup .face { width: 2.1rem; height: 2.1rem; }
   .result-lineup strong { font-size: .9rem; }
   .result-lineup .lineup-name > span { font-size: .75rem; }
   .coverage-table { width: calc(100% - 1rem); margin-inline: .5rem; }
