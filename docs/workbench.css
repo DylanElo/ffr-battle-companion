@@ -225,6 +225,43 @@
   gap: 8px;
 }
 .wb-run-buttons .primary { grid-column: 1 / -1; }
+.wb-budget-pick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--dim);
+}
+.wb-budget-pick select {
+  max-width: 150px;
+  font-size: 12px;
+  padding: 3px 6px;
+}
+.wb-best-so-far {
+  margin: 2px 0;
+  color: var(--good);
+}
+@keyframes wb-bar-slide {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+progress#party-bar:not([value]) {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--edge);
+  background: linear-gradient(90deg, rgba(255, 215, 94, .12) 0%, rgba(255, 215, 94, .65) 50%, rgba(255, 215, 94, .12) 100%);
+  background-size: 200% 100%;
+  animation: wb-bar-slide 1.6s linear infinite;
+}
+progress#party-bar:not([value])::-webkit-progress-bar {
+  background: transparent;
+}
+progress#party-bar:not([value])::-moz-progress-bar {
+  background: transparent;
+}
 
 .wb-scenario-grid {
   display: grid;

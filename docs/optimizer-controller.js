@@ -1,7 +1,7 @@
 import {renderOptimizer, partyTimeText, partyStepText, partyStepPercent} from './optimizer-ui.js?v=59';
 
 export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>({}),getEffectPlans=()=>({}),getHeldPlans=()=>({}),getReserveOthers=()=>true,rerender,isVisible=()=>true,stageParty,canEquip=()=>false,equipParty,shareParty,workbenchUi=null,getPlans=()=>getHeldPlans()||{},saveWorkbenchPlans=null,equipWorkbenchSave=null,optimizeMember=null,cancelSolo=null,getSoloBusy=()=>false,getSoloProgress=()=>'',getSoloNote=()=>'',previewUnlocks=null,getUnlocksState=()=>null,toggleRequestedEffect=null,getSuggestedBossId=()=>0,getPartyLevel=()=>1,getConstraintsHtml=()=>'',onToast=()=>{},isDesktopPicker=()=>typeof matchMedia!=='function'||matchMedia('(min-width: 900px)').matches}){
-  const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',manualPartyIds:[0,0,0,0],benchIds:[],progress:'',partyIndex:0,workbenchCharId:0,workbenchTab:'summary',diffMode:'saved-vs-draft',workbenchOpenSlot:null,slotQuery:'',slotSort:'default',abilityFilters:{q:'',kind:'all',affordable:false},preferDraftInspector:false,draftBuilds:{}};
+  const state={enemyQ:'',bossOnly:true,enemyId:0,against:'enemy',goals:['damage','durability'],minHealers:0,minProtectors:0,difficulty:'save',broken:false,critical:false,mpPercent:100,incomingMode:'boss',incomingDamage:0,incomingType:'Physic',manualPartyIds:[0,0,0,0],benchIds:[],progress:'',partyIndex:0,searchBudget:'fast',workbenchCharId:0,workbenchTab:'summary',diffMode:'saved-vs-draft',workbenchOpenSlot:null,slotQuery:'',slotSort:'default',abilityFilters:{q:'',kind:'all',affordable:false},preferDraftInspector:false,draftBuilds:{}};
   let result=null,busy=false,error='',worker=null,warmWorker=null,warmToken=null,nextCatalogToken=1,run=0,sourceHash='',checkpoint=null,clock=null,equipBusy=false;
   let draftEval=null,slotDeltas=null,draftEvalRun=0,slotScoreRun=0,warmCatalogObj=null;
   // One sequence for every request on the shared warm worker, so a draft, slot sweep and party
@@ -62,7 +62,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   function getWarmWorker(){
     if(typeof Worker==='undefined')return null;
     if(warmWorker && warmWorker instanceof Worker)return warmWorker;
-    warmWorker=new Worker(new URL('./optimizer-worker.js?v=86',import.meta.url));
+    warmWorker=new Worker(new URL('./optimizer-worker.js?v=87',import.meta.url));
     warmToken=null;
     attachWarmHandlers(warmWorker);
     return warmWorker;
@@ -150,7 +150,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const effectRequests=Object.fromEntries(manualPartyIds.filter(id=>plans[id]?.length).map(id=>[id,[...plans[id]]]));
     // Only search parameters go to the worker: its model cache is keyed on these options, so
     // Workbench view state (open slot, tab, drafts…) must not be in them or every click rebuilds it.
-    const {enemyQ,bossOnly,progress,partyIndex,workbenchCharId,workbenchTab,diffMode,workbenchOpenSlot,slotQuery,slotSort,abilityFilters,preferDraftInspector,draftBuilds,startedAt,stage,fixedBuilds,...params}=state;
+    const {enemyQ,bossOnly,progress,partyIndex,searchBudget,workbenchCharId,workbenchTab,diffMode,workbenchOpenSlot,slotQuery,slotSort,abilityFilters,preferDraftInspector,draftBuilds,startedAt,stage,fixedBuilds,...params}=state;
     // The model reads only a Kept build's command; sending whole builds would change the key on every edit.
     const keptCommands=Object.fromEntries(Object.entries(fixedBuilds || {}).map(([id,b])=>[id,{actionRoute:b?.actionRoute,actionId:b?.actionId}]));
     return {...params,fixedBuilds:keptCommands,reserveNonParty:Boolean(getReserveOthers?.()),manualPartyIds,benchIds,effectRequests,partySize:manualPartyIds.length};
@@ -485,7 +485,8 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     const selectedIds=new Set([...manualPartyIds,...benchIds]);
     const fixedBuilds=Object.fromEntries(Object.entries(state.fixedBuilds).filter(([id])=>selectedIds.has(Number(id))));
     const heldPlans=outsidePlans();
-    const options={...state,reserveNonParty:Boolean(getReserveOthers?.()),manualPartyIds,benchIds,effectRequests,fixedBuilds,heldPlans,partySize:manualPartyIds.length,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120};
+    const wallClockBudgetMs=state.searchBudget==='full'?0:state.searchBudget==='deep'?25000:8000;
+    const options={...state,reserveNonParty:Boolean(getReserveOthers?.()),manualPartyIds,benchIds,effectRequests,fixedBuilds,heldPlans,partySize:manualPartyIds.length,maxResults:3,beamWidth:40,candidatesPerVision:4,maxEvaluations:12000,perLoadoutBudget:120,wallClockBudgetMs};
     const failed=message=>{
       const wasBusy=busy;
       syncSource();
@@ -502,7 +503,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     warmJobs.clear();slotJobs.clear();
     try{
       if(warmWorker && warmWorker instanceof Worker){worker=warmWorker;}
-      else {worker=new Worker(new URL('./optimizer-worker.js?v=86',import.meta.url));warmWorker=worker;warmToken=null;}
+      else {worker=new Worker(new URL('./optimizer-worker.js?v=87',import.meta.url));warmWorker=worker;warmToken=null;}
     }
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
@@ -777,6 +778,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   });
   document.addEventListener('change',event=>{
     const input=event.target;
+    if(input.id==='optimizer-budget'){state.searchBudget=['deep','full'].includes(input.value)?input.value:'fast';rerender();return;}
     if(workbenchUi && input.id==='wb-slot-sort'){state.slotSort=input.value;if(!patchWorkbenchPicker())refresh();return;}
     if(workbenchUi && (input.id==='wb-ability-kind' || input.id==='wb-ability-affordable')){
       state.abilityFilters[input.id==='wb-ability-kind'?'kind':'affordable']=input.id==='wb-ability-kind'?input.value:input.checked;

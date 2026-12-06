@@ -517,9 +517,11 @@ export function renderWorkbench({
 
   const results = list(result?.results);
   const pick = Math.min(state.partyIndex || 0, Math.max(0, results.length - 1));
+  const bestSoFarDamage = busy && results[0] ? (results[0].evaluation?.damage ?? results[0].damage) : null;
   const optimizerProgressHtml = busy ? `<div class="party-progress" aria-live="polite">
     <p id="party-step">${h(partyStepText(state.stage))}</p>
     <progress id="party-bar" max="100"${partyStepPercent(state.stage) == null ? '' : ` value="${partyStepPercent(state.stage)}"`}></progress>
+    ${bestSoFarDamage != null && Number.isFinite(Number(bestSoFarDamage)) ? `<p class="wb-best-so-far small" id="party-best">Best so far: <b>${whole(bestSoFarDamage)}</b> dmg/rd</p>` : ''}
     <p class="dim small"><span id="party-progress">${h(state.progress || '')}</span> · <span id="party-time">${h(partyTimeText(state))}</span></p>
   </div>` : soloBusy ? `<p class="dim small" role="status" id="wb-solo-status">${h(soloProgress || 'Optimizing selected member…')}</p>`
     : soloNote ? `<p class="small" role="status" id="wb-solo-status">${h(soloNote)}</p>` : '';
@@ -549,6 +551,13 @@ export function renderWorkbench({
           : '<button type="button" data-wb-cancel-solo data-key="wb-optimize-char">Stop solo</button>'}
         <button type="button" class="ghost" data-wb-eval-draft data-key="wb-eval-draft"${activeIds.length && !anyLocked ? '' : ' disabled'}>Re-evaluate</button>
       </div>
+      <label class="wb-budget-pick small">Search budget
+        <select id="optimizer-budget" data-key="optimizer-budget"${off}>
+          ${option('fast', 'Fast (~8s)', !['deep', 'full'].includes(state.searchBudget))}
+          ${option('deep', 'Deep (~25s)', state.searchBudget === 'deep')}
+          ${option('full', 'Full (no time cap)', state.searchBudget === 'full')}
+        </select>
+      </label>
       ${optimizerProgressHtml}
       ${error ? `<p class="bad small" role="alert">${h(error)}</p>` : ''}
     </section>
@@ -647,7 +656,7 @@ export function renderWorkbench({
     // The move the live draft uses, under the stats, so gear swaps show their effect on it here.
     const draftMove = list(draftEval?.members).find(m => Number(m.characterId) === Number(selectedId))?.evaluation;
     const moveStrip = draftMove?.skillId
-      ? `<p class="wb-active-move small"><span class="dim">Active move${draftEval?.pending ? ' (updating…)' : ''}:</span> ${moveDetails(draftMove, indexes)}</p>` : '';
+      ? `<div class="wb-active-move small"><span class="dim">Active move${draftEval?.pending ? ' (updating…)' : ''}:</span> ${moveDetails(draftMove, indexes)}</div>` : '';
     // An ability picker opens beside the abilities, so a lower slot does not open it off-screen.
     const pickerByAbilities = String(state.workbenchOpenSlot || '').startsWith('skill:');
 
@@ -719,7 +728,7 @@ export function renderWorkbench({
         <span class="wb-member-head">${charFace(cid, 'sm')}<span><b>${h(mName)}</b> <span class="dim small">${h(ev.skillId ? nameOf('skills', ev.skillId) : 'Support')}</span></span></span>
         <span class="dim small">${whole(ev.fightDamage ?? ev.damage)} dmg</span>
       </summary>
-      ${ev.skillId ? `<p class="small">${moveDetails(ev, indexes)}</p>` : ''}
+      ${ev.skillId ? `<div class="small">${moveDetails(ev, indexes)}</div>` : ''}
       ${moves.length ? `<p class="dim small">Supports with: ${moves.map(mv => `${h(mv.name)} (${mv.role})`).join(', ')}</p>` : ''}
       ${gearExplanation(member, indexes)}
       ${abilityList(member, indexes, moves)}
