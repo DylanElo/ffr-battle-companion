@@ -34,7 +34,7 @@ function describeParties(result,model,explain=false,onExplainProgress,quickSearc
       const abilityReasons=explain && !memberStop()?model.explainAbilities(member,{quickSearch,shouldStop:memberStop,onSearchProgress:part=>onExplainProgress?.(member,part)}):[];
       // Every option gets the party-wide check, against a baseline run with the same samples as
       // each "without" run, so sampling noise is not reported as a support gain.
-      if(explain && !shouldStop() && party.members.length>1 && Number.isFinite(party.evaluation?.damage)){
+      if(explain && !memberStop() && party.members.length>1 && Number.isFinite(party.evaluation?.damage)){
         const usedSupportIds=new Set([
           ...(party.evaluation.supportPolicies || []).filter(p=>Number(p.characterId)===Number(member.characterId)).map(p=>Number(p.skillId)),
           ...(member.evaluation?.supportProviders || []).filter(p=>!p.blockedReason).map(p=>Number(p.skillId)),
@@ -42,21 +42,21 @@ function describeParties(result,model,explain=false,onExplainProgress,quickSearc
         ]);
         const equipped=member.evaluation?.equippedSkillIds || [];
         for(const reason of abilityReasons){
-          if(shouldStop())break;
+          if(memberStop())break;
           if((Math.abs(reason.damageDelta ?? 0)>=0.5) || reason.without?.valid===false)continue;
           const sid=Number(reason.id);
           if(!usedSupportIds.has(sid) && !equipped.includes(sid))continue;
           if(!usedSupportIds.has(sid))continue;
           const withoutEval=model.evaluate({
             characterId:member.characterId,visionId:member.visionId,equipment:member.equipment,
-            equippedSkillIds:equipped.filter(x=>x!==sid),quickSearch:true,shouldStop,
+            equippedSkillIds:equipped.filter(x=>x!==sid),quickSearch:true,shouldStop:memberStop,
           });
           if(!withoutEval?.valid)continue;
           const withoutParty=model.evaluateParty(party.members.map(other=>Number(other.characterId)===Number(member.characterId)?
             {characterId:other.characterId,visionId:other.visionId,equipment:other.equipment,evaluation:withoutEval}:other),
-            {compareSupportPolicies:true,samples:4,shouldStop});
+            {compareSupportPolicies:true,samples:4,shouldStop:memberStop});
           if(!withoutParty || !Number.isFinite(withoutParty.damage))continue;
-          sampledParty ??=model.evaluateParty(party.members,{compareSupportPolicies:true,samples:4,shouldStop});
+          sampledParty ??=model.evaluateParty(party.members,{compareSupportPolicies:true,samples:4,shouldStop:memberStop});
           if(!sampledParty || !Number.isFinite(sampledParty.damage))continue;
           const pDmg=sampledParty.damage-withoutParty.damage;
           const pBrk=Number(sampledParty.breakDamage)-Number(withoutParty.breakDamage);

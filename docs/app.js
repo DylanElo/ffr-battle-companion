@@ -1,7 +1,7 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=13';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=4';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=95';
+import {createOptimizerController} from './optimizer-controller.js?v=96';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=20';
 import {shareCard, partyImage} from './share-image.js?v=12';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker, renderAbilityChoices} from './slot-ui.js?v=17';
@@ -680,7 +680,7 @@ function findUnlocks(wbOptions = null) {
   let worker;
   try{
     if (warmUnlockWorker && warmUnlockWorker instanceof Worker) { worker = warmUnlockWorker; }
-    else { worker = new Worker(new URL('./optimizer-worker.js?v=88', import.meta.url)); warmUnlockWorker = worker; warmUnlockToken = null; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=89', import.meta.url)); warmUnlockWorker = worker; warmUnlockToken = null; }
     unlockWorker = worker;
   }
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
@@ -779,7 +779,7 @@ function deepSearch(wbOptions = null) {
   };
   try{
     if (warmSingleWorker && warmSingleWorker instanceof Worker) { worker = warmSingleWorker; }
-    else { worker = new Worker(new URL('./optimizer-worker.js?v=88', import.meta.url)); warmSingleWorker = worker; warmSingleToken = null; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=89', import.meta.url)); warmSingleWorker = worker; warmSingleToken = null; }
     deepWorker = worker;
   }
   catch(e){fail(e.message || 'The search worker could not start.');return;}
@@ -1859,7 +1859,13 @@ document.addEventListener('click', e => {
     });
     return;
   }
-  if (t.dataset.view) { if (t.dataset.view !== view) { ui.finderFrom = null; go(() => { view = t.dataset.view; }); } return; }
+  if (t.dataset.view) {
+    if (t.dataset.view !== view) {
+      ui.finderFrom = t.dataset.view === 'finder' && view === 'party' ? 'party' : null;
+      go(() => { view = t.dataset.view; });
+    }
+    return;
+  }
   // A tap (not a key press) on a stacked phone layout shows the chosen entry's details below the list.
   if (t.dataset.enemy) { if (+t.dataset.enemy !== ui.bossId) go(() => { ui.bossId = +t.dataset.enemy; ui.revealDetail = e.detail > 0; }, t); return; }
   if (t.id === 'how') { $('#about-body').innerHTML = about(); if(!$('#about').open)$('#about').showModal(); return; }
@@ -2027,6 +2033,7 @@ document.addEventListener('click', e => {
     render(); return;
   }
   if ('findEffects' in t.dataset) {
+    ui.finderFrom = null;
     go(() => { ui.finder = { ...defaultFinderState(), q: ui.kitQ.trim(), ownedOnly: ui.finder.ownedOnly }; view = 'finder'; scrollTo({ top: 0 }); });
     return;
   }

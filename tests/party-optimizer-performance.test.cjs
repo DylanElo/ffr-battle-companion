@@ -870,13 +870,73 @@ test('candidatesFor restores active phaseDeadline on exit and refinePartyGear ch
   assert.equal(res.results[0].members[0].equipment.weaponId, 10, 'refinePartyGear must reject swapped positive weapon with unsupported/deferred passives');
 });
 
-test('finder in docs/app.js uses optimizerController.stockPlans() and clears ui.finderFrom when equipping back to Workbench', () => {
+test('finder in docs/app.js uses optimizerController.stockPlans() and preserves Workbench return via top-nav or find-for', () => {
   const appSrc = fs.readFileSync(require.resolve('../docs/app.js'), 'utf8');
   const finderBlock = appSrc.slice(appSrc.indexOf('function finder()'), appSrc.indexOf('const RENDER = { party'));
   assert.match(finderBlock, /ui\.finderFrom === 'party'/);
   assert.match(finderBlock, /optimizerController\.stockPlans\(\)/);
   assert.match(finderBlock, /plans:\s*activePlans/);
+  const viewBlock = appSrc.slice(appSrc.indexOf('if (t.dataset.view)'), appSrc.indexOf('if (t.dataset.enemy)'));
+  assert.match(viewBlock, /ui\.finderFrom\s*=\s*t\.dataset\.view\s*===\s*'finder'\s*&&\s*view\s*===\s*'party'\s*\?\s*'party'\s*:\s*null/);
   const equipBlock = appSrc.slice(appSrc.indexOf('if (t.dataset.finderEquip)'), appSrc.indexOf("if (t.id === 'saved-gear')"));
   assert.match(equipBlock, /ui\.finderFrom = null/);
   assert.match(equipBlock, /manualPartyIds.*benchIds/);
+});
+
+test('describeParties uses leadShouldStop grace for partySupportDelta on Option 1 when shouldStop is expired', () => {
+  const workerSrc = fs.readFileSync(require.resolve('../docs/optimizer-worker.js'), 'utf8');
+  const atk1 = stock.skills.find(s => s.id === 401010);
+  const atk2 = stock.skills.find(s => s.id === 402010);
+  const faith = stock.skills.find(s => s.id === 230110);
+  const hero1 = stock.characters.find(c => c.id === 1001);
+  const hero2 = stock.characters.find(c => c.id === 1002);
+  const sg = {
+    ...stock.statGrowth,
+    [hero1.levelParamId]: { rows: [{ level: 1, requiredExperience: 0, adds: {}, skillIds: [] }] },
+    [hero2.levelParamId]: { rows: [{ level: 1, requiredExperience: 0, adds: {}, skillIds: [faith.id] }] },
+  };
+  const catalog = {
+    ...stock,
+    skillRules,
+    statGrowth: sg,
+    visions: [],
+    masterSkills: [],
+    equipment: stock.equipment.filter(e => [10115, 10296].includes(e.id)),
+    characters: [hero1, hero2],
+    skills: [atk1, atk2, faith],
+  };
+  const snapshot = {
+    party: [1001, 1002],
+    resonances: [],
+    inventory: catalog.equipment.map(e => ({ id: e.id, quantity: 1 })),
+    characters: [
+      { id: 1001, joinStatus: 'Join', usable: true, experience: 500000000, baseParameters: [], activeSkillIds: [atk1.id], equippedSkillIds: Array(8).fill(-1), equipment: { weaponId: 10115, armorId: -1, accessoryIds: [-1, -1], visionId: -1 } },
+      { id: 1002, joinStatus: 'Join', usable: true, experience: 500000000, baseParameters: [], activeSkillIds: [atk2.id, faith.id], equippedSkillIds: Array(8).fill(-1), equipment: { weaponId: 10296, armorId: -1, accessoryIds: [-1, -1], visionId: -1 } },
+    ],
+  };
+  const enemy = { id: 999, name: 'Grace Dummy', level: 80, stats: { MaxHitPoint: 500000, MaxBreakPoint: 50000, Defence: 300, Mind: 300, Agility: 5 }, resistances: {}, passiveIds: [] };
+  const model = Battle.createModel(catalog, snapshot, enemy, { rounds: 3, goals: ['damage'], incomingMode: 'fixed', incomingDamage: 0, effectRequests: { 1001: ['IntelligenceUp'] } });
+  const m1 = { characterId: 1001, visionId: -1, equipment: snapshot.characters[0].equipment, evaluation: model.evaluate({ characterId: 1001, visionId: -1, equipment: snapshot.characters[0].equipment, equippedSkillIds: [], fixedActionId: atk1.id }) };
+  const m2 = { characterId: 1002, visionId: -1, equipment: snapshot.characters[1].equipment, evaluation: model.evaluate({ characterId: 1002, visionId: -1, equipment: snapshot.characters[1].equipment, equippedSkillIds: [faith.id], fixedActionId: atk2.id }) };
+  const ev = model.evaluateParty([m1, m2], { samples: 1, compareSupportPolicies: true, recordTimeline: true });
+  let partySupportChecked = 0;
+  const trackedModel = {
+    ...model,
+    evaluateParty(...args) {
+      if (args[1]?.samples === 4) partySupportChecked++;
+      return model.evaluateParty(...args);
+    },
+  };
+  const sandbox = {
+    self: { onmessage: null, postMessage() {} },
+    importScripts() {},
+    performance,
+    Companion: Core, CompanionPassives: Passives, CompanionDamage: Damage, CompanionMpCosts: MpCosts, CompanionStats: Stats, CompanionBossThreat: BossThreat,
+    CompanionBattle: Battle, CompanionSearch: Search,
+    describeParties: null,
+  };
+  vm.runInNewContext(`${workerSrc}; describeParties = describeParties;`, sandbox);
+  const out = sandbox.describeParties({ results: [{ members: [m1, m2], evaluation: ev }] }, trackedModel, true, null, true, () => true, () => false);
+  assert.ok(partySupportChecked > 0, 'Option 1 partySupportDelta should run within leadShouldStop grace window even when shouldStop() is already true');
+  assert.ok(out.results[0].members[1].abilityReasons.length > 0);
 });

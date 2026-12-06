@@ -62,7 +62,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
   function getWarmWorker(){
     if(typeof Worker==='undefined')return null;
     if(warmWorker && warmWorker instanceof Worker)return warmWorker;
-    warmWorker=new Worker(new URL('./optimizer-worker.js?v=88',import.meta.url));
+    warmWorker=new Worker(new URL('./optimizer-worker.js?v=89',import.meta.url));
     warmToken=null;
     attachWarmHandlers(warmWorker);
     return warmWorker;
@@ -503,7 +503,7 @@ export function createOptimizerController({getCatalog,getSnapshot,getFaces=()=>(
     warmJobs.clear();slotJobs.clear();
     try{
       if(warmWorker && warmWorker instanceof Worker){worker=warmWorker;}
-      else {worker=new Worker(new URL('./optimizer-worker.js?v=88',import.meta.url));warmWorker=worker;warmToken=null;}
+      else {worker=new Worker(new URL('./optimizer-worker.js?v=89',import.meta.url));warmWorker=worker;warmToken=null;}
     }
     catch(e){failed(e.message || 'The search worker could not start.');return;}
     worker.onmessage=event=>{
