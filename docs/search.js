@@ -776,7 +776,7 @@
       if(!candidate || candidate.evaluation.skillId!==seed.skillId || !sameIds(candidate.evaluation.equippedSkillIds,seed.equippedSkillIds))return null;
       const analysis=candidate.evaluation.passiveAnalysis;
       for(const slot of slotsOf(equipment)){
-        if(positive(itemAt(member.equipment,slot)) || !positive(itemAt(equipment,slot)))continue;
+        if(itemAt(member.equipment,slot)===itemAt(equipment,slot) || !positive(itemAt(equipment,slot)))continue;
         const ids=items.get(itemAt(equipment,slot))?.passiveIds || [];
         if(ids.length && (!analysis || [...(analysis.unsupported || []),...(analysis.deferred || [])].some(row=>ids.includes(row.passiveId))))return null;
       }
@@ -1114,7 +1114,8 @@
       const remainingSlices=Math.max(1,pending.size);
       const share=Math.ceil(remaining/remainingSlices);
       pending.delete(key);
-      const phaseCap=phases?(options.reserveNonParty?phases.phase2End:phases.phase1End):Infinity;
+      const prevDeadline=activeDeadline;
+      const phaseCap=phases?(Number.isFinite(prevDeadline)?prevDeadline:phases.phase1End):Infinity;
       const charStart=nowFn();
       const charDeadline=Number.isFinite(phaseCap)?charStart+Math.max(0,phaseCap-charStart)/remainingSlices:Infinity;
       if(focused){
@@ -1156,7 +1157,7 @@
           if(ordinaryState.truncated)state.truncated=true;
           for(const reason of ordinaryState.reasons)state.reasons.add(reason);
         }
-        setDeadline(phaseCap,state);
+        setDeadline(prevDeadline,state);
         const unique=new Map();
         for(const row of portfolio){
           if(row.characterId!==id || !row.evaluation?.valid || !Number.isFinite(row.evaluation.score) ||
@@ -1198,7 +1199,7 @@
           evaluate:args=>callbacks.evaluate(quick(args)),
           ...(callbacks.evaluateGear?{evaluateGear:(args,seed)=>callbacks.evaluateGear(quick(args),seed)}:{})};
         const generated=share>0 && !stopped(local)?buildCandidates(catalog,snapshot,id,memberCallbacks,memberOptions,available,local):[];
-        setDeadline(phaseCap,state);
+        setDeadline(prevDeadline,state);
         state.evaluations=local.evaluations;
         if(local.truncated || !share)state.truncated=true;
         for(const reason of local.reasons)state.reasons.add(reason==='evaluation budget'?'character gear budget':reason);

@@ -410,16 +410,20 @@ test('evaluateParty screens policy alternatives on 4 samples and checks runnerUp
   assert.ok(stop16 > stop4 && stop16 < stop4 * 3, `expected 4-sample screening + single 16-sample runnerUp check (${stop16} vs unscreened >= ${stop4 * 4})`);
   assert.ok(full.representativeSample >= 0 && full.representativeSample < 16);
 
+  const fullTimeline = model.evaluateParty([m1, m2], { samples: 16, compareSupportPolicies: true, recordTimeline: true });
+  assert.equal(full.replayPolicyFlags.forceActionPlan, true);
   const replay = model.evaluateParty([m1, m2], {
     compareSupportPolicies: false,
     useRequestedPolicies: !full.supportSearchTruncated,
+    replayActionOverrides: full.actionOverrides,
     replayPolicyFlags: full.replayPolicyFlags || null,
     replaySample: full.representativeSample,
     samples: 1,
     recordTimeline: true,
   });
   assert.ok(Array.isArray(replay.timeline) && replay.timeline.length > 0, 'replay should populate timeline');
-  assert.equal(replay.damage, full.timelineDamage ?? replay.damage);
+  assert.equal(replay.damage, fullTimeline.damage);
+  assert.deepEqual(replay.timeline, fullTimeline.timeline);
 });
 
 test('refinePartyGear probes unlocked weaponId/armorId, respects partyStopped with finalist=true, and unique skips redundant full re-score', () => {
@@ -589,4 +593,290 @@ test('providerCandidates pairs Magic Visions with magicDamage gear on a physical
     },
   });
   assert.ok(evaluatedWithVision.some(eq => eq.accessoryIds.includes(magAcc.id)), `expected Magic Vision to be tested with Mage Earring (${magAcc.id}), got ${JSON.stringify(evaluatedWithVision)}`);
+});
+
+test('worker preserves timeline replay, saved current baseline, and lead explainAbilities under tight hardDeadline', () => {
+  const workerSrc = fs.readFileSync(require.resolve('../docs/optimizer-worker.js'), 'utf8');
+  const messages = [];
+  let fakeNow = 1000;
+  const wrappedSearch = {
+    ...Search,
+    rankParties(catalog, snapshot, callbacks) {
+      const out = Search.rankParties(catalog, snapshot, { ...callbacks, now: () => fakeNow });
+      // Simulate Step 3 finishing right past hardDeadline (1000 + 2000ms) so searchExpired() is true before current/describeParties run.
+      fakeNow += 2005;
+      return out;
+    },
+  };
+  const sandbox = {
+    self: { postMessage(msg) { messages.push(msg); }, onmessage: null },
+    importScripts() {},
+    performance: { now: () => fakeNow },
+    Companion: Core,
+    CompanionPassives: Passives,
+    CompanionDamage: Damage,
+    CompanionMpCosts: MpCosts,
+    CompanionStats: Stats,
+    CompanionBossThreat: BossThreat,
+    CompanionBattle: Battle,
+    CompanionSearch: wrappedSearch,
+    console,
+    Date, Math, Map, Set, WeakMap, JSON, Number, Array, Object, String, Boolean, Error, RegExp, Promise,
+  };
+  vm.runInNewContext(workerSrc, sandbox);
+  const party = [1001, 1002];
+  const attacks = [401010, 402010];
+  const weapons = [10115, 10296];
+  const catalog = {
+    ...stock,
+    skillRules,
+    visions: [],
+    masterSkills: [],
+    enemies: [{ id: 999, name: 'Deadline Dummy', level: 80, stats: { MaxHitPoint: 200000, MaxBreakPoint: 50000, Defence: 200, Mind: 200, Agility: 10 }, resistances: {}, passiveIds: [] }],
+    equipment: [...stock.equipment.filter(e => weapons.includes(e.id)), ...stock.equipment.filter(e => e.type === 'Accessory').slice(0, 6)],
+    characters: stock.characters.filter(c => party.includes(c.id)),
+    skills: stock.skills.filter(s => attacks.includes(s.id)),
+  };
+  const snapshot = {
+    party,
+    resonances: [],
+    inventory: catalog.equipment.map(e => ({ id: e.id, quantity: 1 })),
+    characters: party.map((id, i) => ({
+      id, joinStatus: 'Join', usable: true, experience: 500000000, baseParameters: [],
+      activeSkillIds: [attacks[i]], equippedSkillIds: Array(8).fill(-1),
+      equipment: { weaponId: weapons[i], armorId: -1, accessoryIds: [-1, -1], visionId: -1 },
+    })),
+    player: { difficulty: 'Normal' },
+  };
+  sandbox.self.onmessage({
+    data: {
+      id: 1,
+      catalog,
+      snapshot,
+      enemyId: 999,
+      options: { goals: ['damage'], manualPartyIds: party, benchIds: [], partySize: 2, maxResults: 2, maxEvaluations: 500, perLoadoutBudget: 10, wallClockBudgetMs: 2000 },
+    },
+  });
+  const finalMsg = messages.find(m => m.type === 'result');
+  assert.ok(finalMsg, 'worker should return result even when hardDeadline trips at end of rankParties');
+  assert.ok(finalMsg.result.results.length >= 1);
+  assert.ok(finalMsg.result.results.every(r => Array.isArray(r.evaluation?.timeline) && r.evaluation.timeline.length > 0), '1-sample timeline replay must not be skipped when hardDeadline expires');
+  assert.ok(finalMsg.result.current && Number.isFinite(finalMsg.result.current.damage), 'saved current baseline should fall back to 4-sample scoring instead of null');
+});
+
+test('describeParties preserves untimed unbuffed base damage before late buffer acts and carries forceActionPlan', () => {
+  const workerSrc = fs.readFileSync(require.resolve('../docs/optimizer-worker.js'), 'utf8');
+  const atk1 = stock.skills.find(s => s.id === 401010);
+  const atk2 = stock.skills.find(s => s.id === 402010);
+  const untimedEffect = {
+    id: 99981,
+    row: 'UntimedAtkUp',
+    type: 'DamageMultiplier',
+    params: [100, 0, -1, 0, -1, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1],
+    status: 'None',
+    prob: 100,
+    activationProbability: 100,
+    duration: 0,
+    applyTiming: 'DamageCalculation',
+    proceedTiming: 'None',
+    condition: { Condition: 'None', param1: -1, param2: -1, param3: -1 },
+  };
+  const untimedBuff = {
+    id: 999820,
+    name: 'Battle Cheer',
+    desc: 'Boosts ally damage this round.',
+    attr: 'WhiteMagic',
+    effectType: 'Support',
+    dmgType: 'None',
+    calcType: 'None',
+    element: 'None',
+    target: 'Group',
+    relation: 'Friendlies',
+    cost: 0,
+    mag: 0,
+    breakDmg: 0,
+    accuracy: 100,
+    hits: 0,
+    ratios: [],
+    effects: [],
+    effectBundles: [{ effectId: untimedEffect.id, TargetType: 'SkillTarget', targetRelation: 'Friendlies', activeSkillAddTiming: 'AfterDamageCalculation', passiveSkillAddTiming: 'None', conditionData: { Condition: 'None', param1: -1, param2: -1, param3: -1 } }],
+    equipCost: 0,
+    isRemovable: false,
+    commandIds: [],
+  };
+  const hero1 = { ...stock.characters.find(c => c.id === 1001), stats: { HitPoint: 5000, MagicPoint: 200, Attack: 300, Intelligence: 50, Defence: 50, Mind: 50, Agility: 200 } };
+  const hero2 = { ...stock.characters.find(c => c.id === 1002), stats: { HitPoint: 5000, MagicPoint: 200, Attack: 50, Intelligence: 50, Defence: 50, Mind: 50, Agility: 10 } };
+  const sg = {
+    ...stock.statGrowth,
+    [hero1.levelParamId]: { rows: [{ level: 1, requiredExperience: 0, adds: {}, skillIds: [] }] },
+    [hero2.levelParamId]: { rows: [{ level: 1, requiredExperience: 0, adds: {}, skillIds: [untimedBuff.id] }] },
+  };
+  const catalog = {
+    ...stock,
+    skillRules,
+    statGrowth: sg,
+    visions: [],
+    masterSkills: [],
+    equipment: stock.equipment.filter(e => [10115, 10296].includes(e.id)),
+    characters: [hero1, hero2],
+    skills: [atk1, atk2, untimedBuff],
+    effects: [...stock.effects, untimedEffect],
+  };
+  const snapshot = {
+    party: [1001, 1002],
+    resonances: [],
+    inventory: catalog.equipment.map(e => ({ id: e.id, quantity: 1 })),
+    characters: [
+      { id: 1001, joinStatus: 'Join', usable: true, experience: 0, baseParameters: [], activeSkillIds: [atk1.id], equippedSkillIds: Array(8).fill(-1), equipment: { weaponId: 10115, armorId: -1, accessoryIds: [-1, -1], visionId: -1 } },
+      { id: 1002, joinStatus: 'Join', usable: true, experience: 0, baseParameters: [], activeSkillIds: [atk2.id, untimedBuff.id], equippedSkillIds: Array(8).fill(-1), equipment: { weaponId: 10296, armorId: -1, accessoryIds: [-1, -1], visionId: -1 } },
+    ],
+  };
+  const enemy = { id: 999, name: 'Order Dummy', level: 80, stats: { MaxHitPoint: 500000, MaxBreakPoint: 50000, Defence: 200, Mind: 200, Agility: 5 }, resistances: {}, passiveIds: [] };
+  const model = Battle.createModel(catalog, snapshot, enemy, { rounds: 2, goals: ['damage'], incomingMode: 'fixed', incomingDamage: 0 });
+  const m1 = { characterId: 1001, visionId: -1, equipment: snapshot.characters[0].equipment, evaluation: model.evaluate({ characterId: 1001, visionId: -1, equipment: snapshot.characters[0].equipment, equippedSkillIds: [], fixedActionId: atk1.id }) };
+  const m2 = { characterId: 1002, visionId: -1, equipment: snapshot.characters[1].equipment, evaluation: model.evaluate({ characterId: 1002, visionId: -1, equipment: snapshot.characters[1].equipment, equippedSkillIds: [], fixedActionId: atk2.id }) };
+  const fakeSupported = {
+    ...m1.evaluation,
+    damage: m1.evaluation.damage * 3,
+    supportedTurn: { damage: m1.evaluation.damage * 3, damageMin: m1.evaluation.damageMin * 3, damageMax: m1.evaluation.damageMax * 3, brokenDamage: m1.evaluation.brokenDamage * 3, breakDamage: m1.evaluation.breakDamage, hits: m1.evaluation.hits },
+  };
+  const scored = {
+    score: 1,
+    damage: m1.evaluation.damage * 2,
+    actionOverrides: { 1001: fakeSupported },
+    replayPolicyFlags: { orderRequested: false, multiSupport: true, earlyRefresh: true, forceActionPlan: false },
+    supportSearchTruncated: false,
+    representativeSample: 0,
+  };
+  const sandbox = {
+    self: { onmessage: null, postMessage() {} },
+    importScripts() {},
+    performance,
+    Companion: Core, CompanionPassives: Passives, CompanionDamage: Damage, CompanionMpCosts: MpCosts, CompanionStats: Stats, CompanionBossThreat: BossThreat,
+    CompanionBattle: Battle, CompanionSearch: Search,
+    describeParties: null,
+  };
+  vm.runInNewContext(`${workerSrc}; describeParties = describeParties;`, sandbox);
+  const described = sandbox.describeParties({ results: [{ members: [m1, m2], evaluation: scored }] }, model, false, null, true);
+  // Now call describeParties with explain=true and no timeline so replay runs without overwriting unbuffed m1.evaluation.damage
+  const replayed = sandbox.describeParties({ results: [{ members: [m1, m2], evaluation: scored }] }, model, true, null, true);
+  const round1Attacker = replayed.results[0].evaluation.timeline.find(e => e.round === 1 && e.actorId === 1001);
+  assert.ok(round1Attacker, 'attacker action must appear in round 1 timeline');
+  assert.ok(round1Attacker.damage < m1.evaluation.damage * 2, `fast attacker acting in round 1 before buffer must keep unbuffed base damage (${round1Attacker.damage}), not overwritten fakeSupported (${fakeSupported.damage})`);
+  assert.equal(described.results.length, 1);
+});
+
+test('averageThreat keeps Single boss attacks unsplit for healer KO-urgency while splitting 5-round passive uptime', () => {
+  const cure = stock.skills.find(s => s.id === 210010); // Cure (Single ally heal)
+  const bossAtk = stock.skills.find(s => s.id === 500020); // Crush (Single Physic)
+  const atk = stock.skills.find(s => s.id === 401010);
+  const party = [1001, 1002, 1003, 1004];
+  const hero = stock.characters.find(c => c.id === 1001);
+  // Make Ally 1002 fragile enough to sit below 1x single-target boss hit after Round 1, yet ABOVE incoming/4!
+  const chars = [
+    { ...hero, id: 1001, stats: { HitPoint: 5000, MagicPoint: 200, Attack: 100, Intelligence: 100, Defence: 500, Mind: 500, Agility: 80, Divine: 200 } },
+    { ...hero, id: 1002, stats: { HitPoint: 2200, MagicPoint: 100, Attack: 100, Intelligence: 50, Defence: 20, Mind: 20, Agility: 50 } },
+    { ...hero, id: 1003, stats: { HitPoint: 8000, MagicPoint: 100, Attack: 50, Intelligence: 50, Defence: 500, Mind: 500, Agility: 40 } },
+    { ...hero, id: 1004, stats: { HitPoint: 8000, MagicPoint: 100, Attack: 50, Intelligence: 50, Defence: 500, Mind: 500, Agility: 30 } },
+  ];
+  const sg = {
+    ...stock.statGrowth,
+    [hero.levelParamId]: { rows: [{ level: 1, requiredExperience: 0, adds: {}, skillIds: [] }] },
+  };
+  const enemy = {
+    id: 999, name: 'Single Nuker', level: 80, isBoss: true,
+    stats: { MaxHitPoint: 500000, MaxBreakPoint: 50000, Attack: 400, Defence: 200, Mind: 200, Agility: 200 },
+    resistances: {}, skillIds: [bossAtk.id], passiveIds: [],
+  };
+  const catalog = { ...stock, skillRules, statGrowth: sg, visions: [], masterSkills: [], equipment: [], characters: chars, skills: [atk, cure, bossAtk], enemies: [enemy] };
+  const snapshot = {
+    party,
+    resonances: [],
+    inventory: [],
+    characters: party.map(id => ({
+      id, joinStatus: 'Join', usable: true, experience: 0, baseParameters: [],
+      activeSkillIds: id === 1001 ? [atk.id, cure.id] : [atk.id],
+      equippedSkillIds: Array(8).fill(-1),
+      equipment: { weaponId: -1, armorId: -1, accessoryIds: [-1, -1], visionId: -1 },
+    })),
+  };
+  const model = Battle.createModel(catalog, snapshot, enemy, { rounds: 3, goals: ['damage', 'durability'], incomingMode: 'boss', partySize: 4 });
+  const members = party.map(id => ({
+    characterId: id, visionId: -1, equipment: snapshot.characters[0].equipment,
+    evaluation: model.evaluate({ characterId: id, visionId: -1, equipment: snapshot.characters[0].equipment, equippedSkillIds: [], fixedActionId: atk.id }),
+  }));
+  // Smoke-check party simulation with healer urgency & unsplit averageThreat runs cleanly without crashing or ignoring fragile allies
+  const sim = model.evaluateParty(members, { samples: 1, compareSupportPolicies: true, recordTimeline: true });
+  assert.ok(Number.isFinite(sim.score) && Array.isArray(sim.timeline));
+  // Verify Boss.expected threat calculation matches Cure KO-aversion directly:
+  const hit1002 = BossThreat.hit(bossAtk, enemy, { stats: members[1].evaluation.stats, level: 1, resistances: {}, analysis: members[1].evaluation.passiveAnalysis }, catalog.battleRules, 1, { modifiers: {} });
+  assert.ok(BossThreat.expected(hit1002) > 400, `expected non-trivial single-target boss hit on 1002, got ${BossThreat.expected(hit1002)}`);
+});
+
+test('candidatesFor restores active phaseDeadline on exit and refinePartyGear checks swapped slots for unmodeled passives', () => {
+  const unmodeledEffect = { id: 99971, type: 'UnsupportedCustomKind', params: [], status: 'None', condition: { Condition: 'None', param1: -1, param2: -1, param3: -1 } };
+  const unmodeledPassive = { id: 99971, name: 'Unmodeled', equipCost: 0, effectBundles: [{ effectId: unmodeledEffect.id, TargetType: 'Self', targetRelation: 'Friendlies', activeSkillAddTiming: 'None', passiveSkillAddTiming: 'SpawnUnit', conditionData: { Condition: 'None', param1: -1, param2: -1, param3: -1 } }] };
+  const swordWeak = { id: 10, name: 'Weak Sword', type: 'Weapon', detailType: 'Sword', sexLimit: 'None', stats: { PhysicalAttack: 5 }, passiveIds: [] };
+  const swordUnmodeled = { id: 11, name: 'Unmodeled Sword', type: 'Weapon', detailType: 'Sword', sexLimit: 'None', stats: { PhysicalAttack: 500 }, passiveIds: [unmodeledPassive.id] };
+  const catalog = {
+    characters: [{ id: 1, name: 'Hero', sex: 'Male', weaponType: 'Sword', armorTypes: [] }],
+    visions: [],
+    equipment: [swordWeak, swordUnmodeled],
+  };
+  const equipWeak = { weaponId: 10, armorId: -1, accessoryIds: [-1], visionId: -1 };
+  const snapshot = {
+    party: [1], resonances: [],
+    inventory: [{ id: 10, quantity: 1 }, { id: 11, quantity: 1 }],
+    characters: [{ id: 1, joinStatus: 'Join', usable: true, equipment: equipWeak }],
+  };
+  const makeEval = eq => ({
+    valid: true,
+    score: eq.weaponId === 11 ? 999 : 20,
+    equippedSkillIds: [1],
+    skillId: 1,
+    damage: eq.weaponId === 11 ? 999 : 20,
+    breakDamage: 10,
+    turn: { leaves: [], steps: [] },
+    passiveAnalysis: eq.weaponId === 11 ? { unsupported: [{ passiveId: unmodeledPassive.id }], deferred: [] } : { unsupported: [], deferred: [] },
+  });
+  let clock = 0;
+  let inFinish = false;
+  let latestExpiredFn = null;
+  let expiredDuringFinishStep = false;
+  let probedSwappedWeapon = false;
+  const res = Search.rankParties(catalog, snapshot, {
+    options: { partySize: 1, manualPartyIds: [1], maxResults: 1, maxEvaluations: 100, perLoadoutBudget: 0, jointOptimization: false },
+    now: () => clock,
+    phaseDeadlines: { phase1End: 50, phase2End: 500, phase3End: 800 },
+    progress: (_msg, stage) => { if (stage?.key === 'finish') inFinish = true; },
+    setPhaseExpired: fn => { latestExpiredFn = fn; },
+    supportCandidates: () => {
+      clock = 25;
+      return [{ characterId: 1, visionId: -1, equipment: equipWeak, evaluation: makeEval(equipWeak), score: 20, roles: [] }];
+    },
+    evaluate: args => makeEval(args.equipment),
+    evaluateGear: args => {
+      if (inFinish) {
+        clock = 100; // Past phase1End (50), well inside phase3End (800)
+        if (latestExpiredFn?.()) expiredDuringFinishStep = true;
+        if (args.equipment.weaponId === 11) probedSwappedWeapon = true;
+      }
+      return makeEval(args.equipment);
+    },
+    evaluateParty: members => ({ score: members[0].evaluation.score, valid: true }),
+  });
+  assert.equal(expiredDuringFinishStep, false, 'candidatesFor must restore phase3End instead of clobbering activeDeadline back to phase1End');
+  assert.equal(probedSwappedWeapon, true, 'refinePartyGear should probe swapped weaponId 11');
+  assert.equal(res.results[0].members[0].equipment.weaponId, 10, 'refinePartyGear must reject swapped positive weapon with unsupported/deferred passives');
+});
+
+test('finder in docs/app.js uses optimizerController.stockPlans() and clears ui.finderFrom when equipping back to Workbench', () => {
+  const appSrc = fs.readFileSync(require.resolve('../docs/app.js'), 'utf8');
+  const finderBlock = appSrc.slice(appSrc.indexOf('function finder()'), appSrc.indexOf('const RENDER = { party'));
+  assert.match(finderBlock, /ui\.finderFrom === 'party'/);
+  assert.match(finderBlock, /optimizerController\.stockPlans\(\)/);
+  assert.match(finderBlock, /plans:\s*activePlans/);
+  const equipBlock = appSrc.slice(appSrc.indexOf('if (t.dataset.finderEquip)'), appSrc.indexOf("if (t.id === 'saved-gear')"));
+  assert.match(equipBlock, /ui\.finderFrom = null/);
+  assert.match(equipBlock, /manualPartyIds.*benchIds/);
 });

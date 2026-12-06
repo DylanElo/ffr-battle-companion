@@ -1,5 +1,5 @@
 /* Search runs off the UI thread; cancellation terminates this worker. */
-importScripts('core.js?v=32', 'passives.js?v=36', 'damage.js?v=8', 'mp-costs.js?v=2', 'stats.js?v=26', 'boss-threat.js?v=6', 'battle.js?v=65', 'search.js?v=54', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
+importScripts('core.js?v=32', 'passives.js?v=36', 'damage.js?v=8', 'mp-costs.js?v=2', 'stats.js?v=26', 'boss-threat.js?v=6', 'battle.js?v=66', 'search.js?v=55', 'exhaustive-search.js?v=3', 'unlock-recommendations.js?v=3');
 // The setup as saved: its gear, Resonance and equipped abilities, scored by the same model for a before/after.
 const savedSetup=(snapshot,id)=>snapshot.characters.find(c=>c.id===id);
 function currentOf(model,snapshot,id,onSearchProgress,quickSearch=false,shouldStop=()=>false){
@@ -7,14 +7,14 @@ function currentOf(model,snapshot,id,onSearchProgress,quickSearch=false,shouldSt
   const evaluation=model.evaluate({characterId:id,visionId:Number(saved.equipment.visionId),equipment:saved.equipment,current:true,quickSearch,shouldStop,onSearchProgress});
   return evaluation.valid?evaluation:null;
 }
-function describeParties(result,model,explain=false,onExplainProgress,quickSearch=true,shouldStop=()=>false){
+function describeParties(result,model,explain=false,onExplainProgress,quickSearch=true,shouldStop=()=>false,leadShouldStop=shouldStop){
   const results=(result.results || []).map((party,partyIndex)=>{
     // Every returned option (maxResults is 3) gets a timeline, so the Combat Ledger works for Options 2 and 3.
-    if(explain && model.scenario && party.members?.length && party.members.every(m=>m.evaluation?.stats) && party.evaluation && !party.evaluation.timeline && !shouldStop()){
+    if(explain && model.scenario && party.members?.length && party.members.every(m=>m.evaluation?.stats) && party.evaluation && !party.evaluation.timeline){
       const overrides=party.evaluation.actionOverrides || {};
       const replay=model.evaluateParty(party.members.map(m=>({
         characterId:m.characterId,visionId:m.visionId,equipment:m.equipment,
-        evaluation:overrides[m.characterId]?{...m.evaluation,...overrides[m.characterId]}:m.evaluation,
+        evaluation:m.evaluation,
       })),{compareSupportPolicies:false,useRequestedPolicies:!party.evaluation.supportSearchTruncated,
         replayActionOverrides:overrides,replayPolicyFlags:party.evaluation.replayPolicyFlags || null,
         replaySample:party.evaluation.representativeSample,samples:1,recordTimeline:true});
@@ -30,7 +30,8 @@ function describeParties(result,model,explain=false,onExplainProgress,quickSearc
       for(const key of ['gambleSamples','combatSamples','sampleKind','initiativeSamples'])if(Object.hasOwn(party.evaluation || {},key))state[key]=party.evaluation[key];
       if(state.stateLeafResults?.length)state.leafResults=state.stateLeafResults;
       state.limitUses=party.evaluation?.limitUses?.[member.characterId] || [];
-      const abilityReasons=explain && !shouldStop()?model.explainAbilities(member,{quickSearch,shouldStop,onSearchProgress:part=>onExplainProgress?.(member,part)}):[];
+      const memberStop=partyIndex===0?leadShouldStop:shouldStop;
+      const abilityReasons=explain && !memberStop()?model.explainAbilities(member,{quickSearch,shouldStop:memberStop,onSearchProgress:part=>onExplainProgress?.(member,part)}):[];
       // Every option gets the party-wide check, against a baseline run with the same samples as
       // each "without" run, so sampling noise is not reported as a support gain.
       if(explain && !shouldStop() && party.members.length>1 && Number.isFinite(party.evaluation?.damage)){
@@ -1123,7 +1124,8 @@ self.onmessage = async event => {
     };
     const hasTimeLimit=Number.isFinite(wallClockBudgetMs) && wallClockBudgetMs>0;
     const totalLimit=hasTimeLimit?wallClockBudgetMs:Infinity;
-    const phase1End=start+totalLimit*0.55,phase2End=start+totalLimit*0.78,phase3End=start+totalLimit*0.92,hardDeadline=start+totalLimit;
+    const phase3Share=manual?.bench?.length?0.82:0.86;
+    const phase1End=start+totalLimit*0.52,phase2End=start+totalLimit*0.72,phase3End=start+totalLimit*phase3Share,hardDeadline=start+totalLimit;
     const searchExpired=()=>hasTimeLimit && performance.now()>=hardDeadline;
     let phaseExpired=searchExpired;
     const evaluateMember=args=>{
@@ -1350,9 +1352,16 @@ self.onmessage = async event => {
     const hasKept=Object.keys(options.fixedBuilds || {}).length>0;
     const savedModel=hasKept && known && party.length===options.partySize?
       CompanionBattle.createModel(catalog,battleSnapshot,enemy,{...options,fixedBuilds:{},includeSupportOptions:true,fillAbilitySlots:false}):model;
-    const members=known && !searchExpired()?party.map(n=>({characterId:n,evaluation:currentOf(savedModel,snapshot,n,part=>activity({characterId:n},part),true,searchExpired)})):[];
+    const postPhase3=hasTimeLimit && performance.now()>=phase3End;
+    const currentGraceEnd=hasTimeLimit?Math.max(hardDeadline,performance.now())+250:Infinity;
+    const currentStop=()=>hasTimeLimit && performance.now()>=currentGraceEnd;
+    const members=known?party.map(n=>({characterId:n,evaluation:currentOf(savedModel,snapshot,n,part=>activity({characterId:n},part),true,currentStop)})):[];
     const completeCurrent=members.length===(options?.partySize ?? 4) && members.every(m=>m.evaluation) && new Set(members.map(m=>m.characterId)).size===members.length;
-    result.current=completeCurrent && !searchExpired()?{...savedModel.evaluateParty(members,{shouldStop:searchExpired,onSearchProgress:part=>activity(null,part)}),characterIds:members.map(m=>m.characterId)}:null;
+    const scoredCurrent=completeCurrent?savedModel.evaluateParty(members,{
+      ...(postPhase3 || searchExpired()?{samples:4,shouldStop:currentStop}:{shouldStop:searchExpired}),
+      onSearchProgress:part=>activity(null,part)
+    }):null;
+    result.current=scoredCurrent?{...scoredCurrent,characterIds:members.map(m=>m.characterId)}:null;
     let reserveFallbackUsed=false;
     if(manual){
       const finalists=result.results.map(p=>withRoster(p,false)).filter(Boolean);
@@ -1372,7 +1381,9 @@ self.onmessage = async event => {
     result.scenario=model.scenario;
     result.modelEvidence=model.evidence;
     announce('Checking the returned party abilities');
-    self.postMessage({id,type:'result',result:describeParties(result,model,true,activity,true,searchExpired)});
+    const describeGraceEnd=hasTimeLimit?Math.max(hardDeadline,performance.now())+300:Infinity;
+    const leadShouldStop=()=>hasTimeLimit && performance.now()>=describeGraceEnd;
+    self.postMessage({id,type:'result',result:describeParties(result,model,true,activity,true,searchExpired,leadShouldStop)});
   } catch(error) {
     self.postMessage({id,type:'error',message:error.message || String(error)});
   }

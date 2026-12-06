@@ -1,7 +1,7 @@
 import { readSave, savedWithPlans, SAVE_CHANGED } from './save-io.js?v=13';
 import {mergeInstalledCatalog} from './catalog-installed.js?v=4';
 import {catalogCoverage, readInstalledCatalog, writeInstalledCatalog} from './catalog-storage.js?v=1';
-import {createOptimizerController} from './optimizer-controller.js?v=94';
+import {createOptimizerController} from './optimizer-controller.js?v=95';
 import {abilityList, alwaysOnList, moveDetails, gearExplanation, description} from './build-details.js?v=20';
 import {shareCard, partyImage} from './share-image.js?v=12';
 import {renderSlot, renderPicker, renderAbilityList, renderAbilityPicker, renderAbilityChoices} from './slot-ui.js?v=17';
@@ -680,7 +680,7 @@ function findUnlocks(wbOptions = null) {
   let worker;
   try{
     if (warmUnlockWorker && warmUnlockWorker instanceof Worker) { worker = warmUnlockWorker; }
-    else { worker = new Worker(new URL('./optimizer-worker.js?v=87', import.meta.url)); warmUnlockWorker = worker; warmUnlockToken = null; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=88', import.meta.url)); warmUnlockWorker = worker; warmUnlockToken = null; }
     unlockWorker = worker;
   }
   catch(e){failed(e.message || 'The unlock search couldn’t start.');return;}
@@ -779,7 +779,7 @@ function deepSearch(wbOptions = null) {
   };
   try{
     if (warmSingleWorker && warmSingleWorker instanceof Worker) { worker = warmSingleWorker; }
-    else { worker = new Worker(new URL('./optimizer-worker.js?v=87', import.meta.url)); warmSingleWorker = worker; warmSingleToken = null; }
+    else { worker = new Worker(new URL('./optimizer-worker.js?v=88', import.meta.url)); warmSingleWorker = worker; warmSingleToken = null; }
     deepWorker = worker;
   }
   catch(e){fail(e.message || 'The search worker could not start.');return;}
@@ -1410,8 +1410,14 @@ const compactScreen = () => matchMedia('(max-width: 600px)').matches;
 const finderPageSize = () => compactScreen() ? 20 : 60;
 function finder() {
   const targetChar = Number(ui.finder.characterId) || Number(ui.charId) || 0;
-  const available = hasSave() && targetChar ? C.stock(snapshot, targetChar, plans, ui.reserve) : hasSave() ? C.ownedStock(snapshot) : new Map();
-  return `<h1 class="visually-hidden">Finder</h1>${renderFinder({ catalog, snapshot, state: ui.finder, plans, reserve: ui.reserve, available, charId: ui.charId, charFace, core: C, stats: globalThis.CompanionStats,
+  let activePlans = plans;
+  if (hasSave() && ui.finderFrom === 'party' && optimizerController) {
+    const { manualPartyIds, benchIds } = optimizerController.roster();
+    for (const id of [...manualPartyIds, ...benchIds]) optimizerController.draftFor(id);
+    activePlans = optimizerController.stockPlans();
+  }
+  const available = hasSave() && targetChar ? C.stock(snapshot, targetChar, activePlans, ui.reserve) : hasSave() ? C.ownedStock(snapshot) : new Map();
+  return `<h1 class="visually-hidden">Finder</h1>${renderFinder({ catalog, snapshot, state: ui.finder, plans: activePlans, reserve: ui.reserve, available, charId: targetChar || ui.charId, charFace, core: C, stats: globalThis.CompanionStats,
     pageSize: finderPageSize(), foldFilters: compactScreen() })}`;
 }
 const RENDER = { party, bosses, characters, resonances, finder };
@@ -2069,13 +2075,14 @@ document.addEventListener('click', e => {
     const item = index.equipment.get(itemId), targetNative = index.characters.get(targetChar);
     if (!item || !targetNative) return;
     if (!C.eligible(item, targetNative, slot)) { toast(`${name('characters', targetChar)} cannot equip ${name('equipment', itemId)}.`); return; }
-    const wbDraft = ui.finderFrom === 'party' && optimizerController?.draftFor?.(targetChar);
+    const wbRoster = ui.finderFrom === 'party' ? optimizerController?.roster?.() : null;
+    const inWbRoster = wbRoster && [...wbRoster.manualPartyIds, ...wbRoster.benchIds].includes(targetChar);
+    const wbDraft = inWbRoster && optimizerController?.draftFor?.(targetChar);
     if (wbDraft) {
       // Opened from the Workbench: equip on its draft, counting teammates' Workbench drafts, and go back there.
-      const { manualPartyIds, benchIds } = optimizerController.roster();
-      for (const id of [...manualPartyIds, ...benchIds]) optimizerController.draftFor(id);
+      for (const id of [...wbRoster.manualPartyIds, ...wbRoster.benchIds]) optimizerController.draftFor(id);
       const have = C.stock(snapshot, targetChar, optimizerController.stockPlans(), ui.reserve).get(itemId) || 0;
-      const back = () => { optimizerController.state.workbenchCharId = targetChar; view = 'party'; scrollTo({ top: 0 }); render(); };
+      const back = () => { optimizerController.state.workbenchCharId = targetChar; view = 'party'; ui.finderFrom = null; scrollTo({ top: 0 }); render(); };
       let slotKey = slot;
       if (slot === 'accessory') {
         const worn = wbDraft.accessoryIds.filter(id => Number(id) === itemId).length;
@@ -2099,6 +2106,7 @@ document.addEventListener('click', e => {
       }
       optimizerController.state.workbenchCharId = targetChar;
       view = 'party';
+      ui.finderFrom = null;
       optimizerController.setDraftSlot(targetChar, slotKey, itemId);
       scrollTo({ top: 0 });
       toast(`Equipped ${name('equipment', itemId)} on ${name('characters', targetChar)} in the Workbench draft`); return;

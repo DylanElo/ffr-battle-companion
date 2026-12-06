@@ -319,8 +319,8 @@
       }
       return entries.get(move.id);
     }
-    function averageThreat(defender){
-      const partyShare=number(options.partySize,1)>1?1/Math.max(1,number(options.partySize,1)):1;
+    function averageThreat(defender,{splitTargets=false}={}){
+      const partyShare=splitTargets && number(options.partySize,1)>1?1/Math.max(1,number(options.partySize,1)):1;
       return bossThreat.selections*bossThreat.skills.reduce((sum,move)=>{
         const weight=['Single','Random'].includes(move.target)?partyShare:1;
         return sum+move.share*weight*Boss.expected(threatHit(move,defender));
@@ -852,7 +852,7 @@
       const baseIds=unique(freeIds),baseAnalysis=analysis(baseIds,skill,{...turn.context,passiveIdOccurrences:freeOccurrences});
       const baseFinal=S.characterStats(catalog,snapshot,prepared.saved.id,reference,baseAnalysis.terms);
       const checkThreat=!!bossThreat?.skills.length && (projectUptime || goals.has('durability') || requirements.survive);
-      const incoming=(state,effects)=>checkThreat?averageThreat(bossDefense(prepared.saved.id,state.stats,state.level,effects)):0;
+      const incoming=(state,effects)=>checkThreat?averageThreat(bossDefense(prepared.saved.id,state.stats,state.level,effects),{splitTargets:true}):0;
       const baseThreat=incoming(baseFinal,baseAnalysis);
       // Estimate how many ordinary casts a package can fund and survive. The complete fight
       // still resolves actual boss selections, initiative, stagger, LB and recovery timing.
@@ -3698,7 +3698,7 @@
             const prepared=prep(m.characterId,m.visionId,false,e.equippedSkillIds);
             return commandTurn(turn,prepared,m.equipment || prepared.saved.equipment,{freeActiveIds:[],equippedIds:e.equippedSkillIds || [],reservedIds:[]},turn.steps[0].skillId);
           },
-          ...(canCompareTimedSupport || requests.length?{actionPlan:e.actionPlan || e.fallbackActionPlan}:{})};
+          ...(canCompareTimedSupport || requests.length || replayPolicyFlags?.forceActionPlan?{actionPlan:e.actionPlan || e.fallbackActionPlan}:{})};
         }),sampleLimit,checkDeadline,report,timeline,targetSample);
       };
       const coverageOf=(f,request)=>{
@@ -4106,7 +4106,7 @@
       });
       // Individual buff rates can come from different samples. Count complete setups at the same action.
       const completeSetupCoverage=Object.fromEntries([...fight.completeSetCounts].map(([id,counts])=>[id,counts.map(count=>count/fight.initiativeSamples)]));
-      return {score,effectCoverage,completeSetupCoverage,effectCoverageFraction:coverageFraction(fight),damage,breakDamage,roundDamage,roundBreakDamage,healing,protection,supportGain,roleOptions,limitUses:fight.uses,gauge:fight.gauge,mpExhaustedRounds:fight.mpExhaustedRounds,remainingMp:fight.remainingMp,remainingHp:fight.remainingHp,survivalProgress:fight.survivalProgress,hpSpent:fight.hpSpent,resourceSkips:fight.resourceSkips,stateLeafResults:fight.stateLeafResults,resourceEvents:fight.resourceEvents,...(fight.timeline?{timeline:fight.timeline}:{}),remainingGoodLuck:fight.remainingGoodLuck,overclockCharges:fight.overclockCharges,overclockStates:fight.overclockStates,overheat:fight.overheat,demonForm:fight.demonForm,staggers:fight.staggers,firstStagger:fight.firstStagger,rounds:scenario.rounds,supportUsed,supportPolicies,supportDescription,actionOverrides,replayPolicyFlags:{orderRequested:fightArgs[1],multiSupport:fightArgs[2],earlyRefresh:fightArgs[3]},supportSearchTruncated:!compareSupportPolicies,warnings:globalWarnings,
+      return {score,effectCoverage,completeSetupCoverage,effectCoverageFraction:coverageFraction(fight),damage,breakDamage,roundDamage,roundBreakDamage,healing,protection,supportGain,roleOptions,limitUses:fight.uses,gauge:fight.gauge,mpExhaustedRounds:fight.mpExhaustedRounds,remainingMp:fight.remainingMp,remainingHp:fight.remainingHp,survivalProgress:fight.survivalProgress,hpSpent:fight.hpSpent,resourceSkips:fight.resourceSkips,stateLeafResults:fight.stateLeafResults,resourceEvents:fight.resourceEvents,...(fight.timeline?{timeline:fight.timeline}:{}),remainingGoodLuck:fight.remainingGoodLuck,overclockCharges:fight.overclockCharges,overclockStates:fight.overclockStates,overheat:fight.overheat,demonForm:fight.demonForm,staggers:fight.staggers,firstStagger:fight.firstStagger,rounds:scenario.rounds,supportUsed,supportPolicies,supportDescription,actionOverrides,replayPolicyFlags:{orderRequested:fightArgs[1],multiSupport:fightArgs[2],earlyRefresh:fightArgs[3],forceActionPlan:canCompareTimedSupport || requests.length>0},supportSearchTruncated:!compareSupportPolicies,warnings:globalWarnings,
         supportOpeners:fight.supportOpeners,initiativeSamples:fight.initiativeSamples,gambleSamples:fight.gambleSamples,combatSamples:fight.combatSamples,extraActions:fight.extraActions,expectedExtraActions:fight.expectedExtraActions,finishUses:fight.finishUses || {},expectedFinishUses:fight.expectedFinishUses || {},finishCount:Object.values(fight.finishUses || {}).reduce((sum,uses)=>sum+uses.length,0),remainingGuards:fight.remainingGuards || {},phaseEvents:fight.phaseEvents,sampleKind:fight.sampleKind,representativeSample:fight.representativeSample,usesAreRepresentative:true,expectedLimitUses:fight.expectedLimitUses,
         tieBreakDamage:useDamageTieBreak?damage:0,baselineDamage:baseline,goals:[...goals],objectiveWeights:'Selected goals combine damage and offensive support gain relative to enemy HP, stagger relative to the stagger bar, LB gain relative to 100, and durability in enemy-HP units. Ally healing compares one cast with the other party members’ total maximum HP. Protection compares mitigation per ally.'};
     }
